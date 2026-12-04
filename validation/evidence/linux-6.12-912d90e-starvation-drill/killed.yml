@@ -1,0 +1,11 @@
+---
+version: 2
+command: [/bin/sleep, "100001"]
+restart:
+  policy: always
+  backoff:
+    initial_seconds: 1
+    max_seconds: 1
+    multiplier: 1
+    jitter_percent: 0
+    reset_after_seconds: 1

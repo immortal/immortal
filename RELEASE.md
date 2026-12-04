@@ -8,8 +8,10 @@ workflow definition or an unreviewed local measurement is not sufficient.
 
 - Linux, macOS, and FreeBSD each have at least ten retained lifecycle benchmark
   runs across three days at one commit, with reviewed per-platform ceilings.
-- Installation and shutdown have been exercised on real target hosts using the
-  examples in [INSTALL.md](INSTALL.md).
+- Installation and shutdown have been exercised on real Linux and FreeBSD
+  target hosts using the examples in [INSTALL.md](INSTALL.md). The macOS
+  LaunchDaemon drill is intentionally not required: macOS is not a server
+  target, and the gate makes no macOS production-readiness claim.
 - The exact candidate has completed the 24-hour Linux, macOS, and FreeBSD fault
   campaigns plus the seven-day FreeBSD canary defined in
   [VALIDATION.md](VALIDATION.md), with reviewed cleanup and trend evidence.

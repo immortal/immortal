@@ -1,0 +1,3 @@
+platform	metric	runs	median_ns	max_ns	p95_ns	suggested_ceiling_ns
+macos	fork-spawn-wait	12	2635091	2807991	2807991	3509989
+macos	fork-spawn-signal-wait	12	1818879	1980770	1980770	2475963

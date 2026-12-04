@@ -1,0 +1,11 @@
+commit	912d90e482cd280f76e520e17f31595b0c19df6b
+duration_seconds	86400
+platform	FreeBSD
+kernel	15.1-RELEASE-p6
+cpu	amd64
+toolchain	rustc 1.97.0 (2d8144b78 2026-07-07)
+command	cargo test --workspace --locked
+configuration	repository workspace at the recorded commit
+FreeBSD immortal-freebsd.127.network 15.1-RELEASE-p6 FreeBSD 15.1-RELEASE-p6 releng/15.1-n283643-95719d8a895b GENERIC amd64
+cargo 1.97.0 (c980f4866 2026-06-30)
+completed_samples	601

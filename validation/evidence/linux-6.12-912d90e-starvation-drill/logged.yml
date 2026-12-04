@@ -1,0 +1,10 @@
+---
+version: 2
+command: [/bin/sh, -c, 'i=0; while :; do i=$((i+1)); echo "line $i"; done']
+restart:
+  policy: always
+log:
+  stdout:
+    file: /home/devops/immortal-evidence/starve-912d90e/logged.log
+    size: 1MiB
+    keep: 2

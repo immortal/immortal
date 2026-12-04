@@ -1,0 +1,3 @@
+platform	metric	runs	median_ns	max_ns	p95_ns	suggested_ceiling_ns
+freebsd	fork-spawn-wait	12	554941	578482	578482	723103
+freebsd	fork-spawn-signal-wait	12	366023	378256	378256	472820

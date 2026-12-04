@@ -1,0 +1,56 @@
+== setup
+  status_seconds: n=5 p50=0.002 p95=0.007 max=0.007
+== base
+  recover_killed: n=46 p50=1.051 p95=1.057 max=1.057
+  recover_ready: n=46 p50=1.052 p95=1.057 max=1.06
+  recover_group: n=45 p50=1.054 p95=1.058 max=1.062
+  status_seconds: n=4503 p50=0.002 p95=0.003 max=0.008
+  signal_seconds: n=45 p50=0.001 p95=0.005 max=0.007
+  churn starts: 1 -> 597
+  killed: rss_kb 5064..5076 last 5076; fds 12..12
+  ready: rss_kb 4992..5004 last 5004; fds 12..12
+  group: rss_kb 5064..5076 last 5076; fds 12..12
+  churn: rss_kb 5080..5088 last 5088; fds 12..12
+  logged: rss_kb 5120..5124 last 5124; fds 12..12
+  zombies max 2
+== load
+  recover_killed: n=547 p50=1.044 p95=1.076 max=1.089
+  recover_ready: n=547 p50=1.045 p95=1.076 max=1.104
+  recover_group: n=547 p50=1.044 p95=1.079 max=1.1
+  status_seconds: n=50833 p50=0.005 p95=0.013 max=0.032
+  signal_seconds: n=547 p50=0.006 p95=0.016 max=0.032
+  churn starts: 599 -> 7727
+  killed: rss_kb 5076..5076 last 5076; fds 12..13
+  ready: rss_kb 5004..5008 last 5008; fds 12..12
+  group: rss_kb 5076..5080 last 5080; fds 12..13
+  churn: rss_kb 5088..5092 last 5092; fds 12..12
+  logged: rss_kb 5124..5124 last 5124; fds 12..12
+  zombies max 1
+== nice
+  recover_killed: n=251 p50=1.43 p95=1.48 max=1.516
+  recover_ready: n=251 p50=1.444 p95=1.492 max=1.52
+  recover_group: n=251 p50=1.436 p95=1.5 max=1.524
+  status_seconds: n=26873 p50=0.014 p95=0.02 max=0.114
+  signal_seconds: n=252 p50=0.024 p95=0.048 max=0.1
+  churn starts: 7729 -> 10517
+  killed: rss_kb 5076..5080 last 5080; fds 12..12
+  ready: rss_kb 5008..5012 last 5012; fds 12..12
+  group: rss_kb 5080..5088 last 5088; fds 12..13
+  churn: rss_kb 5092..5092 last 5092; fds 12..12
+  logged: rss_kb 5124..5124 last 5124; fds 12..12
+  zombies max 3
+== recover
+  recover_killed: n=46 p50=1.033 p95=1.039 max=1.044
+  recover_ready: n=46 p50=1.034 p95=1.04 max=1.042
+  recover_group: n=46 p50=1.034 p95=1.04 max=1.261
+  status_seconds: n=4514 p50=0.001 p95=0.002 max=0.007
+  signal_seconds: n=45 p50=0.001 p95=0.004 max=0.005
+  churn starts: 10519 -> 11114
+  killed: rss_kb 5080..5080 last 5080; fds 12..12
+  ready: rss_kb 5012..5012 last 5012; fds 12..12
+  group: rss_kb 5088..5088 last 5088; fds 12..12
+  churn: rss_kb 5092..5092 last 5092; fds 12..12
+  logged: rss_kb 5124..5124 last 5124; fds 12..13
+  zombies max 0
+verdict: PASS
+

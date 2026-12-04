@@ -40,13 +40,13 @@ Requirement identifiers are grouped by prefix: COR (correctness), RES
 | COR-007 | An orphaned descendant adopted after process-group or session escape is reaped as hygiene and never becomes a workload event or aborts the broker. | `broker_subreaper_orphan_contract` and `fork` subreaper acquisition | All | Proven |
 | COR-008 | Every group the broker kills, owns, or releases drains before the broker exits; armed-group signals are delivered by the helper while it holds the anchor (helper loss fails without direct delivery); unarmed groups are signalled only through a verified unreaped member leader's pin, and any other group is awaited, never signalled; helper exchanges and foreground-reap kills share phase deadlines, preserving the five-second ordered-shutdown signal/settle budget; an unacknowledged foreground kill closes the guard fail-closed rather than disarming it; a group it cannot prove empty fails closed. | `broker_signal_budget_contract` (Linux stopped-helper sweeps, foreground reaps, and a TERM-ignoring sibling after broker exit), `broker_retiring_group_contract`, `broker_lifetime_release_contract`, residual-child checks in `broker_subreaper_orphan_contract` and `broker_supervisor_loss_contract`, and `a_nonleader_membership_snapshot_never_authorizes_direct_group_delivery`, `another_nonleader_membership_snapshot_is_not_a_pin`, `armed_group_signals_never_use_direct_delivery`, `helper_gone_kill_retires_without_direct_delivery`, and the `fork` 0.11.0 helper-mediated signal, stopped-helper/anchor, and group probe contracts | All | Proven |
 | COR-009 | Supervisor startup owns waitable children before forking, and broker deadline cleanup never signals after policy or exact-child ownership loss. | `waitable_policy_contract`, fork `waitable_children` and `sigchld_ignored`; fixture ownership/release regression in `fixture_ownership_contract` | Shared production code; preload schedules GNU/Linux only | Proven |
-| COR-010 | A slow or vanished group-guard helper never ends the broker, and only the supervisor socket can report a departed supervisor; ownership violations stay fatal. | `guard_release` unit tests, `an_io_failure_outside_the_supervisor_socket_is_not_supervisor_loss`, `broker_supervisor_loss_contract` | All | Pending |
+| COR-010 | A slow or vanished group-guard helper never ends the broker, and only the supervisor socket can report a departed supervisor; ownership violations stay fatal. | `guard_release` unit tests, `an_io_failure_outside_the_supervisor_socket_is_not_supervisor_loss`, `broker_supervisor_loss_contract` | All | Proven |
 | RES-001 | Supervisor loss makes the broker stop and clean every owned group. | Broker supervisor-loss contract | All | Proven |
 | RES-002 | Lost or coalesced child notifications cannot leave an owned zombie. | Delayed reap sweep and native lifecycle contracts | All | Proven |
 | RES-003 | Logger failure, backpressure, and shutdown preserve the configured lossless contract. | Logger restart, file-adapter, drain, and foreground contracts | All | Proven |
 | RES-004 | Interrupted reconciliation retains last-known-good state and retries independent failures; a slow launch batch is waited for, not abandoned, and a launched definition is not relaunched for being slow to become Ready. | Reconcile unit and operational contracts, launch-batch tests | All | Proven |
-| RES-005 | Signal storms, control-client saturation, descriptor exhaustion, and interrupted system calls remain bounded. | `resource_fault_contract`, `resource_soak_contract`, `resource_binary_soak_contract`, bounded control-listener and `fork` EINTR contracts, plus the adversarial resource campaign | All | Pending |
-| RES-006 | A broker that is alive but late, because the host is starved or paused, never ends supervision: every wait for its answer is reported and kept, and no replacement starts beside an unconfirmed process. | Executor overdue unit tests, `prove_a_stalled_broker_delays_but_does_not_end_a_restart`, and the CPU-starvation drill | All | Pending |
+| RES-005 | Signal storms, control-client saturation, descriptor exhaustion, and interrupted system calls remain bounded. | `resource_fault_contract`, `resource_soak_contract`, `resource_binary_soak_contract`, bounded control-listener and `fork` EINTR contracts, plus the adversarial resource campaign | All | Proven |
+| RES-006 | A broker that is alive but late, because the host is starved or paused, never ends supervision: every wait for its answer is reported and kept, and no replacement starts beside an unconfirmed process. | Executor overdue unit tests, `prove_a_stalled_broker_delays_but_does_not_end_a_restart`, and the CPU-starvation drill | All | Proven |
 | SEC-001 | Runtime discovery and control authenticate ownership without following unsafe filesystem entries. | Runtime and control contracts | All | Proven |
 | SEC-002 | Dependencies pass audit, license, source, and duplicate-version policy. | `cargo audit` and `cargo deny --all-features check` | All | Proven |
 
@@ -153,7 +153,8 @@ resident memory between 5,216 and 5,220 KiB over 24 hours and between 5,224
 and 5,228 KiB over seven days. The supervisor held exactly its one service
 child and a constant 15 descriptors, with resident memory between 11,600 and
 11,624 KiB over 24 hours and a constant 12,788 KiB over seven days. RES-005
-remains Pending until the same campaign passes on a real macOS host.
+remained Pending until the same campaign passed on a real macOS host, which the
+candidate evidence below records.
 
 ### Current candidate evidence
 
@@ -284,11 +285,154 @@ exact revisions:
   apart from crate-ID hashes, except the two that compile `libz-sys` itself,
   and the same set of linked crates, so the evidence above still describes
   that code.
+- Immortal commit `912d90e482cd280f76e520e17f31595b0c19df6b`, locked to `fork`
+  0.12.0, replaced `2d9785c`, whose round stopped on a flaky test, and
+  completed the 24-hour campaigns on three real hosts, each building with
+  rustc 1.97.0: a Debian
+  13 virtual machine with Linux 6.12.113 on x86_64, a FreeBSD 15.1-RELEASE-p6
+  virtual machine on amd64, and an Apple M1 Mac mini running macOS 27.2.1. The
+  contract soak ran the complete workspace suite back to back for 24 hours with
+  577 clean passing samples on Linux, 601 on FreeBSD, and 526 on macOS. The
+  resource campaign recorded under RES-005 followed on each host: 65 broker
+  samples and 167,764 supervisor samples on Linux, 65 and 167,983 on FreeBSD,
+  and 65 and 168,100 on macOS. The broker never retained a child and held a
+  constant 10 descriptors on Linux and 13 on FreeBSD and macOS, with resident
+  memory between 2,924 and 2,936 KiB on Linux, 4,888 and 4,892 KiB on FreeBSD,
+  and 3,056 and 3,504 KiB on macOS. The supervisor held exactly its one service
+  child and a constant 12 descriptors on Linux and 15 on FreeBSD and macOS, with
+  resident memory between 11,524 and 11,588 KiB on Linux, 11,380 and 11,420 KiB
+  on FreeBSD, and 10,832 and 12,112 KiB on macOS. The records, metadata, and
+  SHA-256 manifests are retained in
+  [`linux-6.12-912d90e-validation`](validation/evidence/linux-6.12-912d90e-validation),
+  [`linux-6.12-912d90e-resource`](validation/evidence/linux-6.12-912d90e-resource),
+  [`freebsd-15.1-912d90e-validation`](validation/evidence/freebsd-15.1-912d90e-validation),
+  [`freebsd-15.1-912d90e-resource`](validation/evidence/freebsd-15.1-912d90e-resource),
+  [`macos-27.2-912d90e-validation`](validation/evidence/macos-27.2-912d90e-validation),
+  and
+  [`macos-27.2-912d90e-resource`](validation/evidence/macos-27.2-912d90e-resource),
+  with the supervisor-boundary records xz-compressed as before.
+- The seven-day FreeBSD canary at the same commit ran on two dedicated virtual
+  machines. Its contract week passed with 4,200 clean contract-soak samples,
+  retained in
+  [`freebsd-15.1-912d90e-canary-validation`](validation/evidence/freebsd-15.1-912d90e-canary-validation).
+  The resource week ran in two parts on a third, dedicated FreeBSD
+  15.1-RELEASE-p6 virtual machine, because unattended Proxmox host reboots cut
+  earlier attempts. The attempt begun 2026-11-21 was cut after its broker half,
+  whose records are retained in
+  [`freebsd-15.1-912d90e-canary-resource-interrupted`](validation/evidence/freebsd-15.1-912d90e-canary-resource-interrupted).
+  The attempt begun 2026-11-25 completed its broker half (65 clean at-rest
+  samples, never a retained child, a constant 13 descriptors, resident memory
+  between 5,088 and 5,092 KiB) before a reboot at 2026-11-30 02:00 UTC cut its
+  supervisor half. That half was rerun from the start for the full 84 hours on
+  the same machine and toolchain with automatic host reboots disabled, and
+  recorded 1,176,947 clean samples: exactly one service child, a constant 15
+  descriptors, and resident memory between 12,732 and 12,752 KiB. The records,
+  metadata, and SHA-256 manifest are retained in
+  [`freebsd-15.1-912d90e-canary-resource`](validation/evidence/freebsd-15.1-912d90e-canary-resource),
+  with the supervisor-boundary records xz-compressed as before.
+- At the same commit the lifecycle benchmarks ran twelve times, six hours
+  apart, across four days on each of Linux and FreeBSD and establish the
+  regression ceilings recorded under Performance evidence, retained in
+  [`linux-6.12-3befcfc-benchmarks`](validation/evidence/linux-6.12-3befcfc-benchmarks)
+  and [`freebsd-15.1-3befcfc-benchmarks`](validation/evidence/freebsd-15.1-3befcfc-benchmarks).
+  The release drills, install, boot, shutdown, strict-v2 migration, upgrade
+  from `43a7a6e`, and rollback to it, passed on Linux under the shipped
+  systemd unit and on FreeBSD under the shipped `rc.d` script. Each step is a
+  traced script retained with its output in
+  [`linux-6.12-3befcfc-drills`](validation/evidence/linux-6.12-3befcfc-drills)
+  and [`freebsd-15.1-3befcfc-drills`](validation/evidence/freebsd-15.1-3befcfc-drills),
+  whose summaries list the findings. On FreeBSD both services restarted about
+  two seconds after the reboot, and the services stopped without an ordered
+  shutdown: the `rc.d` script has no equivalent of the Linux companion unit
+  yet, and the next candidate designs one. The Linux drills found that `INSTALL.md`
+  installed `immortallog` where a supervisor does not look for it, and that it
+  overstated what `immortaldir --once --dry-run` validates; commit `1c7fbf2`
+  corrects both documents and changes no code.
+- Commit `5f0e6de` then updated the build-only `libz-sys` to 1.1.33 for
+  RUSTSEC-2026-0418, which had turned the security workflow red. `libz-sys`
+  reaches the workspace only through `immortal-core`'s build dependency on
+  `built`, so no libz code is linked. Rebuilding the release binaries on the
+  Linux host at both lock files showed every compiler invocation unchanged
+  apart from crate-ID hashes, except the two that compile `libz-sys` itself,
+  and the same set of linked crates, so the evidence above still describes
+  that code.
+- Immortal commit `912d90e482cd280f76e520e17f31595b0c19df6b`, locked to `fork`
+  0.12.0, replaced `2d9785c`, whose round stopped on a flaky test, and
+  completed the 24-hour campaigns on three real hosts, each building with
+  rustc 1.97.0: a Debian
+  13 virtual machine with Linux 6.12.113 on x86_64, a FreeBSD 15.1-RELEASE-p6
+  virtual machine on amd64, and an Apple M1 Mac mini running macOS 27.2.1. The
+  contract soak ran the complete workspace suite back to back for 24 hours with
+  577 clean passing samples on Linux, 601 on FreeBSD, and 526 on macOS. The
+  resource campaign recorded under RES-005 followed on each host: 65 broker
+  samples and 167,764 supervisor samples on Linux, 65 and 167,983 on FreeBSD,
+  and 65 and 168,100 on macOS. The broker never retained a child and held a
+  constant 10 descriptors on Linux and 13 on FreeBSD and macOS, with resident
+  memory between 2,924 and 2,936 KiB on Linux, 4,888 and 4,892 KiB on FreeBSD,
+  and 3,056 and 3,504 KiB on macOS. The supervisor held exactly its one service
+  child and a constant 12 descriptors on Linux and 15 on FreeBSD and macOS, with
+  resident memory between 11,524 and 11,588 KiB on Linux, 11,380 and 11,420 KiB
+  on FreeBSD, and 10,832 and 12,112 KiB on macOS. The records, metadata, and
+  SHA-256 manifests are retained in
+  [`linux-6.12-912d90e-validation`](validation/evidence/linux-6.12-912d90e-validation),
+  [`linux-6.12-912d90e-resource`](validation/evidence/linux-6.12-912d90e-resource),
+  [`freebsd-15.1-912d90e-validation`](validation/evidence/freebsd-15.1-912d90e-validation),
+  [`freebsd-15.1-912d90e-resource`](validation/evidence/freebsd-15.1-912d90e-resource),
+  [`macos-27.2-912d90e-validation`](validation/evidence/macos-27.2-912d90e-validation),
+  and
+  [`macos-27.2-912d90e-resource`](validation/evidence/macos-27.2-912d90e-resource),
+  with the supervisor-boundary records xz-compressed as before.
+- The seven-day FreeBSD canary at the same commit ran on two dedicated virtual
+  machines. Its contract week passed with 4,200 clean contract-soak samples,
+  retained in
+  [`freebsd-15.1-912d90e-canary-validation`](validation/evidence/freebsd-15.1-912d90e-canary-validation).
+  The resource week ran as two parts on a third, dedicated FreeBSD 15.1-RELEASE-p6
+  virtual machine, because a Proxmox host maintenance reboot at 2026-11-30
+  02:00 UTC cut the first attempt before its supervisor half. The broker half
+  was kept (65 clean at-rest samples, never a retained child, a constant 13
+  descriptors, resident memory between 5,088 and 5,092 KiB) and the supervisor
+  half was rerun from the start for the full 84 hours on the same machine and
+  toolchain, with automatic host reboots disabled. It recorded 1,176,947 clean
+  supervisor samples: exactly one service child, a constant 15 descriptors, and
+  resident memory between 12,732 and 12,752 KiB. The records, metadata, and
+  SHA-256 manifest are retained in
+  [`freebsd-15.1-912d90e-canary-resource`](validation/evidence/freebsd-15.1-912d90e-canary-resource),
+  with the supervisor-boundary records xz-compressed as before, and the
+  interrupted first attempt's broker records in
+  [`freebsd-15.1-912d90e-canary-resource-interrupted`](validation/evidence/freebsd-15.1-912d90e-canary-resource-interrupted).
+- At the same commit the lifecycle benchmarks ran twelve times, six hours
+  apart, across three days on each of Linux, FreeBSD, and macOS, retained in
+  [`linux-6.12-912d90e-benchmarks`](validation/evidence/linux-6.12-912d90e-benchmarks),
+  [`freebsd-15.1-912d90e-benchmarks`](validation/evidence/freebsd-15.1-912d90e-benchmarks),
+  and
+  [`macos-27.2-912d90e-benchmarks`](validation/evidence/macos-27.2-912d90e-benchmarks).
+  Their maxima stay inside the ceilings accepted below.
+- The CPU-starvation drill (RES-006) ran on the dedicated Linux host against the
+  release binaries of the same commit. Five real supervisors, each with its own
+  restart behavior, were driven through four phases for ten minutes idle, two
+  hours with four busy loops per CPU, one hour with the same load and the
+  supervisor trees at nice 19, and ten minutes of recovery, while the drill
+  kept killing their services. Every kill recovered, 46 per service class when
+  idle, 547 under load, 251 at nice 19, and 46 after the load ended. The
+  slowest recovery was 1.06 s idle, 1.10 s under load, 1.52 s at nice 19, and
+  1.26 s afterward, against a 120 s limit. No supervisor exited, none reported a
+  failed service, the restart-forever service kept starting in every phase, and
+  no orphan or zombie outlived two samples. Resident memory stayed between 4,992
+  and 5,124 KiB and descriptors at 12 or 13 per supervisor. The summary,
+  samples, and events are retained in
+  [`linux-6.12-912d90e-starvation-drill`](validation/evidence/linux-6.12-912d90e-starvation-drill).
+  The executor and broker logic is platform-independent core code whose overdue
+  tests run natively on all three platforms; the drill itself was not repeated
+  on FreeBSD or macOS at this commit.
+- The macOS LaunchDaemon install, boot, and shutdown drill is intentionally not
+  required for this candidate: Linux and FreeBSD are the server targets, the
+  drill needs administrator access the maintainer cannot grant on the macOS
+  host, and the macOS 24-hour campaign and benchmarks above are retained
+  without it. Immortal makes no macOS production-readiness claim.
 
-Apart from the Linux and FreeBSD campaigns, the FreeBSD canary, and the Linux
-and FreeBSD benchmarks and drills recorded above, this evidence proves the
-repository contracts. It does not replace the macOS 24-hour campaign, the
-macOS benchmarks and drills, or the comparative runs.
+Apart from the campaigns, the canary, and the benchmarks recorded above, this
+evidence proves the repository contracts. It does not replace the comparative
+runs.
 
 The complete public CLI, strict configuration, control, status, and private
 broker field inventory is mapped to its success and failure coverage in
@@ -352,7 +496,15 @@ measured `fork-spawn-wait` at a median of 580,777 ns and a maximum of
 accepted FreeBSD ceilings are 779,069 ns and 495,148 ns, 125% of each maximum.
 They are retained in
 [`freebsd-15.1-3befcfc-benchmarks`](validation/evidence/freebsd-15.1-3befcfc-benchmarks).
-No macOS ceiling is accepted yet.
+At commit `912d90e482cd280f76e520e17f31595b0c19df6b` twelve retained runs on
+each host, spread over three days, stayed inside those ceilings: Linux measured
+a maximum of 638,031 ns for `fork-spawn-wait` and 535,319 ns for
+`fork-spawn-signal-wait`, and FreeBSD 578,482 ns and 378,256 ns. On the macOS
+host the same runs measured `fork-spawn-wait` at a median of 2,635,091 ns and a
+maximum of 2,807,991 ns, and `fork-spawn-signal-wait` at 1,818,879 ns and
+1,980,770 ns. The accepted macOS ceilings are 3,509,989 ns and 2,475,963 ns,
+125% of each maximum, retained in
+[`macos-27.2-912d90e-benchmarks`](validation/evidence/macos-27.2-912d90e-benchmarks).
 
 Machine-readable result records are UTF-8 tab-separated rows with this header:
 

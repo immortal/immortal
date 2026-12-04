@@ -1,0 +1,11 @@
+commit	912d90e482cd280f76e520e17f31595b0c19df6b
+duration_seconds	86400
+platform	Darwin
+kernel	27.2.0
+cpu	arm64
+toolchain	rustc 1.97.0 (2d8144b78 2026-07-07)
+command	cargo test --workspace --locked
+configuration	repository workspace at the recorded commit
+Darwin m1.local 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:46:57 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8103 arm64
+cargo 1.97.0 (c980f4866 2026-06-30)
+completed_samples	526

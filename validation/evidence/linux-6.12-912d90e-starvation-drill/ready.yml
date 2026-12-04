@@ -1,0 +1,14 @@
+---
+version: 2
+command: [/bin/sh, -c, 'printf "READY\n" >&3; exec 3>&-; exec /bin/sleep 100002']
+readiness:
+  mode: notify-fd
+  timeout_seconds: 30
+restart:
+  policy: always
+  backoff:
+    initial_seconds: 1
+    max_seconds: 1
+    multiplier: 1
+    jitter_percent: 0
+    reset_after_seconds: 1

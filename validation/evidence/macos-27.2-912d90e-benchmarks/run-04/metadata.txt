@@ -1,0 +1,12 @@
+commit	912d90e482cd280f76e520e17f31595b0c19df6b
+run	04
+taken	2026-11-22T05:53:26Z
+runner	Apple M1 Mac mini, 8 cores, 16 GB, macOS 27.2.1
+Darwin m1.local 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:46:57 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8103 arm64
+rustc 1.97.0 (2d8144b78 2026-07-07)
+binary: rustc
+commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3
+commit-date: 2026-07-07
+host: aarch64-apple-darwin
+release: 1.97.0
+LLVM version: 22.1.6
