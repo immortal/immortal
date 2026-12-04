@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "immortal"
-version = "0.1.0"
+version = "0.25.0"
 dependencies = [
  "clap",
  "immortal-core",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "immortal-core"
-version = "0.1.0"
+version = "0.25.0"
 dependencies = [
  "built",
  "fork",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "immortalctl"
-version = "0.1.0"
+version = "0.25.0"
 dependencies = [
  "clap",
  "immortal-core",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "immortaldir"
-version = "0.1.0"
+version = "0.25.0"
 dependencies = [
  "clap",
  "immortal-core",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "immortallog"
-version = "0.1.0"
+version = "0.25.0"
 dependencies = [
  "clap",
  "immortal-core",
