@@ -19,11 +19,12 @@ The install commands below read `target/release`. A DevPod build keeps its
 artifacts in the container's `CARGO_TARGET_DIR` volume instead, so it does not
 produce them on the host.
 
-Before upgrading an existing installation, record its executable paths and
-versions. Keep the previous package or release artifacts outside the paths
-you will overwrite, along with the original service definitions. For a
-package-managed installation, check that the previous package is available
-to reinstall through the same package manager.
+Before upgrading, record the path and full version output of each installed
+executable, including the source revision when available. Keep the previous
+package or release artifacts outside the paths you will overwrite, along with
+the original service definitions. For a package-managed installation, check
+that the previous package is available to reinstall through the same package
+manager.
 
 Install all four executables from the same commit. `immortal`, `immortaldir`,
 and `immortallog` belong together in the system administrator path;
@@ -374,5 +375,6 @@ then restore the previous release to its recorded paths using its original
 installation method. Select the original definitions. Check the restored
 executables against the pre-upgrade inventory and identify any files added
 only by the candidate. When the previous release used the four-executable
-layout above, verify all four versions before starting the directory manager
-again. Never use PID-file contents as authority for cleanup.
+layout above, compare each executable's full version output with its own
+pre-upgrade record before restarting the directory manager. Never use
+PID-file contents as authority for cleanup.
