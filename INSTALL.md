@@ -372,9 +372,14 @@ Stop only the new directory manager first. Use `immortalctl halt --all` against
 the new runtime root when the managed services must also stop. Preserve the
 strict definitions for diagnosis, remove only runtime entries proven inactive,
 then restore the previous release to its recorded paths using its original
-installation method. Select the original definitions. Check the restored
-executables against the pre-upgrade inventory and identify any files added
-only by the candidate. When the previous release used the four-executable
-layout above, compare each executable's full version output with its own
-pre-upgrade record before restarting the directory manager. Never use
-PID-file contents as authority for cleanup.
+installation method. Run the restored manager against the definitions it used
+before the upgrade: after a definition migration those are the untouched
+originals, not the converted directory. Check the restored executables against
+the pre-upgrade inventory and take out of service whatever only the candidate
+installed. An extra executable can be removed. A shutdown companion left
+enabled runs the restored `immortalctl` at shutdown with options a previous
+release may not accept, so opt out of it as the FreeBSD and Linux sections
+describe. When the previous release used the four-executable layout above,
+compare each executable's full version output with its own pre-upgrade record
+before restarting the directory manager. Never use PID-file contents as
+authority for cleanup.
