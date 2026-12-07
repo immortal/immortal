@@ -19,6 +19,13 @@ The install commands below read `target/release`. A DevPod build keeps its
 artifacts in the container's `CARGO_TARGET_DIR` volume instead, so it does not
 produce them on the host.
 
+Before upgrading, record the path and full version output of each installed
+executable, including the source revision when available. Keep the previous
+package or release artifacts outside the paths you will overwrite, along with
+the original service definitions. For a package-managed installation, check
+that the previous package is available to reinstall through the same package
+manager.
+
 Install all four executables from the same commit. `immortal`, `immortaldir`,
 and `immortallog` belong together in the system administrator path;
 `immortalctl` may also be installed in a normal user path. A supervisor runs
@@ -364,5 +371,10 @@ target macOS release before using the example outside release-candidate tests.
 Stop only the new directory manager first. Use `immortalctl halt --all` against
 the new runtime root when the managed services must also stop. Preserve the
 strict definitions for diagnosis, remove only runtime entries proven inactive,
-and then restore the previous manager and its separate configuration. Never use
+then restore the previous release to its recorded paths using its original
+installation method. Select the original definitions. Check the restored
+executables against the pre-upgrade inventory and identify any files added
+only by the candidate. When the previous release used the four-executable
+layout above, compare each executable's full version output with its own
+pre-upgrade record before restarting the directory manager. Never use
 PID-file contents as authority for cleanup.
