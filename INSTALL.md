@@ -15,6 +15,9 @@ just ci
 cargo build --workspace --release --locked
 ```
 
+On FreeBSD, build on the oldest release you deploy to. A native build on 14.5 or
+later watches definitions through inotify, which older releases do not have.
+
 The install commands below read `target/release`. A DevPod build keeps its
 artifacts in the container's `CARGO_TARGET_DIR` volume instead, so it does not
 produce them on the host.
@@ -46,10 +49,9 @@ revision before starting services.
 ## Definition migration
 
 The Rust implementation accepts only strict `version: 2` definitions. It does
-not read the unversioned Go format. Keep the old installation stopped but
-available for rollback, convert definitions into a separate directory, then
-validate every converted file and preview the directory plan without mutating
-runtime state:
+not read the unversioned Go format. Convert definitions into a separate
+directory while the old installation keeps running, then validate every
+converted file and preview the directory plan without mutating runtime state:
 
 ```sh
 for definition in /usr/local/etc/immortal/*.yml; do
@@ -66,6 +68,21 @@ touching runtime state: it withholds the start of a service whose requirement
 is missing or invalid, exits `79` when a service could not be scheduled, and
 otherwise exits `78` when it skipped an invalid definition, with the reason on
 standard error. Exit `0` means every definition was accepted and scheduled.
+
+Before starting the new directory manager, stop the old installation completely
+and keep its files available for rollback. Supervisors run independently of the
+directory manager, so stopping the old manager leaves its services running, and
+the new manager neither sees nor controls them: it would start a second copy of
+each. Stop the old manager first, so that it cannot start services again, then
+halt them with the old `immortalctl` before replacing it:
+
+```sh
+immortalctl halt '*'
+immortalctl status
+```
+
+`halt '*'` also halts the calling user's own services under `$HOME/.immortal`.
+Continue once the old `status` lists no service.
 
 The format change is not a field-renaming exercise. The Rust supervisor uses
 owned children, process groups, monotonic generations, bounded hooks, and exact
@@ -84,6 +101,12 @@ contracts which were deliberately replaced.
 | `log`, `stderr`, `logger` | `log` plus `logger` | `log` retains local files; one top-level logger argv receives both streams. |
 | `pid.parent`, `pid.child` | `pid_files.supervisor`, `pid_files.main` | These files are atomic observation output, never process identity. |
 | `pid.follow` | foreground or descriptor tracking | There is intentionally no PID-adoption translation. |
+
+Write numbers and booleans without quotes. A quoted value is a string, so
+`start_delay_seconds: "2"` and `enabled: "true"` are rejected with the line and
+column of the value. Check definitions produced by templates in particular.
+Environment values are the opposite case: quote them when the exact text
+matters, as in `BUILD: "0010"`, because unquoted numbers may be normalized.
 
 The Go `pid.follow` path read a numeric PID written by the application and then
 treated that number as the live service. A stale or replaced file and PID reuse
@@ -368,18 +391,28 @@ target macOS release before using the example outside release-candidate tests.
 
 ## Rollback
 
-Stop only the new directory manager first. Use `immortalctl halt --all` against
-the new runtime root when the managed services must also stop. Preserve the
-strict definitions for diagnosis, remove only runtime entries proven inactive,
-then restore the previous release to its recorded paths using its original
-installation method. Run the restored manager against the definitions it used
-before the upgrade: after a definition migration those are the untouched
-originals, not the converted directory. Check the restored executables against
-the pre-upgrade inventory and take out of service whatever only the candidate
-installed. An extra executable can be removed. A shutdown companion left
-enabled runs the restored `immortalctl` at shutdown with options a previous
-release may not accept, so opt out of it as the FreeBSD and Linux sections
-describe. When the previous release used the four-executable layout above,
-compare each executable's full version output with its own pre-upgrade record
-before restarting the directory manager. Never use PID-file contents as
-authority for cleanup.
+Stop only the new directory manager first. Its supervisors and services keep
+running. When returning to the Go release, always halt them with the new
+`immortalctl` before replacing it, because the Go manager cannot see them and
+would start a second copy of each service:
+
+```sh
+immortalctl --runtime-dir /run/immortal halt --all
+```
+
+Use `/var/run/immortal` on FreeBSD and `/var/db/immortal/run` on macOS.
+
+When returning to an earlier Rust build, halt them only if the managed services
+must also stop. Preserve the strict definitions for diagnosis, remove only
+runtime entries proven inactive, then restore the previous release to its
+recorded paths using its original installation method. Run the restored manager
+against the definitions it used before the upgrade: after a definition
+migration those are the untouched originals, not the converted directory. Check
+the restored executables against the pre-upgrade inventory and take out of
+service whatever only the candidate installed. An extra executable can be
+removed. A shutdown companion left enabled runs the restored `immortalctl` at
+shutdown with options a previous release may not accept, so opt out of it as
+the FreeBSD and Linux sections describe. When the previous release used the
+four-executable layout above, compare each executable's full version output
+with its own pre-upgrade record before restarting the directory manager. Never
+use PID-file contents as authority for cleanup.
