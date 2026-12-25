@@ -869,8 +869,11 @@ whenever an operator asked for usage. Both `-h` and `--help` display help;
 use `immortalctl signal hup SERVICE` to send the signal.
 
 Filesystem notifications use the native recommended backend (inotify,
-FSEvents, or kqueue) only as hints. Hints are nonrecursive and debounced for
-250 ms before a complete scan. Saturated/coalesced event delivery is safe
+FSEvents, or kqueue) only as hints. Native FreeBSD builds use inotify on 14.5
+and later and kqueue on older releases, so build on the oldest release you
+deploy to. Only changes count as hints; opening or reading a definition does
+not. Hints are nonrecursive and debounced for 250 ms before a complete scan.
+Saturated/coalesced event delivery is safe
 because a complete scan runs at startup and every 30 seconds regardless of
 notifications.
 

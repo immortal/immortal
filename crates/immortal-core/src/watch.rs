@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::{
     sync::mpsc,
     time::{Instant, Interval, MissedTickBehavior, interval_at, sleep_until},
@@ -98,11 +98,17 @@ impl ReconcileTriggers {
             )));
         }
         let (sender, events) = mpsc::channel(WATCH_EVENT_CAPACITY);
-        let mut watcher = notify::recommended_watcher(move |event| {
-            // A full periodic scan is authoritative, so a saturated channel may
-            // safely coalesce additional hints instead of blocking this thread.
-            let _ignored = sender.try_send(event);
-        })
+        // Every scan opens and closes the directory and its definitions. Access
+        // events would therefore make each scan schedule the next one forever.
+        let config = Config::default().with_event_kinds(EventKindMask::CORE);
+        let mut watcher = RecommendedWatcher::new(
+            move |event| {
+                // A full periodic scan is authoritative, so a saturated channel may
+                // safely coalesce additional hints instead of blocking this thread.
+                let _ignored = sender.try_send(event);
+            },
+            config,
+        )
         .map_err(WatchError)?;
         watcher
             .watch(directory, RecursiveMode::NonRecursive)
@@ -284,6 +290,41 @@ mod tests {
             b"version: 2\ncommand: [/bin/true]\n",
         )?;
 
+        let trigger = timeout(Duration::from_secs(2), triggers.next()).await?;
+        assert_eq!(trigger.reason, TriggerReason::Filesystem);
+        Ok(())
+    }
+
+    /// Regression: reading definitions scheduled another scan, so an idle
+    /// directory was rescanned once per debounce window.
+    #[tokio::test(flavor = "current_thread")]
+    async fn reading_definitions_does_not_trigger_another_scan() -> Result<(), Box<dyn Error>> {
+        let directory = TestDirectory::new()?;
+        let definition = directory.path().join("api.yml");
+        fs::write(&definition, b"version: 2\ncommand: [/bin/true]\n")?;
+        let mut triggers = ReconcileTriggers::with_intervals(
+            directory.path(),
+            Duration::from_millis(10),
+            Duration::from_hours(1),
+        )?;
+        assert_eq!(triggers.next().await.reason, TriggerReason::Initial);
+        // FSEvents may still deliver the setup write after the watch starts.
+        while timeout(Duration::from_millis(500), triggers.next())
+            .await
+            .is_ok()
+        {}
+
+        for entry in fs::read_dir(directory.path())? {
+            fs::read(entry?.path())?;
+        }
+        assert!(
+            timeout(Duration::from_millis(500), triggers.next())
+                .await
+                .is_err(),
+            "reading a definition must not schedule a scan"
+        );
+
+        fs::write(&definition, b"version: 2\ncommand: [/bin/false]\n")?;
         let trigger = timeout(Duration::from_secs(2), triggers.next()).await?;
         assert_eq!(trigger.reason, TriggerReason::Filesystem);
         Ok(())
