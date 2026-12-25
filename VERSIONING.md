@@ -55,6 +55,7 @@ packages, which may be newer.
 
 ## Release numbers
 
-Releases are tagged `vX.Y.Z`. There are no pre-release tags, and a published
+Releases are tagged with the plain version, such as `0.25.0`; Go releases 0.24.6 and
+0.24.7 used a `v` prefix. There are no pre-release tags, and a published
 version is never replaced: a mistake is corrected by the next version.
 [RELEASE.md](RELEASE.md) describes what a release must prove first.
