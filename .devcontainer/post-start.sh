@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-# Runs on every DevPod start. Keep this best-effort so shell configuration cannot
+# Runs on every container start. Keep this best-effort so shell configuration cannot
 # prevent the workspace from starting.
 
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"

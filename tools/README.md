@@ -17,7 +17,7 @@ stream=stderr event=tick sequence=1 pid=123 elapsed_ms=0
 
 ## Build and run
 
-Enter the DevPod at the repository root, then build every diagnostic tool:
+Enter the development container at the repository root, then build every diagnostic tool:
 
 ```sh
 scripts/dev-up
@@ -69,7 +69,7 @@ cargo run --quiet --locked -p immortal -- \
   -f -c tools/log-probe-split.yml
 ```
 
-From another DevPod shell, inspect the streams and supervisor while it runs:
+From another container shell, inspect the streams and supervisor while it runs:
 
 ```sh
 tail -f /tmp/immortal-log-probe.stdout.log \
@@ -90,7 +90,7 @@ cargo run --quiet --locked -p immortal -- \
   -f -c tools/log-probe-combined.yml
 ```
 
-From another DevPod shell:
+From another container shell:
 
 ```sh
 tail -f /tmp/immortal-log-probe.log

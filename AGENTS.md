@@ -349,11 +349,11 @@ The initial supported platforms are Linux, macOS, and FreeBSD.
 ## Required validation
 
 Run project commands in one of two isolated environments: the repository
-DevPod, or a dedicated, disposable Linux VM that runs nothing else, as an
-unprivileged user. Process, daemon, signal, and descriptor-exhaustion contracts
-assume they own the environment, so never run them natively on a shared
-workstation; there, host-side commands are limited to DevPod lifecycle commands
-and Git operations.
+development container, or a dedicated, disposable Linux VM that runs nothing
+else, as an unprivileged user. Process, daemon, signal, and
+descriptor-exhaustion contracts assume they own the environment, so never run
+them natively on a shared workstation; there, host-side commands are limited to
+`sshpod` lifecycle commands and Git operations.
 
 A dedicated VM runs the suite natively, like the hosted CI runners, with the
 real init system as PID 1 and no user-namespace remapping. Provision it with the
@@ -366,7 +366,7 @@ just ci
 cargo check --workspace --target x86_64-unknown-freebsd --locked
 ```
 
-Through DevPod, run the same validation from the host:
+Through the development container, run the same validation from the host:
 
 ```sh
 scripts/dev-up
@@ -374,7 +374,7 @@ scripts/dev-ssh just ci
 scripts/dev-ssh cargo check --workspace --target x86_64-unknown-freebsd --locked
 ```
 
-For DevPod configuration or provisioning changes, recreate the environment first:
+For container configuration or provisioning changes, recreate it first:
 
 ```sh
 scripts/dev-up --recreate

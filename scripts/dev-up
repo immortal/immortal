@@ -1,69 +1,63 @@
 #!/usr/bin/env sh
 set -eu
 
+# Create or start the immortal development container with sshpod
+# (https://www.sshpod.com). The host needs only rootless Podman and sshpod.
+#
+# Usage: scripts/dev-up [--recreate] [options passed to `sshpod up`]
+#
+#   --recreate   Delete the workspace container and create it again, to apply
+#                configuration or provisioning changes. The checkout and the named
+#                cache volumes are kept.
+#
+# Environment:
+#   IMMORTAL_SSHPOD_PROVIDER   sshpod provider to use (default: local, registered on
+#                              first use). Name an SSH provider added with
+#                              `sshpod provider add` to run the workspace on a VM.
+#   IMMORTAL_SSHPOD_WORKSPACE  workspace name (default: immortal).
+#   IMMORTAL_DOTFILES          chezmoi dotfiles repository applied on creation
+#                              (`none`: apply no dotfiles).
+
 project_dir="$(
     unset CDPATH
     cd -- "$(dirname -- "$0")/.." && pwd
 )"
-workspace_name="${IMMORTAL_DEVPOD_ID:-immortal}"
-ssh_config="${DEVPOD_SSH_CONFIG:-$HOME/.ssh/devpod}"
+provider_name="${IMMORTAL_SSHPOD_PROVIDER:-local}"
+workspace_name="${IMMORTAL_SSHPOD_WORKSPACE:-immortal}"
 
-if ! command -v devpod >/dev/null 2>&1; then
-    echo "Error: devpod is not installed." >&2
+recreate=false
+if [ "${1:-}" = "--recreate" ]; then
+    recreate=true
+    shift
+fi
+
+if ! command -v sshpod >/dev/null 2>&1; then
+    echo "Error: sshpod is not installed (https://www.sshpod.com)." >&2
     exit 1
 fi
 
-case "$(uname -s)" in
-Darwin)
-    : "${XDG_RUNTIME_DIR:=$HOME/.cache/xdg-runtime}"
-    ;;
-*)
-    : "${XDG_RUNTIME_DIR:=/tmp/runtime-$(id -u)}"
-    ;;
-esac
-export XDG_RUNTIME_DIR
-mkdir -p "$XDG_RUNTIME_DIR"
-
-if [ -z "${DOCKER_HOST:-}" ] && command -v podman >/dev/null 2>&1; then
-    for candidate in \
-        "$XDG_RUNTIME_DIR/podman/podman.sock" \
-        "/run/user/$(id -u)/podman/podman.sock"; do
-        if [ -S "$candidate" ]; then
-            DOCKER_HOST="unix://$candidate"
-            export DOCKER_HOST
-            break
-        fi
-    done
+if ! sshpod provider list --output json | grep -Fq "\"name\":\"$provider_name\""; then
+    if [ "$provider_name" != "local" ]; then
+        echo "Error: sshpod provider '$provider_name' is not registered. For example:" >&2
+        echo "  sshpod provider add $provider_name --type ssh --host user@host" >&2
+        exit 1
+    fi
+    sshpod provider add local --type local
 fi
 
-agent_dir="$XDG_RUNTIME_DIR/immortal-devpod-agent"
-IMMORTAL_CONTAINER_SSH_AUTH_SOCK=""
-if [ -S "$HOME/.1password/agent.sock" ]; then
-    agent_dir="$HOME/.1password"
-    IMMORTAL_CONTAINER_SSH_AUTH_SOCK="/home/vscode/.1password/agent.sock"
-    SSH_AUTH_SOCK="$HOME/.1password/agent.sock"
-    export SSH_AUTH_SOCK
-else
-    mkdir -p "$agent_dir"
-fi
-IMMORTAL_SSH_AGENT_DIR="$agent_dir"
-export IMMORTAL_SSH_AGENT_DIR IMMORTAL_CONTAINER_SSH_AUTH_SOCK
+cd -- "$project_dir"
 
-set -- --ide none --id "$workspace_name" --ssh-config "$ssh_config" "$@"
-
-if [ -n "${GIT_USER_NAME:-}" ]; then
-    set -- "$@" --init-env "GIT_USER_NAME=$GIT_USER_NAME" --workspace-env "GIT_USER_NAME=$GIT_USER_NAME"
-fi
-if [ -n "${GIT_USER_EMAIL:-}" ]; then
-    set -- "$@" --init-env "GIT_USER_EMAIL=$GIT_USER_EMAIL" --workspace-env "GIT_USER_EMAIL=$GIT_USER_EMAIL"
-fi
-if [ -n "${GIT_SIGNING_KEY:-}" ]; then
-    set -- "$@" --init-env "GIT_SIGNING_KEY=$GIT_SIGNING_KEY" --workspace-env "GIT_SIGNING_KEY=$GIT_SIGNING_KEY"
-fi
-if [ -n "${DEVPOD_DOTFILES:-}" ]; then
-    set -- "$@" --init-env "DEVPOD_DOTFILES=$DEVPOD_DOTFILES" --workspace-env "DEVPOD_DOTFILES=$DEVPOD_DOTFILES"
+if [ "$recreate" = "true" ] &&
+    sshpod status "$workspace_name" --provider "$provider_name" >/dev/null 2>&1; then
+    sshpod delete "$workspace_name" --provider "$provider_name"
 fi
 
-echo "Launching DevPod workspace: $workspace_name"
-devpod up "$project_dir" "$@"
+# With an SSH agent on this host, let the workspace use it for git over SSH. The
+# keys stay on the host. A workspace created without an agent has no agent mount;
+# use --recreate once an agent is running.
+if [ -S "${SSH_AUTH_SOCK:-}" ]; then
+    set -- --forward-agent "$@"
+fi
+
+sshpod up "$workspace_name" --provider "$provider_name" "$@"
 echo "Enter with: scripts/dev-ssh"

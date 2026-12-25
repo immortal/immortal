@@ -18,7 +18,7 @@ cargo build --workspace --release --locked
 On FreeBSD, build on the oldest release you deploy to. A native build on 14.5 or
 later watches definitions through inotify, which older releases do not have.
 
-The install commands below read `target/release`. A DevPod build keeps its
+The install commands below read `target/release`. A development-container build keeps its
 artifacts in the container's `CARGO_TARGET_DIR` volume instead, so it does not
 produce them on the host.
 

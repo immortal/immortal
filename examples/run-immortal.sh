@@ -68,7 +68,7 @@ else
     printf 'Starting %s in %s mode with automatic control directory %s\n' \
         "$service" "$mode" "$runtime_root/$service"
 fi
-printf 'Inspect it from another DevPod shell with examples/run-immortalctl.sh\n'
+printf 'Inspect it from another container shell with examples/run-immortalctl.sh\n'
 
 run_immortal() {
     if [ -n "$explicit_control" ]; then

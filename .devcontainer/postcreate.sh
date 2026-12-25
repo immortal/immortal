@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-time DevPod provisioning: shell/editor dependencies, mise-managed tools,
-# Rust components, and personal dotfiles.
+# One-time provisioning, run by sshpod when it creates the container: shell and
+# editor dependencies, mise-managed tools, Rust components, and dotfiles.
 
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,19 +14,21 @@ sudo mkdir -p \
     "$HOME/.local/bin" "$HOME/.local/share" "$HOME/.cache" "$HOME/.config"
 sudo chown -R "$(id -u):$(id -g)" \
     "$HOME/.local" "$HOME/.cache" "$HOME/.config" \
-    /home/vscode/.cargo /home/vscode/.rustup 2>/dev/null || true
+    /home/vscode/.cargo "$REPO_ROOT/tools/target" 2>/dev/null || true
 
-# Match the reusable shell and Neovim environment from pg_exporter.
+# Dev Container Features would need the Dev Container CLI on the host, so none
+# are used: git comes with the image, zsh from here, and Neovim from mise. socat
+# is what `sshpod forward` relays ports with.
 sudo apt-get update
-sudo apt-get install -y \
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
     build-essential ca-certificates curl delta dnsutils fd-find fzf git gnupg iputils-ping jq \
     libbz2-dev libcap2-bin libffi-dev liblzma-dev libnss3-tools libreadline-dev libsqlite3-dev \
-    libssl-dev luarocks make netcat-openbsd openssh-client pkg-config rsync \
-    tig tmux unzip wget xz-utils yq zip zlib1g-dev
+    libssl-dev luarocks make netcat-openbsd openssh-client pkg-config rsync socat \
+    tig tmux unzip wget xz-utils yq zip zlib1g-dev zsh
 
 command -v zsh >/dev/null 2>&1 && sudo chsh -s "$(command -v zsh)" vscode || true
 
-# Install mise tools with retries so an optional download cannot brick DevPod.
+# Install mise tools with retries so an optional download cannot brick the workspace.
 if ! command -v mise >/dev/null 2>&1; then
     curl -fsSL https://mise.run | sh
 fi
@@ -67,13 +69,13 @@ grep -qxF 'export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"' ~
 
 cargo fetch || true
 
-# Apply personal dotfiles. This provides the slick prompt, zinit, mise shell
+# Apply dotfiles from IMMORTAL_DOTFILES, or none when it is `none`. This provides the slick prompt, zinit, mise shell
 # activation, Neovim configuration, and related command-line setup.
 apply_dotfiles() {
     set +e
-    dotfiles_repo="${DEVPOD_DOTFILES:-https://github.com/nbari/dotfiles-devpod.git}"
-    [ "$dotfiles_repo" != "" ] || {
-        echo "No dotfiles repository configured; skipping."
+    dotfiles_repo="${IMMORTAL_DOTFILES:-https://github.com/sshpod/dotfiles.git}"
+    [ "$dotfiles_repo" != "none" ] || {
+        echo "IMMORTAL_DOTFILES is 'none'; no dotfiles are applied."
         return 0
     }
 

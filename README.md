@@ -27,7 +27,9 @@ uses a new bounded control protocol.
 
 ## Quick start
 
-Build and validate inside the repository DevPod:
+Build and validate inside the
+[development container](.devcontainer/README.md), which needs only rootless
+Podman and [sshpod](https://www.sshpod.com) on the host:
 
 ```sh
 scripts/dev-up
@@ -366,7 +368,7 @@ The repository includes a minimal portable definition at
 `immortal --config examples/services/sleep.yml --check-config`, or exercise
 directory planning without creating runtime state with
 `immortaldir --once --dry-run examples/services`.
-For an interactive DevPod run, start the controlled example in one terminal and
+For an interactive run in the development container, start the controlled example in one terminal and
 inspect or halt it from another:
 
 ```sh
@@ -1019,7 +1021,8 @@ request and response frame decoders. A valid version 2 definition seeds the
 configuration target; generated corpus entries and crash artifacts remain local
 and outside Git.
 
-Install `cargo-fuzz` and run bounded local checks inside DevPod:
+Install `cargo-fuzz` and run bounded local checks inside the development
+container:
 
 ```sh
 scripts/dev-ssh cargo install cargo-fuzz --locked
@@ -1062,7 +1065,8 @@ exercises and direct `--logfile`/`--logger` scenarios.
 
 ## Performance and release evidence
 
-Run the dependency-free benchmark harnesses inside DevPod:
+Run the dependency-free benchmark harnesses inside the development
+container:
 
 ```sh
 scripts/dev-ssh cargo bench -p immortal-core --bench core_contracts
@@ -1096,7 +1100,7 @@ just ci
 cargo check --workspace --target x86_64-unknown-freebsd --locked
 ```
 
-Through DevPod, run from the host:
+Through the development container, run from the host:
 
 ```sh
 scripts/dev-up
@@ -1110,7 +1114,7 @@ part of `just ci` and the hosted quality job.
 For repeated release-candidate exercise, run the complete contract suite between
 1 and 100 times. Every process contract retains its own hard deadline and
 cleanup guard, so a failing iteration terminates without advancing to the next.
-In DevPod, prefix the command with `scripts/dev-ssh`:
+In the development container, prefix the command with `scripts/dev-ssh`:
 
 ```sh
 just soak 10
