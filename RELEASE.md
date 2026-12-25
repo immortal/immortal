@@ -18,22 +18,35 @@ workflow definition or an unreviewed local measurement is not sufficient.
 
 These gates cannot be checked by elapsed time, intention, or generated text.
 
-The process-library dependency is the published crates.io `fork` 0.12.0
-release, built from fork commit `dd7fec5e87ade5a5200d840611cc693d3f3bd7ae` and
-locked in `Cargo.lock` with its registry source and checksum
-`5d11ade641d9b2dee55b7704802a27aa5208d968165355a281fc72ab2e9b2f01`, without a
-Git or local patch override. It keeps the process-group probe, the
-anchor-pinned guard group with helper-mediated delivery, and the
-waitable-children policy APIs that COR-008 and COR-009 rely on, and adds the
-guard helper's signal reset and orderly cleanup that 0.11.0 lacked; its public
-API is checked against 0.11.0 by CI, and its own native Linux, macOS, FreeBSD,
-and musl matrix passed for the release commit in
-[fork CI run 43914125390](https://github.com/immortal/fork/actions/runs/43914125390).
-The process-library gate is complete once the Immortal checkpoint locked to
-this release passes its native Linux, macOS, and FreeBSD matrices, recorded
-under COR-008 and COR-009 in VALIDATION.md. Release eligibility remains
-blocked by that checkpoint and by the external real-host, campaign, and drill
-gates above.
+### Gate status
+
+[VALIDATION.md](VALIDATION.md#current-candidate-evidence) owns the evidence;
+this summary only says what it covers.
+
+| Gate | Last evidence | Release commit |
+|---|---|---|
+| Lifecycle benchmarks and ceilings | Met at `912d90e` on Linux, macOS, and FreeBSD | Open |
+| Install, boot, shutdown, upgrade, and rollback drills | Passed at `3befcfc` on Linux and FreeBSD; the FreeBSD ordered-shutdown script was added afterward | Open |
+| 24-hour campaigns | Met at `912d90e` on Linux, macOS, and FreeBSD | Open |
+| Seven-day FreeBSD canary | Met at `912d90e` | Open |
+| Process library | Met with `fork` 0.12.1 at `ee8aa20` | Recheck in CI |
+
+Linked dependencies, configuration parsing, and the directory watcher changed
+after `912d90e`, so its evidence does not carry over by itself. Once the release
+commit is frozen, repeat each open gate at that commit, or record in
+VALIDATION.md why the earlier evidence still describes it.
+
+The process library is the published crates.io `fork` 0.12.1 release, built from
+fork commit `2105bd6679b450f3ec6a4026d60f5e867bd8352e` and locked in
+`Cargo.lock` with its registry source and checksum
+`e1e4418af2fbd4d0b65621b33311bdd3147f4edc5d6b6b48c33db29e0c3431f1`, without a
+Git or local patch override. Its library code is identical to 0.12.0. It keeps
+the process-group probe, the anchor-pinned guard group with helper-mediated
+delivery, and the waitable-children policy APIs that COR-008 and COR-009 rely
+on, together with the guard helper's signal reset and orderly cleanup. Its
+native Linux, macOS, and FreeBSD tests, musl build, and public API check passed
+for the release commit in
+[fork CI run 51847514433](https://github.com/immortal/fork/actions/runs/51847514433).
 
 ## Candidate validation
 
@@ -50,8 +63,8 @@ gates above.
    `immortaldir --once --dry-run` upgrade rehearsal.
 7. Verify that no test or rehearsal leaves a child, process group, socket, lock,
    PID file, runtime directory, or temporary definition behind.
-8. Review the breaking-change and rollback instructions before creating a
-   signed release-candidate tag.
+8. Review the breaking-change and rollback instructions before creating the
+   signed release tag. Do not create pre-release tags.
 
 Do not publish a crate, tag, GitHub release, package, or announcement from an
 agent run unless the maintainer explicitly authorizes that external action.

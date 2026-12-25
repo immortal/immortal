@@ -331,76 +331,6 @@ exact revisions:
   [`freebsd-15.1-912d90e-canary-resource`](validation/evidence/freebsd-15.1-912d90e-canary-resource),
   with the supervisor-boundary records xz-compressed as before.
 - At the same commit the lifecycle benchmarks ran twelve times, six hours
-  apart, across four days on each of Linux and FreeBSD and establish the
-  regression ceilings recorded under Performance evidence, retained in
-  [`linux-6.12-3befcfc-benchmarks`](validation/evidence/linux-6.12-3befcfc-benchmarks)
-  and [`freebsd-15.1-3befcfc-benchmarks`](validation/evidence/freebsd-15.1-3befcfc-benchmarks).
-  The release drills, install, boot, shutdown, strict-v2 migration, upgrade
-  from `43a7a6e`, and rollback to it, passed on Linux under the shipped
-  systemd unit and on FreeBSD under the shipped `rc.d` script. Each step is a
-  traced script retained with its output in
-  [`linux-6.12-3befcfc-drills`](validation/evidence/linux-6.12-3befcfc-drills)
-  and [`freebsd-15.1-3befcfc-drills`](validation/evidence/freebsd-15.1-3befcfc-drills),
-  whose summaries list the findings. On FreeBSD both services restarted about
-  two seconds after the reboot, and the services stopped without an ordered
-  shutdown: the `rc.d` script has no equivalent of the Linux companion unit
-  yet, and the next candidate designs one. The Linux drills found that `INSTALL.md`
-  installed `immortallog` where a supervisor does not look for it, and that it
-  overstated what `immortaldir --once --dry-run` validates; commit `1c7fbf2`
-  corrects both documents and changes no code.
-- Commit `5f0e6de` then updated the build-only `libz-sys` to 1.1.33 for
-  RUSTSEC-2026-0418, which had turned the security workflow red. `libz-sys`
-  reaches the workspace only through `immortal-core`'s build dependency on
-  `built`, so no libz code is linked. Rebuilding the release binaries on the
-  Linux host at both lock files showed every compiler invocation unchanged
-  apart from crate-ID hashes, except the two that compile `libz-sys` itself,
-  and the same set of linked crates, so the evidence above still describes
-  that code.
-- Immortal commit `912d90e482cd280f76e520e17f31595b0c19df6b`, locked to `fork`
-  0.12.0, replaced `2d9785c`, whose round stopped on a flaky test, and
-  completed the 24-hour campaigns on three real hosts, each building with
-  rustc 1.97.0: a Debian
-  13 virtual machine with Linux 6.12.113 on x86_64, a FreeBSD 15.1-RELEASE-p6
-  virtual machine on amd64, and an Apple M1 Mac mini running macOS 27.2.1. The
-  contract soak ran the complete workspace suite back to back for 24 hours with
-  577 clean passing samples on Linux, 601 on FreeBSD, and 526 on macOS. The
-  resource campaign recorded under RES-005 followed on each host: 65 broker
-  samples and 167,764 supervisor samples on Linux, 65 and 167,983 on FreeBSD,
-  and 65 and 168,100 on macOS. The broker never retained a child and held a
-  constant 10 descriptors on Linux and 13 on FreeBSD and macOS, with resident
-  memory between 2,924 and 2,936 KiB on Linux, 4,888 and 4,892 KiB on FreeBSD,
-  and 3,056 and 3,504 KiB on macOS. The supervisor held exactly its one service
-  child and a constant 12 descriptors on Linux and 15 on FreeBSD and macOS, with
-  resident memory between 11,524 and 11,588 KiB on Linux, 11,380 and 11,420 KiB
-  on FreeBSD, and 10,832 and 12,112 KiB on macOS. The records, metadata, and
-  SHA-256 manifests are retained in
-  [`linux-6.12-912d90e-validation`](validation/evidence/linux-6.12-912d90e-validation),
-  [`linux-6.12-912d90e-resource`](validation/evidence/linux-6.12-912d90e-resource),
-  [`freebsd-15.1-912d90e-validation`](validation/evidence/freebsd-15.1-912d90e-validation),
-  [`freebsd-15.1-912d90e-resource`](validation/evidence/freebsd-15.1-912d90e-resource),
-  [`macos-27.2-912d90e-validation`](validation/evidence/macos-27.2-912d90e-validation),
-  and
-  [`macos-27.2-912d90e-resource`](validation/evidence/macos-27.2-912d90e-resource),
-  with the supervisor-boundary records xz-compressed as before.
-- The seven-day FreeBSD canary at the same commit ran on two dedicated virtual
-  machines. Its contract week passed with 4,200 clean contract-soak samples,
-  retained in
-  [`freebsd-15.1-912d90e-canary-validation`](validation/evidence/freebsd-15.1-912d90e-canary-validation).
-  The resource week ran as two parts on a third, dedicated FreeBSD 15.1-RELEASE-p6
-  virtual machine, because a Proxmox host maintenance reboot at 2026-11-30
-  02:00 UTC cut the first attempt before its supervisor half. The broker half
-  was kept (65 clean at-rest samples, never a retained child, a constant 13
-  descriptors, resident memory between 5,088 and 5,092 KiB) and the supervisor
-  half was rerun from the start for the full 84 hours on the same machine and
-  toolchain, with automatic host reboots disabled. It recorded 1,176,947 clean
-  supervisor samples: exactly one service child, a constant 15 descriptors, and
-  resident memory between 12,732 and 12,752 KiB. The records, metadata, and
-  SHA-256 manifest are retained in
-  [`freebsd-15.1-912d90e-canary-resource`](validation/evidence/freebsd-15.1-912d90e-canary-resource),
-  with the supervisor-boundary records xz-compressed as before, and the
-  interrupted first attempt's broker records in
-  [`freebsd-15.1-912d90e-canary-resource-interrupted`](validation/evidence/freebsd-15.1-912d90e-canary-resource-interrupted).
-- At the same commit the lifecycle benchmarks ran twelve times, six hours
   apart, across three days on each of Linux, FreeBSD, and macOS, retained in
   [`linux-6.12-912d90e-benchmarks`](validation/evidence/linux-6.12-912d90e-benchmarks),
   [`freebsd-15.1-912d90e-benchmarks`](validation/evidence/freebsd-15.1-912d90e-benchmarks),
@@ -429,6 +359,20 @@ exact revisions:
   drill needs administrator access the maintainer cannot grant on the macOS
   host, and the macOS 24-hour campaign and benchmarks above are retained
   without it. Immortal makes no macOS production-readiness claim.
+
+- Immortal commit `ee8aa2023173f24cf3cc532907c9afc13bd3d021`, locked to `fork`
+  0.12.1, passed its native Linux, macOS, and FreeBSD lifecycle jobs, lint, and
+  FreeBSD compile check in
+  [Rust CI run 51853151322](https://github.com/immortal/immortal/actions/runs/51853151322),
+  with audit and dependency policy in
+  [security run 51853151213](https://github.com/immortal/immortal/actions/runs/51853151213)
+  and both bounded parser fuzz targets in
+  [fuzz run 51853151197](https://github.com/immortal/immortal/actions/runs/51853151197).
+  It updates `tokio`, `notify`, `serde-saphyr`, and other linked dependencies,
+  rejects quoted numbers and booleans in typed configuration fields, and stops
+  the directory watcher from reacting to its own reads. The `912d90e` campaigns,
+  canary, benchmarks, and drills therefore do not describe this code, and none
+  of them has been repeated at it.
 
 Apart from the campaigns, the canary, and the benchmarks recorded above, this
 evidence proves the repository contracts. It does not replace the comparative
