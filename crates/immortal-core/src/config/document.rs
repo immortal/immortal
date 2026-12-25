@@ -166,7 +166,12 @@ pub(super) fn parse_current(source: &str) -> Result<ServiceConfig, ConfigError> 
     })
 }
 
-/// Bounded YAML parser budget shared by every decode call in this pipeline.
+/// Bounded YAML parser budget and scalar policy shared by every decode call.
+///
+/// Quoted scalars are strings, so typed numeric and boolean fields reject them,
+/// and tags on field names are errors. Uppercase radix prefixes such as `0X10`
+/// are plain text, so an unquoted environment value is never silently rewritten
+/// as a decimal.
 pub(super) fn yaml_options() -> serde_saphyr::Options {
     serde_saphyr::options! {
         budget: serde_saphyr::budget! {
@@ -185,6 +190,9 @@ pub(super) fn yaml_options() -> serde_saphyr::Options {
             max_replay_stack_depth: 32,
             max_alias_expansions_per_anchor: 128,
         },
+        coerce_quoted_scalars: false,
+        lowercase_radix_prefixes_only: true,
+        reject_tagged_field_names: true,
     }
 }
 
@@ -214,6 +222,72 @@ mod tests {
         assert!(emitted.lines().any(|line| line == "environment:"));
         assert!(!emitted.lines().any(|line| line == "env:"));
         Ok(())
+    }
+
+    #[test]
+    fn typed_fields_reject_quoted_scalars() -> Result<(), Box<dyn Error>> {
+        let config = parse_str(
+            "version: 2\ncommand: [/bin/true]\nenabled: false\nstart_delay_seconds: 5\n",
+        )?;
+        assert!(!config.enabled);
+        assert_eq!(config.start_delay_seconds, 5);
+
+        for source in [
+            "version: \"2\"\ncommand: [/bin/true]\n",
+            "version: 2\ncommand: [/bin/true]\nenabled: 'false'\n",
+            "version: 2\ncommand: [/bin/true]\nstart_delay_seconds: \"5\"\n",
+        ] {
+            assert!(parse_str(source).is_err(), "accepted {source:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn environment_preserves_quoted_and_uppercase_radix_text() -> Result<(), Box<dyn Error>> {
+        let config = parse_str(
+            "version: 2\ncommand: [/bin/true]\nenv:\n  QUOTED: \"0x10\"\n  UPPER: 0X10\n",
+        )?;
+        assert_eq!(
+            config.environment,
+            BTreeMap::from([
+                ("QUOTED".to_owned(), "0x10".to_owned()),
+                ("UPPER".to_owned(), "0X10".to_owned()),
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn environment_rejects_unquoted_integers_beyond_64_bits() -> Result<(), Box<dyn Error>> {
+        for value in ["99999999999999999999", "0xffffffffffffffffffff"] {
+            let source = format!("version: 2\ncommand: [/bin/true]\nenv:\n  KEY: {value}\n");
+            assert!(parse_str(&source).is_err(), "accepted unquoted {value}");
+
+            let source = format!("version: 2\ncommand: [/bin/true]\nenv:\n  KEY: \"{value}\"\n");
+            let config = parse_str(&source)?;
+            assert_eq!(
+                config.environment.get("KEY").map(String::as_str),
+                Some(value)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scalars_reject_string_tags_and_uppercase_radix_in_typed_fields() {
+        for source in [
+            "version: ! 2\ncommand: [/bin/true]\n",
+            "version: 2\ncommand: [/bin/true]\nstart_delay_seconds: ! 5\n",
+            "version: 2\ncommand: [/bin/true]\nstart_delay_seconds: 0X5\n",
+            "version: 2\ncommand: [/bin/true]\nenv:\n  KEY: !str 1\n",
+        ] {
+            assert!(parse_str(source).is_err(), "accepted {source:?}");
+        }
+    }
+
+    #[test]
+    fn tagged_field_names_are_rejected() {
+        assert!(parse_str("version: 2\ncommand: [/bin/true]\n!x enabled: false\n").is_err());
     }
 
     #[test]

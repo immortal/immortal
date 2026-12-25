@@ -243,7 +243,11 @@ The only accepted schema is `version: 2`. The version marker is mandatory,
 unknown fields fail validation, commands are argv arrays, durations state their
 unit, and every nested policy is typed. `environment` is the canonical
 environment-map field; `env` is an accepted input alias, but a document cannot
-contain both and canonical output always uses `environment`. The complete
+contain both and canonical output always uses `environment`. Write numbers and
+booleans in typed fields without quotes: `start_delay_seconds: "5"` and
+`enabled: "true"` are rejected because quoted values are strings. Quote environment
+values which must be kept exactly as written: unquoted numbers may be
+normalized, and unquoted integers beyond 64 bits are rejected. The complete
 currently implemented shape is:
 
 ```yaml
