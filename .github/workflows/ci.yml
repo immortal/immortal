@@ -4,7 +4,9 @@ name: Rust CI
 on:
   push:
     branches:
-      - rust
+      - sandbox
+      - develop
+      - main
   pull_request:
   workflow_dispatch:
 

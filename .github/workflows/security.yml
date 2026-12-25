@@ -4,7 +4,9 @@ name: Rust Security
 on:
   push:
     branches:
-      - rust
+      - sandbox
+      - develop
+      - main
   pull_request:
   schedule:
     - cron: "0 0 * * 1"

@@ -21,8 +21,8 @@ immortalctl -------- authenticated local control --------> immortal
 > release and not yet declared production-ready. Release claims require the
 > retained evidence in [VALIDATION.md](VALIDATION.md) and [RELEASE.md](RELEASE.md).
 
-The Go implementation remains on `master` and `develop` as a read-only
-requirements reference. Rust accepts only strict `version: 2` definitions and
+The Go implementation remains on `master` as a read-only requirements reference.
+Rust development happens on `sandbox` and `develop`. Rust accepts only strict `version: 2` definitions and
 uses a new bounded control protocol.
 
 ## Quick start

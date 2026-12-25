@@ -4,7 +4,9 @@ name: Rust Fuzzing
 on:
   push:
     branches:
-      - rust
+      - sandbox
+      - develop
+      - main
     paths:
       - ".github/workflows/fuzz.yml"
       - "Cargo.lock"

@@ -6,13 +6,24 @@ ensure every change remains reviewable.
 
 ## Start here
 
-Immortal is being rebuilt from Go to Rust on the `rust` branch.
+Immortal is a Rust project. Three long-lived branches carry it, always moving
+forward by fast-forward, never by force:
+
+| Branch | Role |
+|---|---|
+| `sandbox` | Day-to-day work and release preparation |
+| `develop` | Commits that passed CI on `sandbox`; releases are built from it |
+| `main` | Released commits only; created by the first release |
+
+`master` holds the retired Go implementation as a read-only reference. It stays
+the default branch until the first release replaces it with `main`.
 
 - Follow this contract strictly. If a request conflicts with it, explain the
   conflict and propose a compliant alternative.
-- Work only on the Rust implementation unless explicitly instructed otherwise.
-- Treat `master` and `develop` as read-only references for the Go implementation.
-- Never modify, merge, rebase, delete, or force-push `master` or `develop`.
+- Commit to `sandbox`. Move `develop` only by fast-forward to a commit whose CI
+  passed on `sandbox`, and only with the maintainer's authorization.
+- Never rewrite, delete, or force-push `sandbox`, `develop`, or `main`.
+- Never modify, merge, rebase, delete, or force-push `master`.
 - Do not restore old Go code or the previous Rust prototype into this branch.
 - Keep diffs focused. Do not rename, reorder, refactor, or clean up unrelated
   code.
@@ -286,7 +297,7 @@ constraint or compatibility target. Breaking CLI, configuration, and protocol
 changes are allowed when they materially improve correctness, safety, clarity,
 or operability.
 
-- Inspect old behavior with `git show master:path/to/file`; keep the Go branches
+- Inspect old behavior with `git show master:path/to/file`; keep `master`
   unchanged.
 - Convert relevant Go behavior into Rust requirements or contract tests where it
   remains applicable.
