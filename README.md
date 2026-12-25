@@ -60,6 +60,8 @@ definition migration, and rollback.
 | [DESIGN.md](DESIGN.md) | Architecture, ownership boundaries, and process-safety rationale |
 | [TRACEABILITY.md](TRACEABILITY.md) | Public contract to automated test mapping |
 | [VALIDATION.md](VALIDATION.md) | Correctness, resilience, performance, and platform evidence |
+| [VERSIONING.md](VERSIONING.md) | Compatibility promise and supported releases |
+| [SECURITY.md](SECURITY.md) | Private vulnerability reporting |
 | [RELEASE.md](RELEASE.md) | Release-candidate gates and procedure |
 | [AGENTS.md](AGENTS.md) | Mandatory contributor and coding-agent rules |
 | [FreeBSD.md](FreeBSD.md) | FreeBSD process-reaping model, nested reapers, and a runnable reproducer |
