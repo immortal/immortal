@@ -28,8 +28,8 @@ case "$*" in
         echo "$GITHUB_SHA" > "$GH_STATE/tag"
         touch "$GH_STATE/published"
         ;;
-    "api "*"/git/ref/tags/v1.2.0 "*) cat "$GH_STATE/tag" ;;
-    "release download v1.2.0 --dir "*) cp "$GH_STATE/assets/"* "$5/" ;;
+    "api "*"/git/ref/tags/1.2.0 "*) cat "$GH_STATE/tag" ;;
+    "release download 1.2.0 --dir "*) cp "$GH_STATE/assets/"* "$5/" ;;
     *) echo "Unexpected gh call: $*" >&2; exit 2 ;;
 esac
 STUB
@@ -43,7 +43,7 @@ publish() {
     ln -s "$root/.github/scripts" "$temp/$1/.github/scripts"
     [[ -z "${corrupt:-}" ]] || touch "$GH_STATE/corrupt"
     printf '%s\n' "$2" > "$GH_STATE/releases.json"
-    printf '%s\n' "${3:-v1.1.0}" > "$GH_STATE/tags"
+    printf '%s\n' "${3:-1.1.0}" > "$GH_STATE/tags"
     echo 2222222222222222222222222222222222222222 > "$GH_STATE/tag"
     echo Notes. > "$RUNNER_TEMP/notes.md"
     cd "$temp/$1"
@@ -65,13 +65,13 @@ expect() {
     echo "Passed: $1"
 }
 draft() {
-    printf '[{"id": 4, "tag_name": "v1.2.0", "draft": true, "target_commitish": "%s", "html_url": "u", "body": "%s"}]' \
+    printf '[{"id": 4, "tag_name": "1.2.0", "draft": true, "target_commitish": "%s", "html_url": "u", "body": "%s"}]' \
         "$sha" "$1"
 }
 
 publish first '[]'
 expect "a new version is drafted, checked, and published" 0 published
-grep -q '^release create v1.2.0 .*--draft --target 1111' "$GH_STATE/calls"
+grep -q '^release create 1.2.0 .*--draft --target 1111' "$GH_STATE/calls"
 publish own_draft "$(draft "<!-- Release run 42 at $sha -->")"
 expect "a draft this run left behind is replaced" 0 published
 publish foreign_draft "$(draft "Written by hand.")"
@@ -79,9 +79,11 @@ expect "a draft from elsewhere is left alone" 1 unpublished
 if grep -q DELETE "$GH_STATE/calls"; then exit 1; fi
 corrupt=1 publish corrupt '[]'
 expect "a damaged upload stays an unpublished draft" 1 unpublished
-publish skipped '[]' v1.0.0
+publish skipped '[]' 1.0.0
 expect "a version that skips one is refused" 1 unpublished
-publish old_style '[]' 1.1.0
-expect "tags without the prefix count as earlier releases" 0 published
-publish moved_tag '[{"id": 4, "tag_name": "v1.2.0", "draft": false}]'
+publish old_style '[]' v1.1.0
+expect "the older v-prefixed tags still count as earlier releases" 0 published
+publish old_skipped '[]' v1.0.0
+expect "a version that skips one after a v-prefixed tag is refused" 1 unpublished
+publish moved_tag '[{"id": 4, "tag_name": "1.2.0", "draft": false}]'
 expect "a published tag at another commit is refused" 1 unpublished

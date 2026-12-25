@@ -2,7 +2,7 @@
 set -euo pipefail
 
 releases="repos/$GITHUB_REPOSITORY/releases"
-tag="v$VERSION"
+tag="$VERSION"
 marker="<!-- Release run $GITHUB_RUN_ID at $GITHUB_SHA -->"
 
 fail() { echo "::error::$*"; exit 1; }

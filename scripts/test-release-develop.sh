@@ -205,27 +205,27 @@ expect "a failed retry stops after one attempt and keeps main" 1 0 1 kept
 [[ "$(wc -l < "$GH_STATE/reruns")" -eq 1 ]]
 
 release published "$(run "$(entry 4 SHA completed '"failure"'), $(entry 6 SHA completed '"failure"')")" \
-    0 0 0 success success v1.2.3 6
+    0 0 0 success success 1.2.3 6
 expect "a published release resumes the run that owns it" 0 0 1 moved
 [[ "$(cat "$GH_STATE/reruns")" == "run rerun 6 --repo github.com/example/fixture --failed" ]]
 
-release unnamed "$(run "$(entry 4 SHA completed '"failure"')")" 0 0 0 success success v1.2.3
+release unnamed "$(run "$(entry 4 SHA completed '"failure"')")" 0 0 0 success success 1.2.3
 expect "a published release that names no run is not dispatched again either" 1 0 0 kept
 [[ ! -s "$GH_STATE/reruns" ]]
 
-release elsewhere "$(run "$(entry 4 SHA completed '"failure"')")" 0 0 0 success success v1.2.3 22 "$other"
+release elsewhere "$(run "$(entry 4 SHA completed '"failure"')")" 0 0 0 success success 1.2.3 22 "$other"
 expect "a release that names a run of another commit is not taken at its word" 1 0 0 kept
 [[ ! -s "$GH_STATE/reruns" ]]
 
 release unlisted_publisher "$(run "$(entry 4 SHA completed '"failure"'), $(entry 6 $other completed '"failure"')")" \
-    0 0 0 success success v1.2.3 6
+    0 0 0 success success 1.2.3 6
 expect "the publishing run must be listed for the same develop commit" 1 0 0 kept
 [[ ! -s "$GH_STATE/reruns" ]]
 
 release marked "$none" 0 0 0 success success milestone
 expect "a tag that is not a version does not stand in for a release" 0 1 1 moved
 
-release padded "$none" 0 0 0 success success v01.2.3
+release padded "$none" 0 0 0 success success 01.2.3
 expect "a tag that only looks like a version does not stand in for one" 0 1 1 moved
 
 release partial '{"total_count": 3, "workflow_runs": []}' 0 0 0 success

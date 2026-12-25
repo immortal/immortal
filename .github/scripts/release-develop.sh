@@ -65,7 +65,7 @@ else
         $1 == sha && index($2, "refs/tags/") == 1 {
             name = substr($2, 11)
             if (substr(name, length(name) - 2) == "^{}") name = substr(name, 1, length(name) - 3)
-            if (name ~ /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/) found = name
+            if (name ~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/) found = name
         }
         END { if (found != "") print found }
     ' <<<"$tags")"

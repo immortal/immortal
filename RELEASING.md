@@ -80,8 +80,8 @@ GitHub runs no scheduled workflow from this repository's Rust branches.
 3. **Verify.** Requires exactly these archives, checks what is inside, and writes
    `SHA256SUMS`.
 4. **Publish.** Attests the files, uploads them to a draft, compares the uploaded
-   checksums, and publishes the draft. GitHub creates the `vX.Y.Z` tag at that
-   moment. The files are then downloaded and compared once more.
+   checksums, and publishes the draft. GitHub creates the tag at that moment:
+   the plain version, such as `0.25.0`, without a `v`. The files are then downloaded and compared once more.
 
 ## Rehearse without publishing
 
