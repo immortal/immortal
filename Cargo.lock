@@ -209,9 +209,9 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fork"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d11ade641d9b2dee55b7704802a27aa5208d968165355a281fc72ab2e9b2f01"
+checksum = "e1e4418af2fbd4d0b65621b33311bdd3147f4edc5d6b6b48c33db29e0c3431f1"
 dependencies = [
  "libc",
 ]
