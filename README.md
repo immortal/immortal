@@ -195,6 +195,19 @@ metadata, so an incremental build cannot retain a revision from an earlier
 commit. The short `-V` form prints only the executable name and package version,
 such as `immortal 0.1.0`.
 
+## Supported platforms
+
+| Platform | Architecture | Release archive | Evidence |
+|---|---|---|---|
+| Linux | x86_64 | Yes | CI and release campaigns |
+| Linux | aarch64 | Yes | CI |
+| FreeBSD | x86_64 | Yes | CI and release campaigns |
+| macOS, latest release | Apple silicon | Yes, best effort | CI; not a server target |
+
+FreeBSD on aarch64 is planned. Rust does not ship a prebuilt standard library for
+it yet, so there is no release archive and no test evidence. macOS on Intel is not
+supported.
+
 ## Compatibility and upgrade policy
 
 The Rust rewrite is a new major generation, not a drop-in replacement for the

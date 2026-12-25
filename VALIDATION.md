@@ -383,6 +383,13 @@ broker field inventory is mapped to its success and failure coverage in
 [`TRACEABILITY.md`](TRACEABILITY.md). That audit establishes test ownership; it
 does not change any Pending real-host or duration gate in this document.
 
+## Supported platforms
+
+[README.md](README.md#supported-platforms) lists the supported platforms. The
+real-host campaigns below run on Linux x86_64, FreeBSD x86_64, and macOS on Apple
+silicon. Linux aarch64 has only the native CI lifecycle job, so claims about soak
+and long-running resource use do not cover it.
+
 ## Comparative reference set
 
 The common comparison set is Immortal, runit, daemontools, and s6. systemd is

@@ -48,6 +48,19 @@ native Linux, macOS, and FreeBSD tests, musl build, and public API check passed
 for the release commit in
 [fork CI run 51847514433](https://github.com/immortal/fork/actions/runs/51847514433).
 
+## Where releases are published
+
+A release is a GitHub release with one archive per platform in
+[README.md](README.md#supported-platforms) and a `SHA256SUMS` file. Nothing else
+is published for 0.25.0:
+
+- **crates.io** is possible for a workspace, but every crate would be published
+  separately and in order, starting with `immortal-core`. That would turn its
+  internal API into a public promise and gain little for a set of binaries that
+  must be installed together. The crates keep `publish = false`.
+- **System packages, Homebrew, and a container image** are tracked separately and
+  can be built from the same archives later.
+
 ## Candidate validation
 
 1. Confirm a clean worktree and review every change since the previous tag.
