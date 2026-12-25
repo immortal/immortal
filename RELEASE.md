@@ -66,5 +66,17 @@ for the release commit in
 8. Review the breaking-change and rollback instructions before creating the
    signed release tag. Do not create pre-release tags.
 
+## Security releases
+
+1. Confirm the report in its private GitHub advisory, and fix it in the
+   advisory's temporary private fork so that the fix is not public early.
+2. Add a regression test that fails without the fix.
+3. Run the candidate validation above. For an urgent fix, the maintainer may
+   release before the 24-hour campaigns and the canary finish: record that
+   decision in VALIDATION.md, and complete them afterward.
+4. Publish the release as the next third-number version, then publish the
+   advisory with the affected and fixed versions, and request a CVE when users
+   need to track it.
+
 Do not publish a crate, tag, GitHub release, package, or announcement from an
 agent run unless the maintainer explicitly authorizes that external action.

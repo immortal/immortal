@@ -37,6 +37,7 @@ same detail everywhere.
 | `TRACEABILITY.md` | Public inputs and outputs mapped to success and failure tests |
 | `VALIDATION.md` | Correctness, resilience, performance, and platform evidence |
 | `RELEASE.md` | Release-candidate gates and procedure |
+| `SECURITY.md` | Private vulnerability reporting and what reporters can expect |
 | `VERSIONING.md` | Compatibility promise, supported releases, and minimum Rust version |
 | `AGENTS.md` | Mandatory contribution and implementation rules |
 | `FreeBSD.md` | FreeBSD process-reaping model, nested-reaper rationale, and reproducer |

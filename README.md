@@ -203,7 +203,8 @@ Selected Go CLI spellings remain aliases where they are unambiguous and safe.
 This convenience does not imply configuration, control-protocol, process, or
 behavioral compatibility. Intentional changes are documented and tested.
 [VERSIONING.md](VERSIONING.md) says what a version number promises and which
-releases receive fixes.
+releases receive fixes. Report vulnerabilities privately, as
+[SECURITY.md](SECURITY.md) describes.
 
 The evidence required for resilience, comparative performance, and release
 claims is tracked in [VALIDATION.md](VALIDATION.md). A checked implementation
