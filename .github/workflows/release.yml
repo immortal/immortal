@@ -169,6 +169,9 @@ jobs:
             target: aarch64-unknown-freebsd
             timeout: 240
             prepare: pkg install -y rust
+            # The packaged compiler changes without notice, and the workspace
+            # denies warnings: a new lint must not block a tested commit.
+            rustflags: --cap-lints=warn
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -187,6 +190,7 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
             export RUSTUP_TOOLCHAIN="${{ needs.guard.outputs.rust }}"
             export CARGO_TARGET_DIR=/tmp/immortal-target
+            export RUSTFLAGS="${{ matrix.rustflags }}"
             printf '[safe]\n\tdirectory = *\n' >> "$HOME/.gitconfig"
             sh .github/scripts/build-archive.sh "${{ matrix.target }}" "${{ github.sha }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7

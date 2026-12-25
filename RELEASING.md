@@ -85,7 +85,8 @@ GitHub runs no scheduled workflow from this repository's Rust branches.
 
 ## Rehearse without publishing
 
-Push any commit to `release-rehearsal`:
+Rehearse the release commit shortly before `just release`: the runner images and
+FreeBSD's packaged compiler change over time. Push any commit to `release-rehearsal`:
 
 ```sh
 git push --force origin HEAD:refs/heads/release-rehearsal
