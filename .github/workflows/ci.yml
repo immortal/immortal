@@ -35,6 +35,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features --locked
       - run: cargo check --workspace --all-targets --all-features --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just release-check
 
   native-lifecycle:
     name: Native lifecycle (${{ matrix.name }})
@@ -138,3 +142,38 @@ jobs:
           path: benchmark-results/freebsd
           if-no-files-found: error
           retention-days: 90
+
+  security:
+    name: Security
+    uses: ./.github/workflows/security.yml
+
+  fuzz:
+    name: Fuzzing
+    uses: ./.github/workflows/fuzz.yml
+
+  # The one check that branch protection and the release flow depend on, so
+  # neither has to follow job or matrix names. List every gating job here.
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs:
+      - quality
+      - native-lifecycle
+      - freebsd-check
+      - freebsd-native-lifecycle
+      - security
+      - fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: ${RESULTS}"
+          for result in ${RESULTS}; do
+            if [[ "${result}" != success ]]; then
+              echo "::error::A required job finished with '${result}'."
+              exit 1
+            fi
+          done

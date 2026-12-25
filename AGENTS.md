@@ -47,7 +47,9 @@ same detail everywhere.
 | `DESIGN.md` | Architecture, ownership boundaries, and safety rationale |
 | `TRACEABILITY.md` | Public inputs and outputs mapped to success and failure tests |
 | `VALIDATION.md` | Correctness, resilience, performance, and platform evidence |
-| `RELEASE.md` | Release-candidate gates and procedure |
+| `RELEASE.md` | Release-candidate gates and evidence |
+| `RELEASING.md` | Release steps, rehearsal, and recovery |
+| `CHANGELOG.md` | Release notes, under `## Unreleased` until the version bump |
 | `SECURITY.md` | Private vulnerability reporting and what reporters can expect |
 | `VERSIONING.md` | Compatibility promise, supported releases, and minimum Rust version |
 | `AGENTS.md` | Mandatory contribution and implementation rules |

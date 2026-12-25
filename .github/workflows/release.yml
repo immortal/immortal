@@ -1,0 +1,265 @@
+---
+name: Release
+
+# `just release` dispatches the tested develop commit, which publishes it. A push
+# to release-rehearsal builds and checks the same archives and stops there: the
+# only job that can write to the repository is skipped.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full SHA of the tested develop commit
+        required: true
+        type: string
+  push:
+    branches:
+      - release-rehearsal
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  guard:
+    name: Release guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      rust: ${{ steps.check.outputs.rust }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the commit can be released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          version="$(sh .github/scripts/workspace-version.sh)"
+          rust="$(awk -F'"' '/^channel = /{ print $2; exit }' rust-toolchain.toml)"
+          [[ "$rust" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            { echo "::error::rust-toolchain.toml must pin an exact version (got '$rust')."; exit 1; }
+          bash .github/scripts/check-release-version.sh "$version"
+          bash .github/scripts/changelog.sh notes "$version" > /dev/null
+
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/heads/release-rehearsal)
+              publish=false
+              echo "Rehearsal of $version at $GITHUB_SHA. Nothing will be published."
+              ;;
+            workflow_dispatch:refs/heads/develop)
+              if [[ "$GITHUB_SHA" != "$EXPECTED_SHA" ]]; then
+                echo "::error::develop moved to $GITHUB_SHA. Check its CI, then release again."
+                exit 1
+              fi
+              # The first release creates main, so it may not exist yet.
+              if git rev-parse --verify --quiet origin/main > /dev/null &&
+                 ! git merge-base --is-ancestor origin/main "$GITHUB_SHA"; then
+                echo "::error::develop must contain main before releasing."
+                exit 1
+              fi
+              bash .github/scripts/ci-ok-status.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+              publish=true
+              ;;
+            *)
+              echo "::error::Release from develop with just release (got $GITHUB_EVENT_NAME on $GITHUB_REF)."
+              exit 1
+              ;;
+          esac
+          {
+            echo "version=$version"
+            echo "rust=$rust"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+  # Built in an old distribution, so the archives need only glibc 2.28.
+  linux:
+    name: Archive (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    container: almalinux:8
+    timeout-minutes: 45
+    needs: guard
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.guard.outputs.rust }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      # Git must be there first: without it the checkout has no history, and the
+      # binaries could not record their commit.
+      - name: Install build dependencies
+        run: dnf install -y gcc git tar gzip
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Build the archive
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN"
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          sh .github/scripts/build-archive.sh "$TARGET" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+          overwrite: true
+          if-no-files-found: error
+
+  macos:
+    name: Archive (aarch64-apple-darwin)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    needs: guard
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.guard.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Build the archive
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          sh .github/scripts/build-archive.sh aarch64-apple-darwin "$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: dist-aarch64-apple-darwin
+          path: dist/*.tar.gz
+          overwrite: true
+          if-no-files-found: error
+
+  # 14.5 is the oldest FreeBSD whose inotify the directory watcher can use.
+  # Rust publishes no aarch64 toolchain for FreeBSD, so that build runs in an
+  # emulated machine with the compiler FreeBSD packages.
+  freebsd:
+    name: Archive (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    needs: guard
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-freebsd
+            timeout: 45
+            prepare: >-
+              pkg install -y rustup-init &&
+              rustup-init -y --profile minimal --default-toolchain ${{ needs.guard.outputs.rust }}
+          - arch: aarch64
+            target: aarch64-unknown-freebsd
+            timeout: 240
+            prepare: pkg install -y rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Build the archive inside FreeBSD
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915  # v1
+        with:
+          release: "14.5"
+          arch: ${{ matrix.arch }}
+          usesh: true
+          sync: rsync
+          copyback: true
+          prepare: ${{ matrix.prepare }}
+          run: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            export RUSTUP_TOOLCHAIN="${{ needs.guard.outputs.rust }}"
+            export CARGO_TARGET_DIR=/tmp/immortal-target
+            printf '[safe]\n\tdirectory = *\n' >> "$HOME/.gitconfig"
+            sh .github/scripts/build-archive.sh "${{ matrix.target }}" "${{ github.sha }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+          overwrite: true
+          if-no-files-found: error
+
+  verify:
+    name: Verify the archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [guard, linux, macos, freebsd]
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Check every archive and write the checksums
+        run: bash .github/scripts/verify-archives.sh "$VERSION" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: release-files
+          path: dist/*
+          overwrite: true
+          if-no-files-found: error
+
+  publish:
+    name: GitHub release
+    if: needs.guard.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: [guard, verify]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: release-files
+          path: dist
+      - name: Check the files again
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4
+        with:
+          subject-path: dist/*
+      - name: Write the release notes
+        run: |
+          set -euo pipefail
+          {
+            bash .github/scripts/changelog.sh notes "$VERSION"
+            printf '\n## Verify a download\n\n```sh\n'
+            echo 'sha256sum --check --ignore-missing SHA256SUMS'
+            echo "gh attestation verify <file> --repo $GITHUB_REPOSITORY \\"
+            echo "  --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml"
+            printf '```\n\nBuilt from %s.\n' "$GITHUB_SHA"
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Publish and verify the GitHub release
+        run: bash .github/scripts/github-release.sh

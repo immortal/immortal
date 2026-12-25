@@ -61,6 +61,10 @@ is published for 0.25.0:
 - **System packages, Homebrew, and a container image** are tracked separately and
   can be built from the same archives later.
 
+The Linux archives link against glibc, like the binaries under test. A static
+musl build would run on more systems but could not resolve service users that come
+from a directory service such as LDAP.
+
 ## Candidate validation
 
 1. Confirm a clean worktree and review every change since the previous tag.
@@ -76,8 +80,9 @@ is published for 0.25.0:
    `immortaldir --once --dry-run` upgrade rehearsal.
 7. Verify that no test or rehearsal leaves a child, process group, socket, lock,
    PID file, runtime directory, or temporary definition behind.
-8. Review the breaking-change and rollback instructions before creating the
-   signed release tag. Do not create pre-release tags.
+8. Review the breaking-change and rollback instructions, then publish with
+   [RELEASING.md](RELEASING.md). GitHub creates the tag on the signed release
+   commit. Do not create pre-release tags.
 
 ## Security releases
 

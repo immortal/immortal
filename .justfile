@@ -1,5 +1,10 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+import '.justfiles/release.just'
+
+# A version bump dates CHANGELOG.md along with the manifest and the lockfile.
+export RELEASE_BUMP_FILES := "CHANGELOG.md"
+
 tools_manifest := "tools/Cargo.toml"
 tools_target := "tools/target"
 
@@ -58,6 +63,20 @@ install-check:
     sh scripts/test-validation-evidence
     if sh scripts/validation-campaign 0 /tmp/immortal-invalid-campaign > /dev/null 2>&1; then echo "zero validation duration was accepted" >&2; exit 1; fi
 
+# Check the release scripts against stand-ins for GitHub; publishes nothing
+release-check:
+    shellcheck --severity=warning .github/scripts/*.sh scripts/test-release-bump.sh scripts/test-release-develop.sh scripts/test-github-release.sh
+    bash scripts/test-release-bump.sh
+    bash scripts/test-release-develop.sh
+    bash scripts/test-github-release.sh
+
+# Publish the tested develop commit and fast-forward main (maintainer only)
+release:
+    @bash .github/scripts/release-develop.sh
+
+_release-bump-metadata version:
+    @bash .github/scripts/changelog.sh release {{quote(version)}}
+
 audit:
     cargo audit
 
@@ -72,7 +91,7 @@ lint-policy:
             exit 1; \
         fi
 
-ci: lint-policy yaml-lint fmt-check clippy check test audit deny install-check
+ci: lint-policy yaml-lint fmt-check clippy check test audit deny install-check release-check
 
 build:
     cargo build --workspace --release --locked

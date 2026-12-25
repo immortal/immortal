@@ -50,6 +50,8 @@ the Go releases, and 0.24.7 and earlier receive no further fixes.
 Releases build with the Rust version pinned in `rust-toolchain.toml`, which
 matches `rust-version` in `Cargo.toml`. It may rise in a second-number release.
 A third-number release raises it only when a security fix requires it.
+The FreeBSD aarch64 archive is the exception: it uses the Rust compiler FreeBSD
+packages, which may be newer.
 
 ## Release numbers
 

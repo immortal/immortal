@@ -1,25 +1,9 @@
 ---
 name: Rust Fuzzing
 
+# Rust CI calls this for every push and pull request, so CI OK covers it.
 on:
-  push:
-    branches:
-      - sandbox
-      - develop
-      - main
-    paths:
-      - ".github/workflows/fuzz.yml"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "crates/immortal-core/**"
-      - "fuzz/**"
-  pull_request:
-    paths:
-      - ".github/workflows/fuzz.yml"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "crates/immortal-core/**"
-      - "fuzz/**"
+  workflow_call:
   schedule:
     - cron: "17 2 * * 1"
   workflow_dispatch:
@@ -33,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
-      group: fuzz-${{ github.ref }}-${{ matrix.target }}
+      group: fuzz-${{ github.event_name }}-${{ github.ref }}-${{ matrix.target }}
       cancel-in-progress: true
     strategy:
       fail-fast: false

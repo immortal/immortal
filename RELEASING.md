@@ -1,0 +1,121 @@
+# Releasing
+
+Prepare the version on `sandbox`, fast-forward `develop` to the same commit, and
+publish it with `just release`. [RELEASE.md](RELEASE.md) owns the evidence a
+commit needs before it may be published; this guide owns the steps.
+
+```text
+sandbox: changes, version bump, CI OK
+   -> develop: same commit, CI OK, release evidence
+      -> just release: build, verify, attest, publish, tag
+         -> main: same commit
+```
+
+You need Bash, Git, Just, jq, Cargo Edit (`cargo set-version`), an authenticated
+GitHub CLI, and a Git signing key GitHub recognizes.
+
+## Prepare and publish
+
+1. Commit the changes on `sandbox`, with release notes under `## Unreleased` at
+   the top of `CHANGELOG.md`. From the clean branch, run one of:
+
+   ```sh
+   just bump         # 0.25.0 -> 0.25.1
+   just bump-minor   # 0.25.0 -> 0.26.0
+   ```
+
+   The bump works in a temporary worktree. It tests, sets the version, runs
+   `cargo update`, dates the changelog, tests again, and makes one signed commit.
+   If anything fails, your checkout stays as it was.
+
+2. Push it, and wait for **CI OK** on that commit. It covers every native
+   lifecycle job, the FreeBSD check, security, and both fuzz targets.
+
+   ```sh
+   candidate=$(git rev-parse HEAD)
+   git push origin "${candidate}:refs/heads/sandbox"
+   ```
+
+3. Fast-forward `develop` to the same commit, and wait for its own **CI OK**.
+
+   ```sh
+   git push origin "${candidate}:refs/heads/develop"
+   ```
+
+4. Collect the evidence [RELEASE.md](RELEASE.md) requires for this commit. The
+   bump refreshes dependencies, so it comes before the campaigns, never after.
+   Keep new work off `develop` until the release is out.
+
+5. Run `just release`. It checks the gate, starts the
+   [Release workflow](.github/workflows/release.yml) for that commit, follows it,
+   and fast-forwards `main` once it succeeds.
+
+A new version must be the next patch, minor, or major version after the highest
+tag. The bump and the workflow both enforce it.
+
+### The first release
+
+The workspace is already at 0.25.0, so skip the bump. Replace the changelog
+heading with `## [0.25.0] - YYYY-MM-DD` on `sandbox` and continue from step 2.
+`just release` creates `main`. Make it the default branch afterward: until then
+GitHub runs no scheduled workflow from this repository's Rust branches.
+
+## What the workflow does
+
+1. **Guard.** Refuses anything but the expected `develop` commit with a passing
+   **CI OK**, an allowed version, and release notes.
+2. **Archives.** Builds each one natively and runs every binary, which must report
+   the version and commit being released.
+
+   | Target | Built on | Compiler |
+   |---|---|---|
+   | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | AlmaLinux 8, so they need glibc 2.28 or later | Pinned |
+   | `x86_64-unknown-freebsd` | FreeBSD 14.5 | Pinned |
+   | `aarch64-unknown-freebsd` | FreeBSD 14.5, emulated | FreeBSD package |
+   | `aarch64-apple-darwin` | Latest macOS runner | Pinned |
+
+   The pinned compiler is the one in `rust-toolchain.toml`. Rust publishes no
+   toolchain for FreeBSD on aarch64, so that archive uses the one FreeBSD
+   packages. Each archive names its compiler in `RUSTC`.
+3. **Verify.** Requires exactly these archives, checks what is inside, and writes
+   `SHA256SUMS`.
+4. **Publish.** Attests the files, uploads them to a draft, compares the uploaded
+   checksums, and publishes the draft. GitHub creates the `vX.Y.Z` tag at that
+   moment. The files are then downloaded and compared once more.
+
+## Rehearse without publishing
+
+Push any commit to `release-rehearsal`:
+
+```sh
+git push --force origin HEAD:refs/heads/release-rehearsal
+```
+
+The same workflow builds and verifies the archives and keeps them as a workflow
+artifact named `release-files`. The publish job is skipped, so there is no
+attestation, draft, or tag. Delete the branch when you are done. It is the only
+branch that may be force-pushed.
+
+`just release-check` tests the scripts themselves against a stand-in for GitHub.
+
+## When something fails
+
+- **CI or the guard refused the commit.** Rerun failed jobs for a transient
+  failure. A source fix goes through `sandbox` and needs new evidence.
+- **A release job failed.** Run `just release` again. It retries the failed jobs of
+  the same run, and replaces that run's own unfinished draft.
+- **The command stopped, or the push to `main` failed.** Run `just release` again.
+  It follows a run under way, and only moves `main` when the run already passed.
+- **The version is tagged and the release is wrong.** Leave the tag in place and
+  release the next version.
+- **A draft from another run is in the way.** Confirm that run has stopped and the
+  draft is unpublished, delete the draft, and run `just release` again.
+
+## Verify a download
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify immortal-0.25.0-x86_64-unknown-linux-gnu.tar.gz \
+  --repo immortal/immortal \
+  --signer-workflow immortal/immortal/.github/workflows/release.yml
+```

@@ -22,8 +22,8 @@ immortalctl -------- authenticated local control --------> immortal
 > retained evidence in [VALIDATION.md](VALIDATION.md) and [RELEASE.md](RELEASE.md).
 
 The Go implementation remains on `master` as a read-only requirements reference.
-Rust development happens on `sandbox` and `develop`. Rust accepts only strict `version: 2` definitions and
-uses a new bounded control protocol.
+Rust development happens on `sandbox` and `develop`. Rust accepts only strict
+`version: 2` definitions and uses a new bounded control protocol.
 
 ## Quick start
 
@@ -62,7 +62,9 @@ definition migration, and rollback.
 | [VALIDATION.md](VALIDATION.md) | Correctness, resilience, performance, and platform evidence |
 | [VERSIONING.md](VERSIONING.md) | Compatibility promise and supported releases |
 | [SECURITY.md](SECURITY.md) | Private vulnerability reporting |
-| [RELEASE.md](RELEASE.md) | Release-candidate gates and procedure |
+| [RELEASE.md](RELEASE.md) | Evidence a commit needs before release |
+| [RELEASING.md](RELEASING.md) | How to prepare, rehearse, and publish a release |
+| [CHANGELOG.md](CHANGELOG.md) | Notes for each release |
 | [AGENTS.md](AGENTS.md) | Mandatory contributor and coding-agent rules |
 | [FreeBSD.md](FreeBSD.md) | FreeBSD process-reaping model, nested reapers, and a runnable reproducer |
 
@@ -199,14 +201,15 @@ such as `immortal 0.1.0`.
 
 | Platform | Architecture | Release archive | Evidence |
 |---|---|---|---|
-| Linux | x86_64 | Yes | CI and release campaigns |
-| Linux | aarch64 | Yes | CI |
-| FreeBSD | x86_64 | Yes | CI and release campaigns |
+| Linux with glibc 2.28 or later | x86_64 | Yes | CI and release campaigns |
+| Linux with glibc 2.28 or later | aarch64 | Yes | CI |
+| FreeBSD 14.5 or later | x86_64 | Yes | CI and release campaigns |
+| FreeBSD 14.5 or later | aarch64 | Yes | Built and started under emulation only |
 | macOS, latest release | Apple silicon | Yes, best effort | CI; not a server target |
 
-FreeBSD on aarch64 is planned. Rust does not ship a prebuilt standard library for
-it yet, so there is no release archive and no test evidence. macOS on Intel is not
-supported.
+The test suite does not run on FreeBSD aarch64: only an emulated machine is
+available for it, which is too slow for tests that depend on timing. macOS on Intel
+is not supported.
 
 ## Compatibility and upgrade policy
 
@@ -1144,7 +1147,7 @@ and `cargo deny check`.
 
 A dedicated VM needs the tools declared in `mise.toml` and
 `rust-toolchain.toml`: the pinned Rust toolchain with clippy, rustfmt, and the
-`x86_64-unknown-freebsd` target, `just`, `rg`, yamllint 1.38.0, `cargo-audit`,
+`x86_64-unknown-freebsd` target, `just`, `jq`, `rg`, `shellcheck`, yamllint 1.38.0, `cargo-audit`,
 and `cargo-deny`. With mise, run from the repository root:
 
 ```sh
@@ -1161,6 +1164,8 @@ rustup toolchain install
 cargo install --locked just ripgrep cargo-audit cargo-deny
 pipx install yamllint==1.38.0
 ```
+
+Install `jq` and `shellcheck` with the system package manager.
 
 `rustup toolchain install` without an argument installs the toolchain,
 components, and targets pinned in `rust-toolchain.toml`. Keep `~/.cargo/bin` and

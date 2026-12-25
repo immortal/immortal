@@ -1,13 +1,9 @@
 ---
 name: Rust Security
 
+# Rust CI calls this for every push and pull request, so CI OK covers it.
 on:
-  push:
-    branches:
-      - sandbox
-      - develop
-      - main
-  pull_request:
+  workflow_call:
   schedule:
     - cron: "0 0 * * 1"
   workflow_dispatch:
