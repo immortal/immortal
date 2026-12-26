@@ -80,7 +80,7 @@ contracts on the same three native platforms.
 COR-008 closes the gap the FreeBSD 24-hour campaign exposed at candidate
 `dded7ad`: a member of a group the broker had killed could still be exiting when
 ordered shutdown completed, and then reparented to the supervisor. Its contracts
-fail on the tree before the retiring set and pass with it. Immortal now locks
+fail on the tree before the retiring set and pass with it. Immortal then locked
 the exact crates.io `fork` 0.11.0 release and checksum
 `9b8b9dc1312e1668be5ffa350e3c0adc9b501b2eeebb1b31206477240cc96554`; no Git or
 local patch overrides the reviewed source. Immortal commit

@@ -31,6 +31,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
+      # cargo fuzz cannot take --locked and would silently resolve a stale lockfile.
+      - name: Require a current fuzz lockfile
+        run: cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
       - name: Run bounded coverage-guided fuzzing
         run: >-
           cargo +nightly fuzz run ${{ matrix.target }}

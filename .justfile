@@ -2,8 +2,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 import '.justfiles/release.just'
 
-# A version bump dates CHANGELOG.md along with the manifest and the lockfile.
-export RELEASE_BUMP_FILES := "CHANGELOG.md"
+# A version bump dates CHANGELOG.md and refreshes the separate fuzz lockfile
+# along with the manifest and the main lockfile.
+export RELEASE_BUMP_FILES := "CHANGELOG.md\nfuzz/Cargo.lock"
 
 tools_manifest := "tools/Cargo.toml"
 tools_target := "tools/target"
@@ -65,6 +66,7 @@ install-check:
 
 # Check the release scripts against stand-ins for GitHub; publishes nothing
 release-check:
+    cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
     shellcheck --severity=warning .github/scripts/*.sh scripts/test-release-bump.sh scripts/test-release-develop.sh scripts/test-github-release.sh scripts/test-repository-rules.sh
     bash scripts/test-release-bump.sh
     bash scripts/test-release-develop.sh
@@ -85,6 +87,7 @@ release:
 
 _release-bump-metadata version:
     @bash .github/scripts/changelog.sh release {{quote(version)}}
+    cargo update --quiet --manifest-path fuzz/Cargo.toml
 
 audit:
     cargo audit
