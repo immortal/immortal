@@ -387,8 +387,15 @@ exact revisions:
   first. In
   [release rehearsal 51941697375](https://github.com/immortal/immortal/actions/runs/51941697375)
   all five archives were built, verified, installed under the platform's init
-  system, upgraded in place to the same version, and removed. The campaigns,
-  canary, benchmarks, and drills have not been repeated at this commit yet.
+  system, upgraded in place to the same version, and removed. On a dedicated
+  Linux host, the locked release build, the version output of all four programs,
+  `just ci` (478 tests), the FreeBSD cross-check, `scripts/rehearse-upgrade`, and
+  ten consecutive runs of the workspace suite (469 tests each) all passed with no
+  failure. No process, socket, or file of Immortal's was left after any of them.
+  The records are retained in
+  [`linux-6.12-8001796-checks`](validation/evidence/linux-6.12-8001796-checks).
+  The campaigns, canary, benchmarks, and drills have not been repeated at this
+  commit yet.
 
 Apart from the campaigns, the canary, and the benchmarks recorded above, this
 evidence proves the repository contracts. It does not replace the comparative

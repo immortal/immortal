@@ -1,0 +1,8 @@
+immortal -V => immortal 0.25.0
+immortal --version => immortal 0.25.0 - 8001796e3ba42d9ec1f1e812f98bbf0421332f82
+immortalctl -V => immortalctl 0.25.0
+immortalctl --version => immortalctl 0.25.0 - 8001796e3ba42d9ec1f1e812f98bbf0421332f82
+immortaldir -V => immortaldir 0.25.0
+immortaldir --version => immortaldir 0.25.0 - 8001796e3ba42d9ec1f1e812f98bbf0421332f82
+immortallog -V => immortallog 0.25.0
+immortallog --version => immortallog 0.25.0 - 8001796e3ba42d9ec1f1e812f98bbf0421332f82

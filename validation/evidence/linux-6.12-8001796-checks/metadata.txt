@@ -1,0 +1,12 @@
+commit=8001796e3ba42d9ec1f1e812f98bbf0421332f82
+platform=Linux
+kernel=6.12.122+deb13-amd64
+architecture=x86_64
+rustc=rustc 1.97.0 (2d8144b78 2026-07-07)
+cargo=cargo 1.97.0 (c980f4866 2026-06-30)
+umask=0022
+source=clean detached checkout, unchanged afterward
+commands=cargo build --workspace --release --locked; cargo check --workspace --target x86_64-unknown-freebsd --locked; just ci; scripts/rehearse-upgrade; scripts/soak 1, ten times
+leftovers=new processes, immortal sockets, and top-level entries in /tmp, /var/tmp, /run/immortal, ~/.immortal, and the user runtime directory, compared before and after each command
+leftovers_note=the one in soak-08 and the four in soak-09 are temporary directories of unrelated programs started on the host during those runs
+release_build_note=release-build.log is the full compilation; results.tsv times its repetition, which had nothing to rebuild
