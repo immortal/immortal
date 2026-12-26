@@ -96,16 +96,16 @@ GitHub runs no scheduled workflow from this repository's Rust branches.
 ## Rehearse without publishing
 
 Rehearse the release commit shortly before `just release`: the runner images and
-FreeBSD's packaged compiler change over time. Push any commit to `release-rehearsal`:
+FreeBSD's packaged compiler change over time. Start the workflow on `sandbox`:
 
 ```sh
-git push --force origin HEAD:refs/heads/release-rehearsal
+candidate=$(git ls-remote origin refs/heads/sandbox | cut -f1)
+gh workflow run release.yml --ref sandbox -f expected_sha="$candidate"
 ```
 
-The same workflow builds, verifies, and installs the archives, and keeps them as a workflow
-artifact named `release-files`. The publish job is skipped, so there is no
-attestation, draft, or tag. Delete the branch when you are done. It is the only
-branch that may be force-pushed.
+It builds, verifies, and installs the archives, and keeps them as a workflow
+artifact named `release-files`. The publish job runs only on `develop`, so a
+rehearsal makes no attestation, draft, or tag.
 
 `just release-check` tests the scripts themselves against a stand-in for GitHub.
 

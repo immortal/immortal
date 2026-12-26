@@ -1,25 +1,22 @@
 ---
 name: Release
 
-# `just release` dispatches the tested develop commit, which publishes it. A push
-# to release-rehearsal builds and checks the same archives and stops there: the
-# only job that can write to the repository is skipped.
+# `just release` dispatches the tested develop commit, which publishes it. The same
+# workflow dispatched on sandbox is a rehearsal: it builds and checks the archives
+# and stops there, because the only job that can write to the repository is skipped.
 on:
   workflow_dispatch:
     inputs:
       expected_sha:
-        description: Full SHA of the tested develop commit
+        description: Full SHA of the branch's tested commit
         required: true
         type: string
-  push:
-    branches:
-      - release-rehearsal
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -57,16 +54,16 @@ jobs:
           bash .github/scripts/check-release-version.sh "$version"
           bash .github/scripts/changelog.sh notes "$version" > /dev/null
 
+          if [[ "$GITHUB_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "::error::$GITHUB_REF_NAME is at $GITHUB_SHA, not the expected commit. Check its CI, then start again."
+            exit 1
+          fi
           case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
-            push:refs/heads/release-rehearsal)
+            workflow_dispatch:refs/heads/sandbox)
               publish=false
               echo "Rehearsal of $version at $GITHUB_SHA. Nothing will be published."
               ;;
             workflow_dispatch:refs/heads/develop)
-              if [[ "$GITHUB_SHA" != "$EXPECTED_SHA" ]]; then
-                echo "::error::develop moved to $GITHUB_SHA. Check its CI, then release again."
-                exit 1
-              fi
               # The first release creates main, so it may not exist yet.
               if git rev-parse --verify --quiet origin/main > /dev/null &&
                  ! git merge-base --is-ancestor origin/main "$GITHUB_SHA"; then
@@ -78,7 +75,7 @@ jobs:
               publish=true
               ;;
             *)
-              echo "::error::Release from develop with just release (got $GITHUB_EVENT_NAME on $GITHUB_REF)."
+              echo "::error::Run just release for develop, or rehearse on sandbox (got $GITHUB_REF)."
               exit 1
               ;;
           esac
@@ -292,7 +289,7 @@ jobs:
 
   publish:
     name: GitHub release
-    if: needs.guard.outputs.publish == 'true'
+    if: needs.guard.outputs.publish == 'true' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: [guard, verify, install, install-freebsd]
