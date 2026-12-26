@@ -8,7 +8,7 @@
   <array>
     <string>/usr/local/sbin/immortaldir</string>
     <string>--runtime-dir</string>
-    <string>/var/db/immortal/run</string>
+    <string>/private/var/db/immortal/run</string>
     <string>--supervisor-binary</string>
     <string>/usr/local/sbin/immortal</string>
     <string>/usr/local/etc/immortal</string>

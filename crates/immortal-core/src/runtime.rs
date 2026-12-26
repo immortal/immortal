@@ -39,9 +39,10 @@ const SYSTEM_RUNTIME_ROOT: &str = "/run/immortal";
 #[cfg(target_os = "freebsd")]
 const SYSTEM_RUNTIME_ROOT: &str = "/var/run/immortal";
 // launchd has no pre-start hook, so a macOS system root has to survive reboot
-// rather than be recreated by the job which uses it.
+// rather than be recreated by the job which uses it. `/var` is a symlink there,
+// and runtime roots must be canonical, so this names the real directory.
 #[cfg(target_os = "macos")]
-const SYSTEM_RUNTIME_ROOT: &str = "/var/db/immortal/run";
+const SYSTEM_RUNTIME_ROOT: &str = "/private/var/db/immortal/run";
 
 /// Return the platform system-supervisor discovery root.
 #[must_use]
@@ -687,7 +688,22 @@ mod tests {
         // The shipped LaunchDaemon installs here, so automatic discovery has to
         // agree or a supported macOS install is invisible to immortalctl.
         #[cfg(target_os = "macos")]
-        assert_eq!(system_runtime_root(), Path::new("/var/db/immortal/run"));
+        assert_eq!(
+            system_runtime_root(),
+            Path::new("/private/var/db/immortal/run")
+        );
+    }
+
+    /// A default below a symlink, such as `/var` on macOS, is refused by every
+    /// command that uses it.
+    #[test]
+    fn platform_system_root_has_no_symlinked_ancestor() -> Result<(), Box<dyn Error>> {
+        let existing = system_runtime_root()
+            .ancestors()
+            .find(|path| path.exists())
+            .ok_or("no ancestor of the system runtime root exists")?;
+        assert_eq!(fs::canonicalize(existing)?, existing);
+        Ok(())
     }
 
     #[test]

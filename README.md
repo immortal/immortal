@@ -713,7 +713,7 @@ before process setup rather than during supervision.
 ## Runtime and control
 
 The system runtime root is `/run/immortal` on Linux, `/var/run/immortal` on
-FreeBSD, and `/var/db/immortal/run` on macOS. Linux and FreeBSD use their
+FreeBSD, and `/private/var/db/immortal/run` on macOS. Linux and FreeBSD use their
 native ephemeral location for transient Unix sockets. launchd has no pre-start
 hook to recreate an ephemeral root, so macOS uses a persistent one which the
 installer creates once. The portable user root is

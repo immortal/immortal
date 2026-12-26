@@ -379,11 +379,13 @@ service that needs connectivity still has to handle its absence at boot.
 
 ## macOS launchd
 
-Create `/var/db/immortal/run` and `/usr/local/etc/immortal` as root-owned,
-non-group-writable directories before installing
+Create `/private/var/db/immortal/run` and `/usr/local/etc/immortal` as
+root-owned, non-group-writable directories before installing
 [the example LaunchDaemon](contrib/launchd/run.immortal.immortaldir.plist).
-The persistent `/var/db` runtime root avoids relying on `/var/run` surviving a
-reboot, which matters because launchd has no pre-start hook to recreate one.
+Use that exact spelling: `/var` is a symlink on macOS, and runtime roots must be
+canonical. The persistent `/private/var/db` runtime root avoids relying on
+`/var/run` surviving a reboot, which matters because launchd has no pre-start
+hook to recreate one.
 It is also the macOS system root `immortalctl` discovers automatically, so the
 shipped daemon needs no `--runtime-dir` on the client side. `AbandonProcessGroup` is deliberate because service supervisors are
 independent of the directory-manager job. Validate these semantics on the
@@ -400,7 +402,7 @@ would start a second copy of each service:
 immortalctl --runtime-dir /run/immortal halt --all
 ```
 
-Use `/var/run/immortal` on FreeBSD and `/var/db/immortal/run` on macOS.
+Use `/var/run/immortal` on FreeBSD and `/private/var/db/immortal/run` on macOS.
 
 When returning to an earlier Rust build, halt them only if the managed services
 must also stop.

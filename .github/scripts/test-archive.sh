@@ -23,7 +23,7 @@ platform=$(uname -s)
 case "$platform" in
     Linux) definitions=/etc/immortal runtime=/run/immortal ;;
     FreeBSD) definitions=/usr/local/etc/immortal runtime=/var/run/immortal ;;
-    Darwin) definitions=/usr/local/etc/immortal runtime=/var/db/immortal/run ;;
+    Darwin) definitions=/usr/local/etc/immortal runtime=/private/var/db/immortal/run ;;
     *) echo "Unsupported platform $platform." >&2; exit 2 ;;
 esac
 for path in "$sbin/immortal" "$sbin/immortaldir" "$sbin/immortallog" "$bin/immortalctl" "$definitions" "$runtime"; do
@@ -93,7 +93,7 @@ install_init_files() {
             sysrc immortaldir_enable=YES immortal_halt_enable=YES
             ;;
         Darwin)
-            install -d -m 0755 /var/db/immortal "$runtime"
+            install -d -m 0755 "${runtime%/*}" "$runtime"
             install -m 0644 "$release/contrib/launchd/run.immortal.immortaldir.plist" /Library/LaunchDaemons/
             ;;
     esac
@@ -109,7 +109,16 @@ stop_manager() {
     case "$platform" in
         Linux) systemctl stop immortaldir ;;
         FreeBSD) service immortaldir stop ;;
-        Darwin) launchctl bootout system/run.immortal.immortaldir ;;
+        Darwin)
+            # bootout may return before the job is gone, and bootstrap then fails.
+            launchctl bootout system/run.immortal.immortaldir || true
+            tries=0
+            while launchctl print system/run.immortal.immortaldir >/dev/null 2>&1; do
+                tries=$((tries + 1))
+                [ "$tries" -lt 60 ] || fail "launchd did not remove the manager."
+                sleep 0.5
+            done
+            ;;
     esac
 }
 # Halt every service the way a shutdown does; launchd has no such hook.
@@ -184,6 +193,7 @@ case "$platform" in
 esac
 rm -f "$sbin/immortal" "$sbin/immortaldir" "$sbin/immortallog" "$bin/immortalctl"
 rm -rf "$definitions" "$runtime" "$work"
+[ "$platform" != Darwin ] || rmdir "${runtime%/*}"
 if ps -axo comm= | grep -E '(^|/)immortal(dir|ctl|log)?$'; then
     fail "Immortal processes were left behind."
 fi
