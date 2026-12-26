@@ -194,7 +194,7 @@ exact revisions:
   [fuzz run 29658374252](https://github.com/immortal/immortal/actions/runs/29658374252).
   The workspace suite runs `broker_subreaper_orphan_contract` on all three native
   platforms, so COR-007 is Proven at that commit.
-- The current candidate, Immortal commit
+- An earlier candidate, Immortal commit
   `6e261f815cad5a75ad4c38ad38931bc8a2b5caad`, carries the pre-release
   correctness work: cancellation-safe broker request decoding, validation of
   materialized direct commands, isolation of unresolvable dependencies,
@@ -375,6 +375,20 @@ exact revisions:
   the directory watcher from reacting to its own reads. The `912d90e` campaigns,
   canary, benchmarks, and drills therefore do not describe this code, and none
   of them has been repeated at it.
+- The 0.25.0 candidate, recorded in [`validation/CANDIDATE`](validation/CANDIDATE),
+  is Immortal commit `8001796e3ba42d9ec1f1e812f98bbf0421332f82`. After `ee8aa20`
+  its programs change only the macOS system runtime root, which named a path
+  through the `/var` symlink and was always refused; the build-time dependency
+  `proc-macro2` also moved to 1.0.108. The native lifecycle jobs,
+  lint, FreeBSD compile check, audit, dependency policy, and both bounded parser
+  fuzz targets passed in
+  [Rust CI run 51928531455](https://github.com/immortal/immortal/actions/runs/51928531455);
+  its macOS job ran on the second attempt because GitHub had no runner for the
+  first. In
+  [release rehearsal 51941697375](https://github.com/immortal/immortal/actions/runs/51941697375)
+  all five archives were built, verified, installed under the platform's init
+  system, upgraded in place to the same version, and removed. The campaigns,
+  canary, benchmarks, and drills have not been repeated at this commit yet.
 
 Apart from the campaigns, the canary, and the benchmarks recorded above, this
 evidence proves the repository contracts. It does not replace the comparative

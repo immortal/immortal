@@ -43,9 +43,9 @@ this summary only says what it covers.
 | Process library | Met with `fork` 0.12.1 at `ee8aa20` | Recheck in CI |
 
 Linked dependencies, configuration parsing, and the directory watcher changed
-after `912d90e`, so its evidence does not carry over by itself. Once the release
-commit is frozen, repeat each open gate at that commit, or record in
-VALIDATION.md why the earlier evidence still describes it.
+after `912d90e`, so its evidence does not carry over by itself. Repeat each open
+gate at the commit in `validation/CANDIDATE`, or record in VALIDATION.md why the
+earlier evidence still describes it.
 
 The process library is the published crates.io `fork` 0.12.1 release, built from
 fork commit `2105bd6679b450f3ec6a4026d60f5e867bd8352e` and locked in
