@@ -65,10 +65,19 @@ install-check:
 
 # Check the release scripts against stand-ins for GitHub; publishes nothing
 release-check:
-    shellcheck --severity=warning .github/scripts/*.sh scripts/test-release-bump.sh scripts/test-release-develop.sh scripts/test-github-release.sh
+    shellcheck --severity=warning .github/scripts/*.sh scripts/test-release-bump.sh scripts/test-release-develop.sh scripts/test-github-release.sh scripts/test-repository-rules.sh
     bash scripts/test-release-bump.sh
     bash scripts/test-release-develop.sh
     bash scripts/test-github-release.sh
+    bash scripts/test-repository-rules.sh
+
+# Compare the branch and tag rules on GitHub with .github/rulesets.json; read-only
+rules-check:
+    @bash .github/scripts/repository-rules.sh check
+
+# Apply .github/rulesets.json on GitHub (maintainer only)
+rules-apply:
+    @bash .github/scripts/repository-rules.sh apply
 
 # Publish the tested develop commit and fast-forward main (maintainer only)
 release:

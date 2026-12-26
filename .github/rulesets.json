@@ -1,0 +1,52 @@
+[
+  {
+    "name": "Long-lived branches",
+    "target": "branch",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": ["refs/heads/sandbox", "refs/heads/develop", "refs/heads/main"],
+        "exclude": []
+      }
+    },
+    "rules": [{ "type": "deletion" }, { "type": "non_fast_forward" }]
+  },
+  {
+    "name": "Tested commits only",
+    "target": "branch",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": ["refs/heads/develop", "refs/heads/main"],
+        "exclude": []
+      }
+    },
+    "rules": [
+      { "type": "required_linear_history" },
+      { "type": "required_signatures" },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": false,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [{ "context": "CI OK", "integration_id": 15368 }]
+        }
+      }
+    ]
+  },
+  {
+    "name": "Release tags",
+    "target": "tag",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": ["refs/tags/[0-9]*.[0-9]*.[0-9]*"],
+        "exclude": []
+      }
+    },
+    "rules": [{ "type": "deletion" }, { "type": "non_fast_forward" }, { "type": "update" }]
+  }
+]

@@ -99,6 +99,25 @@ branch that may be force-pushed.
 
 `just release-check` tests the scripts themselves against a stand-in for GitHub.
 
+## Branch and tag rules
+
+[`.github/rulesets.json`](.github/rulesets.json) declares the rules GitHub
+enforces. They have no bypass, not even for administrators.
+
+| Applies to | Rules |
+|---|---|
+| `sandbox` | No force push or deletion |
+| `develop`, `main` | Also signed commits, linear history, and **CI OK** already passed on the commit |
+| Release tags such as `0.25.0` | Never moved or deleted |
+
+Because **CI OK** must already have passed, GitHub refuses to move `develop` to a
+commit that was not tested on `sandbox` first.
+
+`just rules-check` compares GitHub with the file and changes nothing. After a
+reviewed change to the file, a maintainer runs `just rules-apply`. In an emergency,
+disable the ruleset in the repository settings, and run `just rules-apply`
+afterward to restore it.
+
 ## When something fails
 
 - **CI or the guard refused the commit.** Rerun failed jobs for a transient
