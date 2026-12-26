@@ -73,6 +73,7 @@ jobs:
                 echo "::error::develop must contain main before releasing."
                 exit 1
               fi
+              bash .github/scripts/candidate-check.sh
               bash .github/scripts/ci-ok-status.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
               publish=true
               ;;

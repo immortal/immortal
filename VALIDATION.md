@@ -51,7 +51,9 @@ Requirement identifiers are grouped by prefix: COR (correctness), RES
 | SEC-002 | Dependencies pass audit, license, source, and duplicate-version policy. | `cargo audit` and `cargo deny --all-features check` | All | Proven |
 
 `Proven` describes repository contracts, not production readiness. A candidate
-must still pass the real-host gates below for its exact commit.
+must still pass the real-host gates below for its exact commit. RELEASE.md says
+which [later changes](RELEASE.md#the-candidate-and-the-release-commit) that
+evidence still covers.
 
 Contract scratch space must survive a host reboot when used for release evidence:
 set `TMPDIR` under `/var/tmp`. Fixtures that deliberately need a short root for

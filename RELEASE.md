@@ -18,6 +18,17 @@ workflow definition or an unreviewed local measurement is not sufficient.
 
 These gates cannot be checked by elapsed time, intention, or generated text.
 
+### The candidate and the release commit
+
+`validation/CANDIDATE` records the full SHA of the commit the evidence was
+collected on. Recording results and dating the changelog create later commits, so
+the release commit may differ from the candidate, but only in Markdown documents
+and in files under `validation/`. `just candidate-check` verifies this, and the
+release workflow refuses to publish without it.
+
+Any other change, including one to dependencies, the compiler version, service
+files, scripts, or workflows, needs a new candidate and new evidence.
+
 ### Gate status
 
 [VALIDATION.md](VALIDATION.md#current-candidate-evidence) owns the evidence;

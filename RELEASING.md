@@ -44,7 +44,11 @@ GitHub CLI, and a Git signing key GitHub recognizes.
 
 4. Collect the evidence [RELEASE.md](RELEASE.md) requires for this commit. The
    bump refreshes dependencies, so it comes before the campaigns, never after.
-   Keep new work off `develop` until the release is out.
+   Record the commit in `validation/CANDIDATE`, and commit the results on top of it.
+   Only [documents and evidence](RELEASE.md#the-candidate-and-the-release-commit)
+   may change from here on, so keep other new work off `sandbox` and `develop`, on
+   a local branch, until the release is out. Bring the final commit to `develop`
+   the same way, through **CI OK** on `sandbox`.
 
 5. Run `just release`. It checks the gate, starts the
    [Release workflow](.github/workflows/release.yml) for that commit, follows it,
@@ -56,14 +60,16 @@ tag. The bump and the workflow both enforce it.
 ### The first release
 
 The workspace is already at 0.25.0, so skip the bump. Replace the changelog
-heading with `## [0.25.0] - YYYY-MM-DD` on `sandbox` and continue from step 2.
+heading with `## [0.25.0] - YYYY-MM-DD` when you record the evidence, and follow
+the steps from 2.
 `just release` creates `main`. Make it the default branch afterward: until then
 GitHub runs no scheduled workflow from this repository's Rust branches.
 
 ## What the workflow does
 
 1. **Guard.** Refuses anything but the expected `develop` commit with a passing
-   **CI OK**, an allowed version, and release notes.
+   **CI OK**, only documents and evidence changed since the candidate, an allowed
+   version, and release notes.
 2. **Archives.** Builds each one natively and runs every binary, which must report
    the version and commit being released.
 
