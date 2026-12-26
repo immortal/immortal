@@ -85,7 +85,11 @@ GitHub runs no scheduled workflow from this repository's Rust branches.
    packages. Each archive names its compiler in `RUSTC`.
 3. **Verify.** Requires exactly these archives, checks what is inside, and writes
    `SHA256SUMS`.
-4. **Publish.** Attests the files, uploads them to a draft, compares the uploaded
+4. **Install.** Installs each archive on a clean machine as [INSTALL.md](INSTALL.md)
+   describes, starts a service through the platform's init system, restarts it,
+   replaces the binaries while it runs, halts it, and checks that nothing is left.
+   It upgrades to the same version, so it does not cover moving from an older one.
+5. **Publish.** Attests the files, uploads them to a draft, compares the uploaded
    checksums, and publishes the draft. GitHub creates the tag at that moment:
    the plain version, such as `0.25.0`, without a `v`. The files are then downloaded and compared once more.
 
@@ -98,7 +102,7 @@ FreeBSD's packaged compiler change over time. Push any commit to `release-rehear
 git push --force origin HEAD:refs/heads/release-rehearsal
 ```
 
-The same workflow builds and verifies the archives and keeps them as a workflow
+The same workflow builds, verifies, and installs the archives, and keeps them as a workflow
 artifact named `release-files`. The publish job is skipped, so there is no
 attestation, draft, or tag. Delete the branch when you are done. It is the only
 branch that may be force-pushed.

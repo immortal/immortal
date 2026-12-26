@@ -203,8 +203,8 @@ such as `immortal 0.1.0`.
 |---|---|---|---|
 | Linux with glibc 2.28 or later | x86_64 | Yes | CI and release campaigns |
 | Linux with glibc 2.28 or later | aarch64 | Yes | CI |
-| FreeBSD 14.5 or later | x86_64 | Yes | CI and release campaigns, all on FreeBSD 15; built and started on 14.5 |
-| FreeBSD 14.5 or later | aarch64 | Yes | Built and started under emulation only |
+| FreeBSD 14.5 or later | x86_64 | Yes | CI and release campaigns, all on FreeBSD 15; built, installed, and run on 14.5 |
+| FreeBSD 14.5 or later | aarch64 | Yes | Built, installed, and run under emulation only |
 | macOS, latest release | Apple silicon | Yes, best effort | CI; not a server target |
 
 The test suite does not run on FreeBSD aarch64: only an emulated machine is

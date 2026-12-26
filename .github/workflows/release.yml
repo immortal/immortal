@@ -226,12 +226,76 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  # Clean machines, not the ones that built the archives.
+  install:
+    name: Install (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    needs: [guard, verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: release-files
+          path: dist
+      - name: Install, run, upgrade, and remove the archive
+        run: >-
+          sudo env IMMORTAL_DISPOSABLE_HOST=yes sh .github/scripts/test-archive.sh
+          "dist/immortal-$VERSION-$TARGET.tar.gz" "$VERSION" "$GITHUB_SHA"
+
+  install-freebsd:
+    name: Install (${{ matrix.arch }}-unknown-freebsd)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: [guard, verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: release-files
+          path: dist
+      - name: Install, run, upgrade, and remove the archive inside FreeBSD
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915  # v1
+        with:
+          release: "14.5"
+          arch: ${{ matrix.arch }}
+          usesh: true
+          sync: rsync
+          copyback: false
+          run: |
+            set -eu
+            export IMMORTAL_DISPOSABLE_HOST=yes
+            version="${{ needs.guard.outputs.version }}"
+            sh .github/scripts/test-archive.sh \
+              "dist/immortal-$version-${{ matrix.arch }}-unknown-freebsd.tar.gz" "$version" "${{ github.sha }}"
+
   publish:
     name: GitHub release
     if: needs.guard.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    needs: [guard, verify]
+    needs: [guard, verify, install, install-freebsd]
     permissions:
       contents: write
       id-token: write

@@ -390,8 +390,8 @@ does not change any Pending real-host or duration gate in this document.
 [README.md](README.md#supported-platforms) lists the supported platforms. The
 real-host campaigns below run on Linux x86_64, FreeBSD x86_64, and macOS on Apple
 silicon. Linux aarch64 has only the native CI lifecycle job, and FreeBSD aarch64
-only a build and start under emulation in the release workflow, so claims about
-soak and long-running resource use cover neither.
+only a build and an install test under emulation in the release workflow, so
+claims about soak and long-running resource use cover neither.
 
 ## Comparative reference set
 
