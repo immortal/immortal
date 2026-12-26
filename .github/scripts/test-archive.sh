@@ -62,6 +62,10 @@ main_pid() {
 }
 # gone PID WHAT: the process must disappear within 30 seconds.
 gone() {
+    # Without a PID the loop below would pass without looking at anything.
+    case "$1" in
+        '' | 0* | *[!0-9]*) fail "$2 has no usable PID to check (got '$1')." ;;
+    esac
     tries=0
     while kill -0 "$1" 2>/dev/null; do
         tries=$((tries + 1))
@@ -183,6 +187,7 @@ case "$platform" in
         systemctl daemon-reload
         ;;
     FreeBSD)
+        [ ! -e /var/run/immortaldir.pid ] || fail "The manager left its PID file behind."
         sysrc -x immortaldir_enable immortal_halt_enable
         rm -f /usr/local/etc/rc.d/immortaldir /usr/local/etc/rc.d/immortal_halt
         ;;

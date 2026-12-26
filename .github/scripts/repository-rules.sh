@@ -19,10 +19,11 @@ rulesets="repos/$repo/rulesets"
 legacy="repos/$repo/branches/develop/protection"
 
 # Keep only what the file can declare, in a stable order: GitHub adds ids,
-# dates, and new optional parameters of its own.
+# dates, and new optional parameters of its own, and may leave out empty lists.
 normalize='
     {name, target, enforcement, bypass_actors: (.bypass_actors // "hidden"),
-     include: (.conditions.ref_name.include | sort), exclude: (.conditions.ref_name.exclude | sort),
+     include: ((.conditions.ref_name.include // []) | sort),
+     exclude: ((.conditions.ref_name.exclude // []) | sort),
      rules: ([.rules[] | {type} + (if .type == "required_status_checks" then {parameters: (.parameters |
         {strict_required_status_checks_policy,
          do_not_enforce_on_create: (.do_not_enforce_on_create // false),

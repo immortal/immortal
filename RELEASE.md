@@ -23,8 +23,10 @@ These gates cannot be checked by elapsed time, intention, or generated text.
 `validation/CANDIDATE` records the full SHA of the commit the evidence was
 collected on. Recording results and dating the changelog create later commits, so
 the release commit may differ from the candidate, but only in Markdown documents
-and in files under `validation/`. `just candidate-check` verifies this, and the
-release workflow refuses to publish without it.
+and in files under `validation/`. A `metadata.txt` under `validation/evidence/`
+must also name the candidate's full SHA. `just candidate-check` verifies both on a
+clean checkout, and the release workflow refuses to publish without it. It cannot
+tell whether the evidence is complete: check the gates below.
 
 Any other change, including one to dependencies, the compiler version, service
 files, scripts, or workflows, needs a new candidate and new evidence.

@@ -67,12 +67,13 @@ install-check:
 # Check the release scripts against stand-ins for GitHub; publishes nothing
 release-check:
     cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
-    shellcheck --severity=warning .github/scripts/*.sh scripts/test-release-bump.sh scripts/test-release-develop.sh scripts/test-github-release.sh scripts/test-repository-rules.sh scripts/test-candidate-check.sh
+    shellcheck --severity=warning .github/scripts/*.sh scripts/test-release-bump.sh scripts/test-release-develop.sh scripts/test-github-release.sh scripts/test-repository-rules.sh scripts/test-candidate-check.sh scripts/test-archive-checks.sh
     bash scripts/test-release-bump.sh
     bash scripts/test-release-develop.sh
     bash scripts/test-github-release.sh
     bash scripts/test-repository-rules.sh
     bash scripts/test-candidate-check.sh
+    bash scripts/test-archive-checks.sh
 
 # Refuse changes other than documents and evidence since the tested candidate
 candidate-check:

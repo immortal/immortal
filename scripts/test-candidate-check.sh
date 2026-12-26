@@ -21,7 +21,7 @@ expect() {
     fi
     echo "Passed: $2"
 }
-mkdir -p crates/core contrib validation
+mkdir -p crates/core contrib validation/evidence/run
 touch README.md Cargo.toml Cargo.lock rust-toolchain.toml crates/core/lib.rs contrib/immortal.service
 commit candidate
 candidate=$(git rev-parse HEAD)
@@ -31,6 +31,9 @@ echo "$candidate" > validation/CANDIDATE
 echo results > validation/results.tsv
 echo notes > README.md
 echo guide > contrib/README.md
+commit record
+expect 1 "a candidate without evidence is refused"
+printf 'commit\t%s\n' "$candidate" > validation/evidence/run/metadata.txt
 commit evidence
 expect 0 "documents and evidence may change"
 evidence=$(git rev-parse HEAD)
@@ -41,6 +44,23 @@ for file in crates/core/lib.rs Cargo.toml Cargo.lock rust-toolchain.toml contrib
     expect 1 "a change to $file is refused"
     git reset -q --hard "$evidence"
 done
+echo changed > crates/core/lib.rs
+expect 1 "an uncommitted change is refused"
+git reset -q --hard "$evidence"
+touch build.sh
+expect 1 "an untracked file is refused"
+rm build.sh
+
+echo changed > crates/core/lib.rs
+commit untested
+git rev-parse HEAD > validation/CANDIDATE
+commit repoint
+expect 1 "pointing at a later commit without evidence is refused"
+printf 'commit=%s\n' "$(cat validation/CANDIDATE)" > validation/evidence/run/metadata.txt
+commit retest
+expect 0 "a new candidate with its own evidence is accepted"
+git reset -q --hard "$evidence"
+
 git mv crates/core/lib.rs validation/lib.rs
 commit move
 expect 1 "moving a source file among the evidence is refused"

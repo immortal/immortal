@@ -375,8 +375,10 @@ exact revisions:
   the directory watcher from reacting to its own reads. The `912d90e` campaigns,
   canary, benchmarks, and drills therefore do not describe this code, and none
   of them has been repeated at it.
-- The 0.25.0 candidate, recorded in [`validation/CANDIDATE`](validation/CANDIDATE),
-  is Immortal commit `8001796e3ba42d9ec1f1e812f98bbf0421332f82`. After `ee8aa20`
+- The first 0.25.0 candidate was Immortal commit
+  `8001796e3ba42d9ec1f1e812f98bbf0421332f82`. A review then found gaps in the
+  release checks, not in the programs, so it was withdrawn before the long
+  campaigns and a new candidate must repeat what follows. After `ee8aa20`
   its programs change only the macOS system runtime root, which named a path
   through the `/var` symlink and was always refused; the build-time dependency
   `proc-macro2` also moved to 1.0.108. The native lifecycle jobs,
@@ -394,8 +396,7 @@ exact revisions:
   failure. No process, socket, or file of Immortal's was left after any of them.
   The records are retained in
   [`linux-6.12-8001796-checks`](validation/evidence/linux-6.12-8001796-checks).
-  The campaigns, canary, benchmarks, and drills have not been repeated at this
-  commit yet.
+  The campaigns, canary, benchmarks, and drills were not run at this commit.
 
 Apart from the campaigns, the canary, and the benchmarks recorded above, this
 evidence proves the repository contracts. It does not replace the comparative
