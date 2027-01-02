@@ -15,6 +15,8 @@
 
 mod decision;
 mod error;
+#[cfg(unix)]
+mod listener;
 mod message;
 mod operation;
 #[cfg(unix)]
@@ -32,24 +34,25 @@ pub use self::operation::{
     CONTROL_IO_TIMEOUT, DEFAULT_MAX_CONTROL_CLIENTS, GenerationMatch, MAX_FRAME_BYTES, Operation,
     PROTOCOL_VERSION, Signal, SignalScope,
 };
-#[cfg(unix)]
-pub use self::server::{
-    AcceptError, AuthorizedConnection, ControlCommand, ControlListener, PeerCredentials,
-    run_control_server,
-};
 pub use self::transport::{
     TransportError, read_request, read_request_with_timeout, read_response,
     read_response_with_timeout, write_request, write_response,
 };
 #[cfg(unix)]
 pub use self::transport::{exchange, exchange_with_response_timeout};
-
-#[cfg(all(test, unix))]
-pub(in crate::control) use self::server::{
-    accept_error_is_exhaustion, accept_error_is_transient, peer_is_authorized,
+#[cfg(unix)]
+pub use self::{
+    listener::{AcceptError, AuthorizedConnection, ControlListener, PeerCredentials},
+    server::{ControlCommand, run_control_server},
 };
+
 #[cfg(test)]
 pub(in crate::control) use self::wire::HEADER_BYTES;
+#[cfg(all(test, unix))]
+pub(in crate::control) use self::{
+    listener::peer_is_authorized,
+    server::{accept_error_is_exhaustion, accept_error_is_transient},
+};
 
 #[cfg(test)]
 mod request_tests;
