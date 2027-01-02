@@ -52,6 +52,7 @@ mod client;
 mod dispatch;
 mod error;
 mod event;
+mod group_signal;
 mod launch;
 mod logging;
 mod reap;

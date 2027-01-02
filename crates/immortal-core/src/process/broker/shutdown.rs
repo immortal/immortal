@@ -44,14 +44,14 @@ use tokio::time::Instant;
 
 use super::ProcessSignal;
 use super::error::ProcessBrokerError;
-use super::reap::{
-    forward_child_events, has_workload_processes, kill_every_group, signal_descriptor_groups,
-    terminate_every_group,
-};
 use super::runtime::record_lifetime_observation;
 use super::settle::{POLL_START, wait_for_change};
 use super::state::{BrokerGeneration, BrokerRuntimeState, LifetimeObservation, LifetimeState};
 use super::wire::write_event;
+use super::{
+    group_signal::{kill_every_group, signal_descriptor_groups, terminate_every_group},
+    reap::{forward_child_events, has_workload_processes},
+};
 
 pub(super) const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 pub(super) const SHUTDOWN_KILL_WAIT: Duration = Duration::from_secs(3);

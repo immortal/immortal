@@ -20,10 +20,6 @@ use tokio::sync::mpsc;
 use crate::supervisor::Generation;
 
 use super::error::ProcessBrokerError;
-use super::reap::{
-    GroupPin, GuardRelease, disarm_generation_guard, group_pin, kill_live_group, pinned_by_another,
-    signal_live_group,
-};
 use super::retiring::RetiringGroups;
 use super::shutdown::{ShutdownOutcome, shutdown_owned};
 use super::spawn::{handle_logger_spawn, handle_spawn};
@@ -33,6 +29,10 @@ use super::state::{
 use super::wire::write_event;
 use super::{
     BrokerEvent, BrokerRequest, BrokerSignalScope, ProcessId, ProcessSignal, SignalTarget, signal,
+};
+use super::{
+    group_signal::{GroupPin, group_pin, kill_live_group, pinned_by_another, signal_live_group},
+    reap::{GuardRelease, disarm_generation_guard},
 };
 
 pub(super) async fn handle_broker_request<W>(

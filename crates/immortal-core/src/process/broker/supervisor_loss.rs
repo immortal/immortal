@@ -40,13 +40,16 @@ use tokio::time::{Instant, timeout_at};
 use crate::supervisor::Generation;
 
 use super::error::ProcessBrokerError;
-use super::reap::{collect_child_events, has_workload_processes, kill_every_group};
 use super::runtime::record_lifetime_observation;
 use super::settle::{POLL_START, wait_for_change};
 use super::shutdown::{SHUTDOWN_GRACE, SHUTDOWN_KILL_WAIT};
 use super::spawn::spawn_guarded_hook;
 use super::state::{BrokerRuntimeState, LifetimeObservation, LifetimeState};
 use super::types::BrokerLifetimePlan;
+use super::{
+    group_signal::kill_every_group,
+    reap::{collect_child_events, has_workload_processes},
+};
 
 /// Names the stop hook among the broker's processes. No supervisor counts this far.
 const HOOK_GENERATION: Generation = Generation::from_protocol(u64::MAX);
