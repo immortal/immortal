@@ -22,7 +22,7 @@ use crate::{
         ControlCommand, GenerationMatch, Operation, Request, ResponseCode, Signal, SignalScope,
         StopCompletion,
     },
-    status::desired_state_name,
+    status::{Ownership, desired_state_name},
     supervisor::Generation,
 };
 
@@ -198,6 +198,33 @@ async fn a_managed_service_cannot_be_detached() -> Result<(), Box<dyn Error>> {
     }
     std::fs::remove_dir_all(&root)?;
     assert_eq!(codes, [None, None, Some(ResponseCode::Invalid)]);
+    Ok(())
+}
+
+/// Regression: a retried disable, decided before an operator started the service
+/// again, stopped that run: a tracked service keeps its generation.
+#[tokio::test]
+async fn a_disable_that_comes_too_late_changes_nothing() -> Result<(), Box<dyn Error>> {
+    for (ownership, expected) in [
+        (Ownership::Operator, ResponseCode::Conflict),
+        (Ownership::Released, ResponseCode::Conflict),
+        (Ownership::Manager, ResponseCode::Ok),
+        (Ownership::Disabled, ResponseCode::Ok),
+    ] {
+        let mut fixture = Fixture::new()?;
+        fixture.config = parse_str(SIMPLE)?;
+        fixture.notify_generation()?;
+        fixture.execution.machine.set_desired(DesiredState::Up);
+        fixture.execution.status.ownership = ownership;
+        assert_eq!(answer(&mut fixture, Operation::Disable).await?, expected);
+        let (desired, after) = if expected == ResponseCode::Ok {
+            (DesiredState::Down, Ownership::Disabled)
+        } else {
+            (DesiredState::Up, ownership)
+        };
+        assert_eq!(fixture.execution.machine.desired(), desired);
+        assert_eq!(fixture.execution.status.ownership, after);
+    }
     Ok(())
 }
 

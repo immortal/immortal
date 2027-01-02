@@ -348,7 +348,9 @@ async fn scan_and_apply(
         if !operational.known.contains_key(name) {
             match first_sight(name, config, service, snapshots, operational).await {
                 Ok(decided) => plan = decided.or(plan),
+                // What the scan alone proposed must not be done blindly.
                 Err(error) => {
+                    operational.pending.remove(name);
                     failures.push(ServiceFailure::new(name, error));
                     continue;
                 }
@@ -389,7 +391,7 @@ async fn scan_and_apply(
     }
     failures.extend(
         operational
-            .withhold_moved(action, tracker, &discovery)
+            .withhold_moved(action, tracker, &discovery, snapshots)
             .await,
     );
     let desired = tracker.desired();

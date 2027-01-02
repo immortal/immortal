@@ -71,6 +71,8 @@ pub(super) enum ServiceFailureKind {
     /// The same command still runs under the name of a missing file.
     StillNamed(String),
     ActiveWithoutControl,
+    /// The supervisor was disabled, and its service has not ended yet.
+    StillStopping,
 }
 
 /// What currently keeps a service from becoming ready, as its status shows.
@@ -177,6 +179,9 @@ impl Display for ServiceFailureKind {
             Self::ActiveWithoutControl => {
                 formatter.write_str("supervisor lock is active but control socket is unavailable")
             }
+            Self::StillStopping => {
+                formatter.write_str("is disabled and its stop has not finished yet")
+            }
         }
     }
 }
@@ -194,7 +199,8 @@ impl Error for ServiceFailureKind {
             | Self::SupervisorEnded
             | Self::RequirementNotReady(_)
             | Self::StillNamed(_)
-            | Self::ActiveWithoutControl => None,
+            | Self::ActiveWithoutControl
+            | Self::StillStopping => None,
         }
     }
 }

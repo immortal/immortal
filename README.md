@@ -916,8 +916,9 @@ the service ended successfully and its restart policy, or `once`, left it down;
 a service an operator stopped is never completed, even if it exited with the
 same status. `ownership` in JSON tells who decides about the service:
 `operator` when the supervisor was started by hand, `manager` when `immortaldir`
-launched it, `disabled` once its definition was disabled, and `released` when
-somebody started it after that. Command
+launched it, `disabled` once it was asked to stop because its definition is
+disabled, and `released` when somebody asked for a start after that. Whether the
+service runs is in `state`. Command
 argument count, individual argument length, and total frame size are bounded.
 `immortalctl` alone converts this payload to stable JSON or a
 control-character-safe table. A failed start is shown as

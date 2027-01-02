@@ -24,7 +24,7 @@ use super::{
     OperationalState, ServiceFailure,
     errors::{MutationError, ServiceFailureKind},
     requests::{mutate, mutate_seen, status},
-    waits::{wait_for_absence, wait_for_down},
+    waits::{is_stopped, wait_for_absence, wait_for_down},
 };
 
 #[derive(Default)]
@@ -89,8 +89,9 @@ enum Disabling {
 /// Stop a service because its definition is disabled, unless an operator runs
 /// it: disabling only keeps a service from starting by itself.
 ///
-/// The supervisor knows, so nothing recorded takes part. One that was disabled
-/// but could not stop its service still means it to be up, and is asked again.
+/// The supervisor knows, so nothing recorded takes part. A stop command under way
+/// can still fail, and the service is then meant to be up again, so the work stays
+/// owed until the service is down.
 async fn disable(service: &RuntimeService) -> Result<Disabling, ServiceFailureKind> {
     let current = status(service).await?;
     let Some(seen) = current.status.as_ref() else {
@@ -98,7 +99,13 @@ async fn disable(service: &RuntimeService) -> Result<Disabling, ServiceFailureKi
     };
     match seen.ownership {
         Ownership::Operator | Ownership::Released => Ok(Disabling::LeftAlone),
-        Ownership::Disabled if seen.desired == DesiredState::Down => Ok(Disabling::Settled),
+        Ownership::Disabled if seen.desired == DesiredState::Down => {
+            if is_stopped(seen.state) {
+                Ok(Disabling::Settled)
+            } else {
+                Err(ServiceFailureKind::StillStopping)
+            }
+        }
         Ownership::Manager | Ownership::Disabled => {
             mutate_seen(service, Operation::Disable, &current).await?;
             Ok(Disabling::Accepted)
@@ -121,7 +128,11 @@ async fn apply_one_stop(
                 ServiceFailureKind::ActiveWithoutControl,
             ));
         }
-        if !desired.contains_key(name) {
+        if desired.contains_key(name) {
+            // Nothing is launched for it, so the records would only be of a
+            // supervisor before the next one.
+            snapshots.remove_applied(name)?;
+        } else {
             // Taking the directory over removes the socket of a supervisor
             // that was killed, so status no longer lists the service.
             if directory.exists() {

@@ -854,11 +854,14 @@ and ends such a service for a disabled definition with `Disable`, a stop that th
 supervisor remembers. An operator who starts the service after that has it
 released, while one who stops and starts an enabled service changes nothing. For
 a disabled definition no record takes part: a first sight always asks the
-supervisor, a supervisor without an answer or a socket keeps the work owed, and a
-stop command that fails is asked for again, since the service is still meant to be
-up. For an enabled one, a supervisor that was disabled or released is replaced, so
-a request that was carried out but never recorded is not taken for no change. A
-supervisor taken over by an enabled definition is still the run an operator began,
+supervisor, and a supervisor without an answer or a socket keeps the work owed.
+Ownership says what was asked for, not that it is done: while a stop command runs
+the service is `disabled` and up, and when it fails the service is meant to be up
+again, so the work stays owed until the service is down. The supervisor refuses a
+request to disable a service that an operator started in the meantime. For an enabled one, a supervisor that was disabled or released is replaced, so
+a request that was carried out but never recorded is not taken for no change. A supervisor that does not answer at
+first sight is left as it is until it does, also if the scan alone would replace
+it. One taken over by an enabled definition is still the run an operator began,
 and outlives disabling it. Ownership guards against mistakes, not against an
 operator who passes `--managed`.
 
@@ -907,9 +910,10 @@ An accepted stop is recorded before its end is awaited, because it is carried
 out however long it takes, and enabling the service again must then count as a
 change. A definition missing from a scan starts nothing until it returns or its
 deletion is confirmed. The same command under another name is withheld as long as
-the old supervisor lives. The command it reports decides, and the recorded one only
-if it does not answer; without either nothing is withheld, as it could be for
-ever. Ending that one at the first scan would bypass the
+the old supervisor lives. The command it reports decides, and what is
+recorded of it if it does not answer, also when its deletion is confirmed and it
+could not be halted. Without an answer and a record nothing is withheld, as it
+could be for ever. Ending that one at the first scan would bypass the
 confirmation, and starting the new one would run the service twice.
 Confirmed deletions remain in the ledger until Halt, lock release, and snapshot
 removal succeed. The ledger holds twice as many names as a directory, since a

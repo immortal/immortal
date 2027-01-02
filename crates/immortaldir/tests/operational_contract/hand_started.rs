@@ -9,7 +9,7 @@
 use std::{error::Error, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 use immortal_core::{
-    control::Operation,
+    control::{CONTROL_IO_TIMEOUT, Operation},
     process::{
         ProcessBrokerEndpoint, ProcessId, ProcessSignal, SignalTarget, signal, start_process_broker,
     },
@@ -31,7 +31,7 @@ use super::{
     },
 };
 
-const SERVICES: [&str; 15] = [
+const SERVICES: [&str; 16] = [
     "recorded",
     "unrecorded",
     "older-same",
@@ -42,6 +42,7 @@ const SERVICES: [&str; 15] = [
     "edited",
     "unsettled",
     "refusing",
+    "frozen",
     "socketless",
     "old-name",
     "new-name",
@@ -58,7 +59,7 @@ pub(super) fn prove_hand_started_supervisors(root: &Path) -> Result<(), Box<dyn 
     }
     // Brokers are created before any Tokio runtime exists.
     let mut brokers = Vec::new();
-    for _pass in 0..45 {
+    for _pass in 0..50 {
         brokers.push(start_process_broker()?);
     }
     let mut contract = Contract {
@@ -100,6 +101,7 @@ impl Contract {
         self.prove_a_released_one_is_kept().await?;
         self.prove_an_unrecorded_disable_is_undone().await?;
         self.prove_a_failed_stop_is_repeated().await?;
+        self.prove_an_unanswered_look_changes_nothing().await?;
         self.prove_a_lost_socket_is_no_success().await?;
         self.prove_a_renamed_one_runs_once().await?;
         self.prove_a_renamed_one_without_a_socket_runs_once().await
@@ -206,7 +208,7 @@ impl Contract {
             fs::write(
                 &definition,
                 format!(
-                    "version: 2\nenabled: {enabled}\ncommand:\n  - /bin/sh\n  - -c\n  - 'rm -f {root}.stop; (while [ ! -e {root}.stop ]; do /bin/sleep 0.05; done) & exit 0'\nprocess_mode: descriptor-tracking\ndescriptor_tracking:\n  stop:\n    command: [/bin/sh, -c, 'test -e {root}.allowed && : > {root}.stop']\n    timeout_seconds: 5\n  reload:\n    command: [/usr/bin/true]\n    timeout_seconds: 2\n  lifetime_timeout_seconds: 5\n"
+                    "version: 2\nenabled: {enabled}\ncommand:\n  - /bin/sh\n  - -c\n  - 'rm -f {root}.stop; (while [ ! -e {root}.stop ]; do /bin/sleep 0.05; done) & exit 0'\nprocess_mode: descriptor-tracking\ndescriptor_tracking:\n  stop:\n    command: [/bin/sh, -c, 'test -e {root}.slow && /bin/sleep 2; test -e {root}.allowed && : > {root}.stop']\n    timeout_seconds: 5\n  reload:\n    command: [/usr/bin/true]\n    timeout_seconds: 2\n  lifetime_timeout_seconds: 5\n"
                 ),
             )
         };
@@ -220,10 +222,52 @@ impl Contract {
         .await?;
         define(false)?;
         let failed = self.pass().await;
+        expect_failure(failed, "refusing")?;
+        // Regression: while the stop command still ran, the service counted as
+        // stopped; the command then failed and nobody asked again.
+        fs::write(format!("{root}.slow"), b"")?;
+        let runtime = self.action.runtime_directory.clone();
+        let (asked, failed) = tokio::join!(
+            set_desired_state(&runtime, "refusing", Operation::Disable),
+            async {
+                sleep(Duration::from_millis(500)).await;
+                self.pass().await
+            }
+        );
+        if asked.is_ok() {
+            return Err("a failing stop command was reported as a success".into());
+        }
         fs::write(format!("{root}.allowed"), b"")?;
         expect_failure(failed, "refusing")?;
         self.pass().await?;
         self.expect_stopped("refusing").await
+    }
+
+    /// Regression: a supervisor that did not answer at first sight, and did a
+    /// moment later, was replaced, which started a service an operator stopped.
+    async fn prove_an_unanswered_look_changes_nothing(&mut self) -> Result<(), Box<dyn Error>> {
+        self.launch("frozen", "27").await?;
+        let runtime = self.action.runtime_directory.clone();
+        set_desired_state(&runtime, "frozen", Operation::Stop).await?;
+        wait_for_service_state(&runtime, "frozen", ServiceState::Down).await?;
+        let supervisor = self.status("frozen").await?.supervisor_pid;
+        let process = supervisor.ok_or("the supervisor published no PID")?;
+        let process = SignalTarget::Process(ProcessId::try_from(i32::try_from(process)?)?);
+        self.define("frozen", "26", true)?;
+        signal(process, ProcessSignal::Stop)?;
+        // It answers again just after the look has timed out.
+        let (passed, resumed) = tokio::join!(self.pass(), async {
+            sleep(CONTROL_IO_TIMEOUT + Duration::from_millis(700)).await;
+            signal(process, ProcessSignal::Continue)
+        });
+        resumed?;
+        expect_failure(passed, "frozen")?;
+        self.pass().await?;
+        let after = self.status("frozen").await?;
+        if after.supervisor_pid != supervisor || after.state != ServiceState::Down {
+            return Err(format!("a stopped service was replaced: {after:?}").into());
+        }
+        Ok(())
     }
 
     async fn prove_a_lost_socket_is_no_success(&mut self) -> Result<(), Box<dyn Error>> {
@@ -261,12 +305,17 @@ impl Contract {
         fs::remove_file(self.action.directory.join("old-mute.yml"))?;
         self.define("new-mute", "27", true)?;
         let passed = self.pass().await;
+        // The second pass confirms the deletion, and cannot halt the old one.
+        let confirmed = self.pass().await;
         let twice = supervisor_is_active(&self.action.runtime_directory.join("new-mute"))?;
         self.terminate("old-mute", supervisor).await?;
         if twice {
             return Err("a renamed service without a control socket ran twice".into());
         }
         expect_failure(passed, "new-mute")?;
+        if confirmed.is_ok() {
+            return Err("a supervisor that could not be halted was not reported".into());
+        }
         self.pass().await?;
         wait_for_ready_command(&self.action.runtime_directory, "new-mute", "27").await
     }

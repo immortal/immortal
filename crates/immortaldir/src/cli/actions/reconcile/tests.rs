@@ -619,7 +619,7 @@ fn a_launched_restart_is_recorded_and_kept_by_the_next_plan() -> Result<(), Box<
 /// service, but its request had failed, so enabling the service again was no
 /// change and it stayed down.
 #[test]
-fn an_unanswered_stop_is_repeated_or_taken_as_carried_out() -> Result<(), Box<dyn Error>> {
+fn an_unanswered_stop_is_repeated_or_asked_about() -> Result<(), Box<dyn Error>> {
     let enabled = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
     let mut disabled = enabled.clone();
     disabled.enabled = false;
@@ -644,9 +644,9 @@ fn an_unanswered_stop_is_repeated_or_taken_as_carried_out() -> Result<(), Box<dy
         operational.settle_unanswered_stop("api", &enabled, false),
         None
     );
-    assert_eq!(
-        desired_plan(true, &enabled, operational.known.get("api")),
-        DesiredPlan::Apply(ReconcileAction::Restart)
+    assert!(
+        operational.known.is_empty(),
+        "only the supervisor knows whether it was disabled"
     );
     Ok(())
 }

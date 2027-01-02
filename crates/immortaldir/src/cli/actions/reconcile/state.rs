@@ -41,8 +41,9 @@ pub(super) struct OperationalState {
 }
 
 impl OperationalState {
-    /// Plan for a service whose last stop was not answered: ask again while it
-    /// is disabled, and once it is enabled take it for stopped, as it may be.
+    /// Plan for a service whose last stop was not settled: ask for it again while
+    /// the service is disabled. Once it is enabled the supervisor is looked at as
+    /// at first sight, because only it knows whether it was disabled.
     pub(super) fn settle_unanswered_stop(
         &mut self,
         name: &str,
@@ -52,12 +53,11 @@ impl OperationalState {
         if missing || !self.unanswered_stops.remove(name) {
             return None;
         }
-        if config.enabled
-            && let Some(known) = self.known.get_mut(name)
-        {
-            known.enabled = false;
+        if config.enabled {
+            self.known.remove(name);
+            return None;
         }
-        (!config.enabled).then(|| DesiredPlan::replace(config))
+        Some(DesiredPlan::replace(config))
     }
 
     /// Withhold every service that is a missing one under another name, until the
@@ -73,6 +73,7 @@ impl OperationalState {
         action: &DirectoryAction,
         tracker: &DesiredStateTracker,
         discovery: &immortal_core::runtime::DiscoveryResult,
+        snapshots: &DefinitionSnapshots,
     ) -> Vec<ServiceFailure> {
         let mut moving = MovingServices::default();
         for name in tracker.missing() {
@@ -87,8 +88,11 @@ impl OperationalState {
                 .and_then(|response| response.status)
                 .map(|status| status.command)
                 .or_else(|| {
-                    let known = self.known.get(name)?;
-                    Some(reported_command(&known.command))
+                    let launched = || snapshots.load_launched(name).ok().flatten();
+                    let recorded = self.known.get(name).cloned().or_else(launched);
+                    recorded
+                        .or_else(|| snapshots.load_applied(name).ok().flatten())
+                        .map(|config| reported_command(&config.command))
                 });
             if let Some(reported) = reported {
                 moving.insert(name, reported);

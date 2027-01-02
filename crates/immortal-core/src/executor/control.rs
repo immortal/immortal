@@ -18,7 +18,7 @@ use super::{
     SupervisorState, TransitionError, cancel_auxiliary, decide_request, ending, start_down_loggers,
     status_message,
 };
-use crate::reconcile::is_managed;
+use crate::{reconcile::is_managed, status::Ownership};
 
 pub(super) async fn apply_control_command(
     client: &mut ProcessBrokerClient,
@@ -345,6 +345,19 @@ fn preflight_reason(
         return Some((
             ResponseCode::Conflict,
             "another supervisor has taken over this service; look at it and ask again",
+        ));
+    }
+    // Decided here, in the turn that changes the goal: the client may have asked
+    // before an operator started the service, which keeps its generation.
+    if operation == Operation::Disable
+        && matches!(
+            execution.status.ownership,
+            Ownership::Operator | Ownership::Released
+        )
+    {
+        return Some((
+            ResponseCode::Conflict,
+            "an operator runs this service on purpose; use stop",
         ));
     }
     if operation == Operation::Exit {
