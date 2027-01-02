@@ -7,9 +7,32 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use super::{RotationPolicy, resolve_link};
+
+/// The latest time taken from a clock for an archive name, in the year 2554. The
+/// numbers above it let later archives still sort after one of that time.
+pub(super) const LATEST_ARCHIVE_TIME: u64 = u64::MAX - (1 << 32);
+
+/// The time for an archive name, or the nearest one that a name may hold: a wrong
+/// clock is no reason to let the live file grow.
+pub(super) fn unix_nanoseconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |elapsed| {
+        u64::try_from(elapsed.as_nanos())
+            .unwrap_or(u64::MAX)
+            .min(LATEST_ARCHIVE_TIME)
+    })
+}
+
+pub(super) fn archive_path_is_available(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
 
 /// One Immortal-owned rotated file and its parsed storage identity.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -23,18 +23,18 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub use self::archive::{Archive, archives};
-use self::deferred::{Deferred, Step, StepError};
 pub(crate) use self::live_file::resolve_link;
-use self::live_file::{Progress, open_append, open_replacement, put_back, remaining, sync_parent};
 pub use self::policy::{MAX_ROTATED_NAME_BYTES, RotationPolicy};
-use self::policy::{validate_rotated_name, validate_rotation_policy};
 use self::{
     age::FileAge,
-    archive::{archive_location, prune},
+    archive::{archive_location, archive_path_is_available, prune, unix_nanoseconds},
+    deferred::{Deferred, Step, StepError},
+    live_file::{Progress, open_append, open_replacement, put_back, remaining, sync_parent},
+    policy::{validate_rotated_name, validate_rotation_policy},
 };
 use crate::platform::FileIdentity;
 
@@ -58,10 +58,6 @@ const ROTATION_RETRY: Duration = Duration::from_secs(30);
 /// How far one unfinished line may take a file past its size limit before it
 /// is split, so a stream without line ends stays bounded.
 const LINE_OVERRUN_BYTES: u64 = 64 * 1024;
-
-/// The latest time taken from a clock for an archive name, in the year 2554. The
-/// numbers above it let later archives still sort after one of that time.
-const LATEST_ARCHIVE_TIME: u64 = u64::MAX - (1 << 32);
 
 /// Append-only file sink with atomic rename rotation and bounded retention.
 ///
@@ -499,24 +495,6 @@ impl RotatingFile {
         prune(&archives(&self.path)?, self.policy, |path| {
             fs::remove_file(path)
         })
-    }
-}
-
-/// The time for an archive name, or the nearest one that a name may hold: a wrong
-/// clock is no reason to let the live file grow.
-fn unix_nanoseconds(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |elapsed| {
-        u64::try_from(elapsed.as_nanos())
-            .unwrap_or(u64::MAX)
-            .min(LATEST_ARCHIVE_TIME)
-    })
-}
-
-fn archive_path_is_available(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(error),
     }
 }
 

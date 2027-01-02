@@ -14,10 +14,8 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use super::{
-    LATEST_ARCHIVE_TIME, RotatingFile, RotationPolicy, archive_path_is_available, archives,
-    unix_nanoseconds,
-};
+use super::archive::LATEST_ARCHIVE_TIME;
+use super::{RotatingFile, RotationPolicy, archive_path_is_available, archives, unix_nanoseconds};
 use crate::test_directory::TestDirectory;
 
 /// Bounded attempts at scheduling a retention race, so the test always ends.
