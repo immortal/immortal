@@ -4,13 +4,14 @@ use std::{error::Error, fs, io, os::unix::fs::PermissionsExt};
 
 use super::{
     DefinitionSnapshots, DesiredStateTracker, ReconcileAction, ScanLimits, ScanProblemKind,
-    TRACKER_STATE_FILE, TestDirectory, scan_directory,
+    TestDirectory, scan_directory,
 };
 use crate::{
     config::{MAX_CONFIG_BYTES, ServiceConfig, parse_file},
     reconcile::{
         DirectoryIdentity,
         limits::{DEFAULT_MAX_DEFINITIONS, MAX_RECORDED_SERVICES},
+        snapshots::TRACKER_STATE_FILE,
     },
 };
 
