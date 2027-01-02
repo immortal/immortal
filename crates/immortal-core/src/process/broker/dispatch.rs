@@ -129,6 +129,7 @@ where
         generations,
         processes,
         retiring,
+        detached,
         ..
     } = state;
     let Some(child) = generations
@@ -164,6 +165,7 @@ where
     }
     generations.remove(&generation);
     processes.remove(&child.process());
+    *detached = Some(child.process());
     // The released group is no longer the broker's to drain.
     retiring.forget(child.group());
     write_event(writer, &BrokerEvent::Detached { generation }).await

@@ -51,7 +51,7 @@ impl ProcessBrokerEndpoint {
     /// # Errors
     ///
     /// Returns an operating-system error while configuring or registering the socket.
-    pub fn connect(self) -> Result<ProcessBrokerClient, ProcessBrokerError> {
+    pub fn connect(self) -> io::Result<ProcessBrokerClient> {
         let stream = StdUnixStream::from(self.socket);
         stream.set_nonblocking(true)?;
         let stream = UnixStream::from_std(stream)?;

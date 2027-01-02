@@ -527,20 +527,12 @@ pub(super) async fn handle_service_broker_event(
             )
             .await
         }
-        ProcessBrokerEvent::Detached { generation } => finish_detach(
-            generation,
-            true,
-            &mut execution.machine,
-            &mut execution.status,
-            &mut execution.pending_detach,
-        ),
-        ProcessBrokerEvent::DetachFailed { generation } => finish_detach(
-            generation,
-            false,
-            &mut execution.machine,
-            &mut execution.status,
-            &mut execution.pending_detach,
-        ),
+        ProcessBrokerEvent::Detached { generation } => {
+            finish_detach(client, generation, true, execution).await
+        }
+        ProcessBrokerEvent::DetachFailed { generation } => {
+            finish_detach(client, generation, false, execution).await
+        }
         event => Err(ExecutorError::UnexpectedBrokerEvent(event)),
     }
 }
@@ -712,6 +704,7 @@ pub(super) const fn task_id(event: &ProcessBrokerEvent) -> Option<BrokerTaskId> 
         | ProcessBrokerEvent::TaskSignalFailed { task, .. }
         | ProcessBrokerEvent::TaskContainmentFailed { task } => Some(*task),
         ProcessBrokerEvent::Ready
+        | ProcessBrokerEvent::StartFailed { .. }
         | ProcessBrokerEvent::Started { .. }
         | ProcessBrokerEvent::SpawnFailed { .. }
         | ProcessBrokerEvent::Child { .. }

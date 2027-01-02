@@ -8,6 +8,7 @@ use std::{
 
 use immortal_core::{
     control::{Response, ResponseCode},
+    exit::ExitClass,
     runtime::RuntimeService,
     status::{ServiceState, StatusSnapshot},
     supervisor::StateMachine,
@@ -91,5 +92,22 @@ fn a_killed_supervisor_is_named_and_other_errors_are_kept() -> Result<(), Box<dy
     assert!(explained_error(&refused, &service).contains("was killed"));
     let other = ActionError::ConnectTimeout;
     assert_eq!(explained_error(&other, &service), other.to_string());
+    Ok(())
+}
+
+/// Regression: a reader that closed the pipe made JSON output an internal
+/// failure, while the table reported failed output.
+#[test]
+fn a_closed_pipe_is_an_output_failure_in_every_format() -> Result<(), Box<dyn Error>> {
+    for format in [OutputFormat::Json, OutputFormat::Table] {
+        let (reader, mut writer) = io::pipe()?;
+        drop(reader);
+        match render_output(&mut writer, &[], format, false, false) {
+            Err(error @ ActionError::Output(_)) => {
+                assert_eq!(error.exit_class(), ExitClass::IoError);
+            }
+            other => return Err(format!("{format:?} returned {other:?}").into()),
+        }
+    }
     Ok(())
 }

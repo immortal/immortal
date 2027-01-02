@@ -25,8 +25,9 @@ fork = "0.12.1"
 immortal-core = { path = "crates/immortal-core" }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 libc = "0.2"
-nix = { version = "0.32.0", features = ["signal", "user"] }
+nix = { version = "0.32.0", features = ["feature", "resource", "signal", "user"] }
 notify = "9.0"
+rustix = { version = "1.1", default-features = false, features = ["event", "fs", "std", "stdio"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "3.2.0"
 serde_json = "1.0.157"

@@ -145,7 +145,7 @@ fn arg_name() -> Arg {
         .value_name("SERVICE")
         .value_parser(NonEmptyStringValueParser::new())
         .help("Use SERVICE below the effective user's .immortal runtime root")
-        .required_unless_present_any(["config", "control-dir"])
+        .required_unless_present_any(["config", "control-dir", "check-config"])
         .conflicts_with_all(["config", "control-dir"])
 }
 
@@ -323,6 +323,20 @@ mod tests {
     fn env_dir_preserves_released_help_text() {
         let help = new().render_long_help().to_string();
         assert!(help.contains("Set environment variables specified by files in the dir"));
+    }
+
+    /// Regression: the error asked for `--name`, which a check cannot use.
+    #[test]
+    fn a_check_without_a_file_asks_for_the_file() -> Result<(), &'static str> {
+        let error = new()
+            .try_get_matches_from(["immortal", "--check-config"])
+            .err()
+            .ok_or("a check without a file was accepted")?;
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        let message = error.to_string();
+        assert!(message.contains("--config <FILE>"));
+        assert!(!message.contains("--name <SERVICE>\n"), "{message}");
+        Ok(())
     }
 
     #[test]

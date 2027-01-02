@@ -388,3 +388,14 @@ fn a_start_outlasts_a_liveness_probe_but_not_a_supervisor() -> Result<(), Box<dy
     drop(owner);
     Ok(())
 }
+
+/// Regression: `-n` with a missing home only said that something was missing.
+#[test]
+fn a_missing_home_is_named() -> Result<(), Box<dyn Error>> {
+    let error = runtime_root_from_home(std::path::Path::new("/nonexistent/home"))
+        .err()
+        .ok_or("a missing home was accepted")?;
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(error.to_string().contains("/nonexistent/home"));
+    Ok(())
+}

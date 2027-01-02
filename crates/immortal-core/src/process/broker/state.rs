@@ -57,6 +57,8 @@ pub(super) struct BrokerRuntimeState {
     pub(super) readiness_sender: mpsc::Sender<ReadinessObservation>,
     /// Generations whose readiness outcome has not been observed yet.
     pub(super) awaiting_readiness: BTreeSet<Generation>,
+    /// A service left running on request, which stays a child of the broker.
+    pub(super) detached: Option<ProcessId>,
     /// Groups the broker killed or released which must drain before it may exit.
     pub(super) retiring: RetiringGroups,
     /// Active ordered-shutdown/supervisor-loss phase deadline, shared by signal

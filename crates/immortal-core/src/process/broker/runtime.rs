@@ -117,14 +117,22 @@ pub(super) async fn run_broker(
     lifetime_cleanup: Option<BrokerLifetimePlan>,
     subreaper_active: bool,
 ) -> Result<(), ProcessBrokerError> {
-    let (reader, writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_split();
+    let child_signal = match listen_for_signal(SignalKind::child()) {
+        Ok(signal) => signal,
+        Err(error) => {
+            let os_error = error.raw_os_error();
+            write_event(&mut writer, &BrokerEvent::StartFailed { os_error }).await?;
+            return Err(error.into());
+        }
+    };
     let (readiness_sender, readiness_events) = mpsc::channel(READINESS_EVENT_CAPACITY);
     let (lifetime_sender, lifetime_events) = mpsc::channel(LIFETIME_EVENT_CAPACITY);
     let mut child_reap = interval_at(Instant::now() + CHILD_REAP_INTERVAL, CHILD_REAP_INTERVAL);
     child_reap.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut session = BrokerSession {
         child_reap,
-        child_signal: listen_for_signal(SignalKind::child())?,
+        child_signal,
         lifetime_events,
         readiness_events,
         requests: RequestStream::spawn(reader),
@@ -137,6 +145,7 @@ pub(super) async fn run_broker(
         lifetime_cleanup,
         lifetime_sender,
         processes: BTreeMap::new(),
+        detached: None,
         readiness_sender,
         awaiting_readiness: BTreeSet::new(),
         retiring: RetiringGroups::default(),
@@ -146,7 +155,7 @@ pub(super) async fn run_broker(
     // Supervisor loss is handled here rather than at each I/O site so no read,
     // write, or channel-close path can skip the cleanup that runs a
     // descriptor-tracked generation's configured stop command.
-    match supervise_generations(&mut session, &mut state).await {
+    let ended = match supervise_generations(&mut session, &mut state).await {
         Ok(()) => Ok(()),
         Err(error) if error.is_end_of_stream() => {
             cleanup_after_supervisor_loss(
@@ -157,7 +166,9 @@ pub(super) async fn run_broker(
             .await
         }
         Err(error) => Err(error),
-    }
+    };
+    state.logging.report_unread();
+    ended
 }
 
 /// Serve the supervisor until it detaches, disconnects, or the broker fails.

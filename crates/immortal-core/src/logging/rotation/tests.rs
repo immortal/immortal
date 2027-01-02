@@ -229,7 +229,7 @@ fn sink_rejects_invalid_limits_and_missing_parent() {
 fn archive_contents(directory: &Path, filename: &str) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
     archives(&directory.join(filename))?
         .into_iter()
-        .map(|archive| fs::read(archive.path).map_err(Into::into))
+        .map(|archive| fs::read(archive.path()).map_err(Into::into))
         .collect()
 }
 
@@ -272,7 +272,7 @@ fn reopening_does_not_reset_the_age_clock() -> Result<(), Box<dyn Error>> {
     let [archive] = rotated.as_slice() else {
         return Err("an aged live file must rotate after a restart".into());
     };
-    assert_eq!(fs::read(&archive.path)?, b"first\nextra\n");
+    assert_eq!(fs::read(archive.path())?, b"first\nextra\n");
     assert_eq!(fs::read(&path)?, b"second\n");
     Ok(())
 }
@@ -330,7 +330,7 @@ fn a_concurrent_remover_never_fails_retention() -> Result<(), Box<dyn Error>> {
                     continue;
                 };
                 for archive in existing {
-                    let _ignored = fs::remove_file(&archive.path);
+                    let _ignored = fs::remove_file(archive.path());
                 }
             }
         })

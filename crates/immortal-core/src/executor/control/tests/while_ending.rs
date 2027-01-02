@@ -5,16 +5,17 @@ use std::error::Error;
 use tokio::time::Instant as TokioInstant;
 
 use super::super::super::{
-    AuxiliaryExecution, DesiredState, LoggerExecutionState, SupervisorState, apply_control_command,
-    begin_descriptor_shutdown, completion::finish_detach, prepare::prepare_execution,
-    runtime::supervision_finished, test_support::Fixture,
+    AuxiliaryExecution, DesiredState, LoggerExecutionState, RestartDecision, SupervisorState,
+    apply_control_command, begin_descriptor_shutdown, completion::finish_detach,
+    prepare::prepare_execution, runtime::supervision_finished, test_support::Fixture,
 };
 use crate::{
     config::parse_str,
     control::{
-        ControlCommand, GenerationMatch, Operation, Request, ResponseCode, SignalScope,
+        ControlCommand, GenerationMatch, Operation, Request, ResponseCode, Signal, SignalScope,
         StopCompletion,
     },
+    status::desired_state_name,
     supervisor::Generation,
 };
 
@@ -37,7 +38,7 @@ async fn request(
         service: "api".to_owned(),
         expected_generation,
         scope: SignalScope::Main,
-        signal: None,
+        signal: (operation == Operation::Signal).then_some(Signal::Hangup),
     });
     apply_control_command(
         &mut fixture.client,
@@ -196,13 +197,68 @@ async fn a_failed_detach_keeps_the_newer_goal() -> Result<(), Box<dyn Error>> {
     fixture.execution.machine.set_desired(DesiredState::Down);
 
     finish_detach(
+        &mut fixture.client,
         generation,
         false,
-        &mut fixture.execution.machine,
-        &mut fixture.execution.status,
-        &mut fixture.execution.pending_detach,
-    )?;
+        &mut fixture.execution,
+    )
+    .await?;
     assert_eq!(fixture.execution.machine.desired(), DesiredState::Down);
+    Ok(())
+}
+
+/// Regression: while a TERM waited behind an exit, one status named two goals,
+/// and neither was the exit that was being carried out.
+#[tokio::test]
+async fn a_status_names_the_goal_being_carried_out() -> Result<(), Box<dyn Error>> {
+    let mut fixture = Fixture::new()?;
+    fixture.notify_generation()?;
+    fixture.execution.loggers.clear();
+    let _response = request(&mut fixture, Operation::Exit).await?;
+    fixture.execution.shutdown_requested = true;
+    for goal in [DesiredState::Exit, DesiredState::Halt] {
+        let status = request(&mut fixture, Operation::Status).await?.await?;
+        assert_eq!(status.status.map(|status| status.desired), Some(goal));
+        let named = format!("desired={} ", desired_state_name(goal));
+        assert!(status.message.starts_with(&named), "{}", status.message);
+        fixture.execution.pending_detach = None;
+    }
+    Ok(())
+}
+
+/// Regression: an exit that met the end of its service was answered with an
+/// internal error, and the supervisor stayed.
+#[tokio::test]
+async fn an_exit_whose_service_just_ended_ends_the_supervisor() -> Result<(), Box<dyn Error>> {
+    for decision in [
+        RestartDecision::StayDown,
+        RestartDecision::ExitSupervisor,
+        RestartDecision::Restart {
+            base_delay_seconds: 60,
+            jitter_percent: 0,
+        },
+    ] {
+        let mut fixture = Fixture::new()?;
+        let generation = fixture.notify_generation()?;
+        fixture.execution.loggers.clear();
+        let response = request(&mut fixture, Operation::Exit).await?;
+        fixture
+            .execution
+            .machine
+            .child_reaped(generation, decision)?;
+
+        finish_detach(
+            &mut fixture.client,
+            generation,
+            false,
+            &mut fixture.execution,
+        )
+        .await?;
+        assert_eq!(response.await?.code, ResponseCode::Ok);
+        assert_eq!(fixture.execution.machine.desired(), DesiredState::Exit);
+        assert!(!fixture.execution.request_under_way());
+        assert!(!fixture.execution.machine.state().awaits_start());
+    }
     Ok(())
 }
 
@@ -251,7 +307,12 @@ async fn a_shutdown_waiting_for_its_next_attempt_is_still_one() -> Result<(), Bo
     fixture.execution.machine.child_ready(generation)?;
     fixture.execution.loggers.clear();
     fixture.execution.shutdown_requested = true;
-    for operation in [Operation::Once, Operation::Stop, Operation::Restart] {
+    for operation in [
+        Operation::Once,
+        Operation::Stop,
+        Operation::Restart,
+        Operation::Signal,
+    ] {
         assert_eq!(
             answer(&mut fixture, operation).await?,
             ResponseCode::Conflict

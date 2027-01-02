@@ -2,6 +2,7 @@
 
 mod rendering;
 mod short_jobs;
+mod unanswered;
 
 use std::{
     error::Error,
@@ -30,9 +31,10 @@ use super::{
     super::{ColorMode, OutputFormat},
     ActionError, ControlAction, DiscoveryRoot, Initial, OutputRecord, RuntimeDiscovery,
     RuntimeOrigin, RuntimeScope, ScopedService, Target, WaitOutcome, abandoned, contact,
-    discover_from_roots, discovery_roots_with, exchange, operation_outcome,
+    discover_from_roots, discovery_roots_with, exchange,
     output::render_output,
     record, reply_error, reply_timeout, select_targets,
+    waiting::operation_outcome,
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);

@@ -24,7 +24,7 @@ use std::{
 use immortal_core::{
     config::ServiceConfig,
     control::Operation,
-    executor::check_commands,
+    executor::{check_commands, check_replacement},
     reconcile::{
         DefinitionSnapshots, LauncherError, ReconcileAction, StagedSnapshot, SupervisorLaunch,
         SupervisorLauncher, check_supervisor_binary,
@@ -200,7 +200,11 @@ impl Launching<'_> {
         }
         check_supervisor_binary(&self.action.supervisor_binary)
             .map_err(ServiceFailureKind::Launcher)?;
-        check_commands(config)?;
+        if replaces.is_some() {
+            check_replacement(config)?;
+        } else {
+            check_commands(config)?;
+        }
         Ok(Some(PlannedLaunch {
             name,
             config,
@@ -219,6 +223,10 @@ impl Launching<'_> {
 
     /// Publish and launch services that have no supervisor now.
     ///
+    /// The old supervisor of a replaced service has ended, so a snapshot that
+    /// cannot be given its name is launched from where it was staged: the
+    /// service comes back first, and the failure is reported after.
+    ///
     /// Every supervisor that launched runs its new definition from now on, so
     /// all of them are recorded before any Ready wait: an interrupted scan then
     /// never relaunches a supervisor that already runs what it should.
@@ -229,15 +237,12 @@ impl Launching<'_> {
     ) -> Result<(), ActionError> {
         let mut submitted = Vec::with_capacity(launches.len());
         let mut specifications = Vec::with_capacity(launches.len());
-        for launch in launches {
-            match launch.staged.publish() {
-                Ok(snapshot) => {
-                    let runtime_directory = self.action.runtime_directory.join(launch.name);
-                    specifications.push(SupervisorLaunch::new(snapshot, runtime_directory));
-                    submitted.push((launch.name, launch.config));
-                }
-                Err(error) => progress.isolate(launch.name, error.into())?,
-            }
+        for mut launch in launches {
+            let published = launch.staged.publish();
+            let runtime_directory = self.action.runtime_directory.join(launch.name);
+            let snapshot = launch.staged.path().to_owned();
+            specifications.push(SupervisorLaunch::new(snapshot, runtime_directory));
+            submitted.push((launch, published));
         }
         let outcomes = self
             .launcher
@@ -260,9 +265,17 @@ impl Launching<'_> {
                 io::Error::other("launch batch outcome count mismatch"),
             )));
         }
-        for ((name, config), outcome) in submitted.into_iter().zip(outcomes) {
+        // A staged snapshot is removed with its launch, which has read it now.
+        for ((launch, published), outcome) in submitted.into_iter().zip(outcomes) {
+            let (name, config) = (launch.name, launch.config);
+            if let Err(error) = published {
+                progress.isolate(name, error.into())?;
+            }
             let recorded = match outcome {
-                Ok(()) => self.operational.record_launch(name, config, self.snapshots),
+                Ok(()) => {
+                    self.operational
+                        .record_launch(name, config, &launch.staged, self.snapshots)
+                }
                 Err(error) => Err(ServiceFailureKind::Launcher(error.into())),
             };
             match recorded {

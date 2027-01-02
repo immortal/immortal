@@ -4,6 +4,17 @@ mod account;
 
 pub(crate) use account::resolve as resolve_account;
 
+/// How many symbolic links the system follows in one path.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const MAX_SYMBOLIC_LINKS: usize = 32;
+
+/// The most bytes one `execve` may be given, if the system limits them.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn exec_limit() -> std::io::Result<Option<usize>> {
+    let limit = nix::unistd::sysconf(nix::unistd::SysconfVar::ARG_MAX)?;
+    Ok(limit.and_then(|limit| usize::try_from(limit).ok()))
+}
+
 #[cfg(target_os = "freebsd")]
 pub mod freebsd;
 #[cfg(target_os = "linux")]
@@ -14,7 +25,7 @@ pub mod macos;
 #[cfg(target_os = "freebsd")]
 pub(crate) use freebsd::file_identity;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::file_identity;
+pub(crate) use linux::{MAX_SYMBOLIC_LINKS, exec_limit, file_identity};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::file_identity;
 

@@ -24,6 +24,7 @@ mod wire;
 
 pub use crate::service_name::MAX_SERVICE_NAME_BYTES;
 
+pub(crate) use self::decision::status_message;
 pub use self::decision::{ControlDecision, ControlEffect, StopCompletion, decide_request};
 pub use self::error::ProtocolError;
 pub use self::message::{Request, Response, ResponseCode};

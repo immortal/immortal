@@ -46,7 +46,7 @@ mod subreaper;
 mod wait;
 
 pub(crate) use self::broker::{
-    BROKER_SHUTDOWN_BOUND, BrokerFileRoute, BrokerLoggerId, BrokerLoggingPlan,
+    BROKER_SHUTDOWN_BOUND, BrokerFileRoute, BrokerLoggerId, BrokerLoggingPlan, broker_start_error,
     start_process_broker_with_logging,
 };
 pub use self::broker::{

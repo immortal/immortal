@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use immortal_core::logging::RotatingFile;
+use immortal_core::{diagnostic, logging::RotatingFile};
 
 use super::{ActionError, WriteAction};
 
@@ -97,17 +97,16 @@ where
         };
         // Standard output holds an unfinished line back until it is flushed,
         // and would take it along if this process died.
-        if let Some(output) = passthrough.as_deref_mut() {
+        let passed = passthrough.as_deref_mut().map_or(Ok(()), |output| {
             output.write_all(bytes)?;
-            output.flush()?;
-        }
+            output.flush()
+        });
         if let Some(warning) = sink.take_warning() {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "immortallog: log rotation failed and will be retried: {warning}"
-            );
+            diagnostic::report(format_args!("immortallog: {warning}"));
         }
+        // A full disk explains more than the next logger being gone.
         written?;
+        passed?;
     }
     sink.finish()
 }

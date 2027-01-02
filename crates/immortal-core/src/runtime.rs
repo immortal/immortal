@@ -103,7 +103,12 @@ fn runtime_root_from_home(home: &Path) -> io::Result<PathBuf> {
 }
 
 fn runtime_root_from_home_for_owner(home: &Path, expected_owner: u32) -> io::Result<PathBuf> {
-    let home = fs::canonicalize(home)?;
+    let home = fs::canonicalize(home).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("home directory `{}`: {error}", home.display()),
+        )
+    })?;
     let metadata = fs::symlink_metadata(&home)?;
     if !metadata.is_dir() {
         return Err(io::Error::new(

@@ -9,7 +9,8 @@ use std::{
 };
 
 use super::super::{
-    MAX_ROTATED_NAME_BYTES, Progress, RotatingFile, RotationPolicy, archives, remaining,
+    MAX_ROTATED_NAME_BYTES, Progress, RotatingFile, RotationPolicy, Step, archives, prune,
+    put_back, remaining,
 };
 use super::{TestDirectory, archive_contents};
 
@@ -390,5 +391,165 @@ fn a_dangling_link_to_a_name_too_long_to_rotate_is_refused() -> Result<(), Box<d
         ..RotationPolicy::default()
     };
     assert!(RotatingFile::open(&link, policy).is_err());
+    Ok(())
+}
+
+/// Regression: without the file a link leads to, its archives were looked for
+/// beside the link and none was listed.
+#[test]
+fn archives_behind_a_dangling_link_are_found() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let logs = directory.path().join("logs");
+    fs::create_dir(&logs)?;
+    let link = directory.path().join("api.log");
+    symlink("logs/real.log", &link)?;
+    let mut sink = RotatingFile::open(&link, sized(4, 5))?;
+    sink.write_all(b"one\ntwo\n")?;
+    fs::remove_file(logs.join("real.log"))?;
+    assert_eq!(archives(&link)?.len(), 1);
+    Ok(())
+}
+
+/// Regression: after the file with the note was renamed away, the next failure
+/// left no trace in the new one.
+#[test]
+fn a_new_file_gets_its_own_failure_note() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.path().join("api.log");
+    let mut sink = RotatingFile::open(&path, sized(4, 5))?;
+    sink.defer(Step::Cleanup, &io::Error::other("test"));
+    sink.note_failure()?;
+    fs::rename(&path, directory.path().join("moved"))?;
+    sink.write_all(b"a\n")?;
+    sink.defer(Step::Rotation, &io::Error::other("test"));
+    sink.note_failure()?;
+    assert!(fs::read_to_string(&path)?.contains("log rotation failed"));
+    assert_eq!(sink.bytes_written, fs::metadata(&path)?.len());
+    Ok(())
+}
+
+/// Regression: one archive that could not be removed kept all the others, and
+/// the directory grew for ever.
+#[test]
+fn an_archive_that_cannot_be_removed_does_not_keep_the_others() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.path().join("api.log");
+    let mut sink = RotatingFile::open(&path, sized(2, 9))?;
+    sink.write_all(b"1\n2\n3\n4\n5\n")?;
+    let all = archives(&path)?;
+    assert_eq!(all.len(), 4);
+    let stuck = all.first().ok_or("no archive")?.path().to_owned();
+    let pruned = prune(&all, sized(2, 1), |archive| {
+        if archive == stuck {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        fs::remove_file(archive)
+    });
+    assert!(pruned.is_err(), "the failure is still reported");
+    let left: Vec<_> = archives(&path)?
+        .iter()
+        .map(|archive| archive.path().to_owned())
+        .collect();
+    let newest = all.last().ok_or("no archive")?.path().to_owned();
+    assert_eq!(left, [stuck, newest]);
+    Ok(())
+}
+
+/// Regression: a cleanup that failed after a complete rotation held the next
+/// rotation back, and the file outgrew its limit.
+#[test]
+fn a_failed_cleanup_does_not_delay_the_next_rotation() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.path().join("api.log");
+    let mut sink = RotatingFile::open(&path, sized(4, 5))?;
+    sink.defer(Step::Cleanup, &io::Error::other("test"));
+    sink.write_all(b"one\ntwo\n")?;
+    assert_eq!(archives(&path)?.len(), 1);
+    sink.finish()?;
+    Ok(())
+}
+
+/// Regression: a chain of as many links as the system follows worked only
+/// while the file at its end existed.
+#[test]
+fn the_longest_chain_of_links_may_dangle() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let link = |number: usize| directory.path().join(format!("link{number}"));
+    symlink("missing.log", link(1))?;
+    let most = crate::platform::MAX_SYMBOLIC_LINKS;
+    for number in 2..=most + 1 {
+        symlink(format!("link{}", number - 1), link(number))?;
+    }
+    assert_eq!(
+        super::super::resolve_link(&link(most))?,
+        directory.path().join("missing.log")
+    );
+    assert!(super::super::resolve_link(&link(most + 1)).is_err());
+    Ok(())
+}
+
+/// Regression: while an archive could not be removed, every new file began with
+/// the same note, which took the room of the service's own lines.
+#[test]
+fn a_lasting_cleanup_failure_is_noted_in_one_file() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.path().join("api.log");
+    let mut sink = RotatingFile::open(&path, sized(4, 9))?;
+    let failure = || io::Error::other("test");
+    let notes = |sink: &RotatingFile| -> io::Result<usize> {
+        Ok(fs::read_to_string(sink.path())?
+            .matches("immortallog:")
+            .count())
+    };
+    for _ in 0..3 {
+        // Each time a new file is in place and the cleanup failed again.
+        assert!(sink.finish_rotation(Err(failure())).is_err());
+        sink.defer(Step::Cleanup, &failure());
+        sink.note_failure()?;
+    }
+    assert_eq!(notes(&sink)?, 1);
+    // The rotation itself failing is news, once in each file.
+    sink.defer(Step::Rotation, &failure());
+    sink.note_failure()?;
+    sink.note_failure()?;
+    assert_eq!(notes(&sink)?, 2);
+    assert!(sink.finish_rotation(Err(failure())).is_err());
+    sink.defer(Step::Rotation, &failure());
+    sink.note_failure()?;
+    assert_eq!(notes(&sink)?, 3);
+    // A cleanup that worked makes the next failure news again.
+    for expected in [4, 5] {
+        sink.finish_rotation(Ok(())).map_err(|error| error.1)?;
+        for _ in 0..2 {
+            sink.defer(Step::Cleanup, &failure());
+            sink.note_failure()?;
+        }
+        assert_eq!(notes(&sink)?, expected);
+    }
+    Ok(())
+}
+
+/// Regression: a rotation that could not create its new file renamed the old one
+/// back over what another adapter had written there meanwhile.
+#[test]
+fn a_rotation_taken_back_replaces_no_file() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let (live, archive) = (
+        directory.path().join("api.log"),
+        directory.path().join("archive"),
+    );
+    fs::write(&archive, "first\n")?;
+    put_back(&archive, &live)?;
+    assert_eq!(fs::read(&live)?, b"first\n");
+    assert!(!archive.exists());
+
+    fs::rename(&live, &archive)?;
+    fs::write(&live, "other\n")?;
+    assert_eq!(
+        put_back(&archive, &live).err().map(|error| error.kind()),
+        Some(io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(fs::read(&live)?, b"other\n");
+    assert_eq!(fs::read(&archive)?, b"first\n");
     Ok(())
 }

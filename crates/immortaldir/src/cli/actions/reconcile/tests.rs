@@ -20,8 +20,8 @@ use immortal_core::{
 
 use super::{
     ActionError, DesiredPlan, DirectoryAction, OperationalState, PlanPreview, ServiceFailure,
-    ServiceFailureKind, desired_plan, errors::StartBlocker, execute_with_endpoint, scan_and_print,
-    write_plan,
+    ServiceFailureKind, desired_plan, errors::StartBlocker, execute_with_endpoint,
+    preview::write_plan, scan_and_print, write_problems,
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -219,7 +219,7 @@ fn plan_output_is_deterministic_and_keeps_diagnostics_separate() -> Result<(), B
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut preview = PlanPreview::default();
-    let summary = write_plan(&mut preview, scan, &mut stdout, &mut stderr)?;
+    let summary = write_plan(&mut preview, &scan, &mut stdout, &mut stderr)?;
 
     assert_eq!(String::from_utf8(stdout)?, "START\tapi\n");
     let diagnostics = String::from_utf8(stderr)?;
@@ -253,7 +253,7 @@ fn plan_withholds_starts_behind_an_invalid_requirement() -> Result<(), Box<dyn E
     let scan = scan_directory(directory.path(), ScanLimits::default())?;
     let mut stdout = Vec::new();
     let mut preview = PlanPreview::default();
-    let summary = write_plan(&mut preview, scan, &mut stdout, &mut Vec::new())?;
+    let summary = write_plan(&mut preview, &scan, &mut stdout, &mut Vec::new())?;
 
     assert_eq!(String::from_utf8(stdout)?, "START\tweb\n");
     assert_eq!(summary.invalid_definitions, 1);
@@ -321,7 +321,7 @@ fn plan(directory: &TestDirectory, preview: &mut PlanPreview) -> Result<String, 
     let mut stdout = Vec::new();
     write_plan(
         preview,
-        scan_directory(directory.path(), ScanLimits::default())?,
+        &scan_directory(directory.path(), ScanLimits::default())?,
         &mut stdout,
         &mut Vec::new(),
     )?;
@@ -538,7 +538,7 @@ fn repeated_plans_confirm_deletion_without_duplicate_stop() -> Result<(), Box<dy
     let mut stdout = Vec::new();
     write_plan(
         &mut preview,
-        scan_directory(directory.path(), ScanLimits::default())?,
+        &scan_directory(directory.path(), ScanLimits::default())?,
         &mut stdout,
         &mut Vec::new(),
     )?;
@@ -548,7 +548,7 @@ fn repeated_plans_confirm_deletion_without_duplicate_stop() -> Result<(), Box<dy
     let mut first_missing = Vec::new();
     write_plan(
         &mut preview,
-        scan_directory(directory.path(), ScanLimits::default())?,
+        &scan_directory(directory.path(), ScanLimits::default())?,
         &mut first_missing,
         &mut Vec::new(),
     )?;
@@ -557,7 +557,7 @@ fn repeated_plans_confirm_deletion_without_duplicate_stop() -> Result<(), Box<dy
     let mut confirmed = Vec::new();
     write_plan(
         &mut preview,
-        scan_directory(directory.path(), ScanLimits::default())?,
+        &scan_directory(directory.path(), ScanLimits::default())?,
         &mut confirmed,
         &mut Vec::new(),
     )?;
@@ -566,7 +566,7 @@ fn repeated_plans_confirm_deletion_without_duplicate_stop() -> Result<(), Box<dy
     let mut repeated = Vec::new();
     write_plan(
         &mut preview,
-        scan_directory(directory.path(), ScanLimits::default())?,
+        &scan_directory(directory.path(), ScanLimits::default())?,
         &mut repeated,
         &mut Vec::new(),
     )?;
@@ -624,8 +624,10 @@ fn a_launched_restart_is_recorded_and_kept_by_the_next_plan() -> Result<(), Box<
         ..OperationalState::default()
     };
 
+    let mut staged = snapshots.stage("api", &changed)?;
+    staged.publish()?;
     operational
-        .record_launch("api", &changed, &snapshots)
+        .record_launch("api", &changed, &staged, &snapshots)
         .map_err(|error| format!("{error:?}"))?;
 
     assert!(!operational.pending.contains_key("api"));
@@ -703,6 +705,36 @@ fn a_preview_distrusts_an_emptied_directory() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Regression: a renamed definition was listed to start while the service still
+/// ran under its old name.
+#[test]
+fn a_preview_starts_a_renamed_service_after_its_old_name_is_gone() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let file = |name: &str| directory.path().join(name);
+    let definition = "version: 2\ncommand: [/bin/sleep, '1']\n";
+    fs::write(file("m.yml"), definition)?;
+    let mut preview = PlanPreview::default();
+    assert_eq!(plan(&directory, &mut preview)?, "START\tm\n");
+    fs::rename(file("m.yml"), file("z.yml"))?;
+    // One that differs is another service.
+    fs::write(file("b.yml"), "version: 2\ncommand: [/bin/sleep, '2']\n")?;
+    assert_eq!(plan(&directory, &mut preview)?, "START\tb\nKEEP\tm\n");
+    assert_eq!(
+        plan(&directory, &mut preview)?,
+        "STOP\tm\nKEEP\tb\nSTART\tz\n"
+    );
+    // Regression: neither another setting nor an older file of the new name
+    // made it another service, and the start was listed before the stop.
+    fs::remove_file(file("z.yml"))?;
+    fs::write(
+        file("b.yml"),
+        format!("{definition}environment: {{EDITED: 'yes'}}\n"),
+    )?;
+    assert_eq!(plan(&directory, &mut preview)?, "KEEP\tz\n");
+    assert_eq!(plan(&directory, &mut preview)?, "STOP\tz\nRESTART\tb\n");
+    Ok(())
+}
+
 /// Regression: a continuous preview ended at the first scan that failed, which
 /// a real run reports and repeats.
 #[tokio::test(flavor = "current_thread")]
@@ -728,4 +760,25 @@ async fn a_continuous_preview_outlives_a_missing_directory() -> Result<(), Box<d
         ended = preview => Err(format!("the preview ended: {ended:?}").into()),
         waited = removed => Ok(waited?),
     }
+}
+
+/// Regression: a directory far beyond the limit filled the log with one line
+/// for every skipped file, at every scan.
+#[test]
+fn definitions_beyond_the_limit_are_mostly_counted() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    for index in 0..40 {
+        fs::write(
+            directory.path().join(format!("s{index}.yml")),
+            "version: 2\ncommand: [/bin/true]\n",
+        )?;
+    }
+    let scan = scan_directory(directory.path(), ScanLimits { max_definitions: 1 })?;
+    assert_eq!(scan.problems.len(), 39);
+    let mut output = Vec::new();
+    write_problems(&scan.problems, &mut output)?;
+    let output = String::from_utf8(output)?;
+    assert_eq!(output.lines().count(), 17);
+    assert!(output.ends_with("23 more definitions beyond the limit; skipped\n"));
+    Ok(())
 }

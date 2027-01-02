@@ -69,6 +69,8 @@ pub struct ReconcileTriggers {
     directory: PathBuf,
     /// The directory the watcher follows; another may take its path.
     watched: Option<DirectoryIdentity>,
+    /// Where that one was, without the links above it, which may be switched.
+    watched_path: PathBuf,
     events: mpsc::Receiver<notify::Result<Event>>,
     periodic: Interval,
     debounce: Duration,
@@ -90,7 +92,7 @@ impl ReconcileTriggers {
     ///
     /// # Errors
     ///
-    /// Returns an error for zero intervals or when the native watcher cannot be
+    /// Returns an error for intervals that are zero or beyond the clock, or when the native watcher cannot be
     /// created or registered.
     pub fn with_intervals(
         directory: &Path,
@@ -118,15 +120,20 @@ impl ReconcileTriggers {
         // Identified before it is watched, so that a directory replaced in
         // between is noticed rather than taken for the watched one.
         let identity = DirectoryIdentity::of(directory).ok();
+        let watched_path = resolved(directory);
         watcher
-            .watch(directory, RecursiveMode::NonRecursive)
+            .watch(&watched_path, RecursiveMode::NonRecursive)
             .map_err(WatchError)?;
-        let mut periodic = interval_at(Instant::now() + safety_scan_interval, safety_scan_interval);
+        let first = Instant::now()
+            .checked_add(safety_scan_interval)
+            .ok_or_else(|| WatchError(notify::Error::generic("the scan interval is too long")))?;
+        let mut periodic = interval_at(first, safety_scan_interval);
         periodic.set_missed_tick_behavior(MissedTickBehavior::Delay);
         Ok(Self {
             watcher,
             directory: directory.to_owned(),
             watched: identity,
+            watched_path,
             events,
             periodic,
             debounce,
@@ -187,7 +194,8 @@ impl ReconcileTriggers {
     /// Watch the directory that now has the path of the watched one.
     ///
     /// A native watch belongs to a directory, not to its path, so it says
-    /// nothing about a directory that was removed and created again. Returns
+    /// nothing about a directory that was removed and created again, or that a
+    /// link above it no longer leads to. Returns
     /// whether a new watch began; what changed before it needs a scan.
     fn follow_replaced_directory(&mut self, errors: &mut Vec<String>) -> bool {
         let Ok(current) = DirectoryIdentity::of(&self.directory) else {
@@ -197,10 +205,11 @@ impl ReconcileTriggers {
             return false;
         }
         // The old watch may have ended together with its directory.
-        let _ignored = self.watcher.unwatch(&self.directory);
+        let _ignored = self.watcher.unwatch(&self.watched_path);
+        self.watched_path = resolved(&self.directory);
         match self
             .watcher
-            .watch(&self.directory, RecursiveMode::NonRecursive)
+            .watch(&self.watched_path, RecursiveMode::NonRecursive)
         {
             Ok(()) => {
                 self.watched = Some(current);
@@ -250,6 +259,13 @@ impl ReconcileTriggers {
     }
 }
 
+/// The path without links, or as it is when it cannot be resolved now.
+fn resolved(directory: &Path) -> PathBuf {
+    directory
+        .canonicalize()
+        .unwrap_or_else(|_| directory.to_owned())
+}
+
 /// Await the next native hint, or never resolve once the watcher is gone.
 ///
 /// A closed channel means the `notify` backend has exited. Its receiver then
@@ -290,6 +306,7 @@ mod tests {
     use std::{
         error::Error,
         fs,
+        os::unix::fs::symlink,
         path::{Path, PathBuf},
         sync::atomic::{AtomicU64, Ordering},
         time::Duration,
@@ -394,13 +411,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_zero_intervals() -> Result<(), Box<dyn Error>> {
+    fn rejects_intervals_of_zero_or_beyond_the_clock() -> Result<(), Box<dyn Error>> {
         let directory = TestDirectory::new()?;
         assert!(
             ReconcileTriggers::with_intervals(
                 directory.path(),
                 Duration::ZERO,
                 Duration::from_secs(30),
+            )
+            .is_err()
+        );
+        // Regression: such a time ended the manager with a panic.
+        assert!(
+            ReconcileTriggers::with_intervals(
+                directory.path(),
+                Duration::from_millis(1),
+                Duration::MAX,
             )
             .is_err()
         );
@@ -464,22 +490,20 @@ mod tests {
         Ok(())
     }
 
-    /// Regression: after the directory was created again, changes were found by
-    /// periodic scans only, for as long as the manager ran.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_recreated_directory_is_watched_again() -> Result<(), Box<dyn Error>> {
-        let parent = TestDirectory::new()?;
-        let directory = parent.path().join("definitions");
-        fs::create_dir(&directory)?;
+    /// Replace the watched directory with `replace`, and prove that changes in the
+    /// new one are noticed without a periodic scan.
+    async fn prove_followed(
+        directory: &Path,
+        replace: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), Box<dyn Error>> {
         let mut triggers = ReconcileTriggers::with_intervals(
-            &directory,
+            directory,
             Duration::from_millis(10),
             Duration::from_millis(200),
         )?;
         assert_eq!(triggers.next().await.reason, TriggerReason::Initial);
-        fs::rename(&directory, parent.path().join("old"))?;
-        fs::create_dir(&directory)?;
-        let replaced = DirectoryIdentity::of(&directory)?;
+        replace()?;
+        let replaced = DirectoryIdentity::of(directory)?;
         timeout(Duration::from_secs(5), async {
             while triggers.watched.as_ref() != Some(&replaced) {
                 triggers.next().await;
@@ -500,6 +524,37 @@ mod tests {
         let trigger = timeout(Duration::from_secs(5), triggers.next()).await?;
         assert_eq!(trigger.reason, TriggerReason::Filesystem);
         Ok(())
+    }
+
+    /// Regression: after the directory was created again, changes were found by
+    /// periodic scans only, for as long as the manager ran.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_recreated_directory_is_watched_again() -> Result<(), Box<dyn Error>> {
+        let parent = TestDirectory::new()?;
+        let directory = parent.path().join("definitions");
+        fs::create_dir(&directory)?;
+        prove_followed(&directory, || {
+            fs::rename(&directory, parent.path().join("old"))?;
+            fs::create_dir(&directory)
+        })
+        .await
+    }
+
+    /// Regression: a link above the directory was resolved only once, so the
+    /// release it was switched to was never read.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_directory_below_a_switched_link_is_watched() -> Result<(), Box<dyn Error>> {
+        let parent = TestDirectory::new()?;
+        let link = |target: &str| {
+            let staged = parent.path().join("next");
+            symlink(target, &staged)?;
+            fs::rename(staged, parent.path().join("current"))
+        };
+        for release in ["v1", "v2"] {
+            fs::create_dir_all(parent.path().join(release).join("definitions"))?;
+        }
+        link("v1")?;
+        prove_followed(&parent.path().join("current/definitions"), || link("v2")).await
     }
 
     /// The loss is reported once, and periodic scans still arrive afterwards.

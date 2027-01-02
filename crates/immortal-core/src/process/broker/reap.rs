@@ -158,7 +158,7 @@ pub(super) fn collect_child_events(
     while let Some(event) = next_reaped_event()? {
         let process = event.pid();
         let Some(owned) = state.processes.get(&process).copied() else {
-            reap_adopted_orphan(process, event, state.subreaper_active)?;
+            reap_unowned(process, event, &mut state.detached, state.subreaper_active)?;
             continue;
         };
         if event.is_terminal() {
@@ -357,6 +357,28 @@ fn next_reaped_event() -> Result<Option<ChildEvent>, ProcessBrokerError> {
         Err(error) if error.raw_os_error() == Some(libc::ECHILD) => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Reap a child without an ownership record: a service left running on request,
+/// which stays a child of the broker until that ends, or an adopted orphan.
+///
+/// # Errors
+///
+/// Returns an unowned-child error for any other child when the broker is not a
+/// subreaper.
+fn reap_unowned(
+    process: ProcessId,
+    event: ChildEvent,
+    detached: &mut Option<ProcessId>,
+    subreaper_active: bool,
+) -> Result<(), ProcessBrokerError> {
+    if *detached == Some(process) {
+        if event.is_terminal() {
+            *detached = None;
+        }
+        return Ok(());
+    }
+    reap_adopted_orphan(process, event, subreaper_active)
 }
 
 /// Account for a reaped process the broker never spawned.

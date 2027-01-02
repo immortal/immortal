@@ -18,6 +18,10 @@ use super::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProcessBrokerEvent {
     Ready,
+    /// The broker could not prepare itself and has ended.
+    StartFailed {
+        os_error: Option<i32>,
+    },
     Started {
         generation: Generation,
         process: ProcessId,
@@ -107,6 +111,7 @@ impl From<BrokerEvent> for ProcessBrokerEvent {
     fn from(event: BrokerEvent) -> Self {
         match event {
             BrokerEvent::Ready => Self::Ready,
+            BrokerEvent::StartFailed { os_error } => Self::StartFailed { os_error },
             BrokerEvent::Started {
                 generation,
                 process,

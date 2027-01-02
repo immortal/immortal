@@ -7,7 +7,7 @@ use super::{
     TRACKER_STATE_FILE, TestDirectory, scan_directory,
 };
 use crate::{
-    config::{MAX_CONFIG_BYTES, ServiceConfig},
+    config::{MAX_CONFIG_BYTES, ServiceConfig, parse_file},
     reconcile::{
         DirectoryIdentity,
         limits::{DEFAULT_MAX_DEFINITIONS, MAX_RECORDED_SERVICES},
@@ -158,6 +158,51 @@ fn a_bad_record_stays_with_its_service() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Regression: a service launched from a snapshot that never got its name was
+/// restarted by the next manager, which took the older record for what runs.
+#[test]
+fn an_outdated_launch_record_does_not_outlive_a_launch() -> Result<(), Box<dyn Error>> {
+    let runtime = TestDirectory::new()?;
+    let snapshots = snapshots(&runtime)?;
+    let old = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
+    let new = ServiceConfig::for_command(vec!["/bin/false".to_owned()])?;
+    snapshots.publish("api", &old)?;
+    snapshots.record_applied("api", &old)?;
+
+    let mut staged = snapshots.stage("api", &new)?;
+    snapshots.record_launch("api", &new, &staged)?;
+    assert_eq!(snapshots.load_applied("api")?, Some(new.clone()));
+    assert_eq!(snapshots.load_launched("api")?, None);
+
+    staged.publish()?;
+    snapshots.record_launch("api", &new, &staged)?;
+    assert_eq!(snapshots.load_launched("api")?, Some(new));
+    Ok(())
+}
+
+/// Regression: a damaged launch record restarted its service without a word.
+#[test]
+fn a_damaged_launch_record_is_reported() -> Result<(), Box<dyn Error>> {
+    let runtime = TestDirectory::new()?;
+    let snapshots = snapshots(&runtime)?;
+    let config = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
+    for name in ["api", "peer"] {
+        snapshots.publish(name, &config)?;
+        snapshots.record_applied(name, &config)?;
+    }
+    fs::write(snapshots.directory.join("api.launch.yml"), b"bad\xff")?;
+    let (tracker, problems) = snapshots.load_tracker()?;
+    assert_eq!(tracker.desired().len(), 2);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.contains("service `api`: unusable launch record")),
+        "{problems:?}"
+    );
+    Ok(())
+}
+
 /// Regression: a compact definition could be launched, but what was recorded
 /// of it was too large to be read again.
 #[test]
@@ -197,10 +242,18 @@ fn a_staged_launch_is_invisible_until_it_is_published() -> Result<(), Box<dyn Er
     drop(snapshots.stage("api", &config)?);
     assert_eq!(fs::read_dir(&snapshots.directory)?.count(), 0);
 
-    let staged = snapshots.stage("api", &config)?;
+    let mut staged = snapshots.stage("api", &config)?;
     assert!(snapshots.load_launched("api")?.is_none());
     staged.publish()?;
-    assert_eq!(snapshots.load_launched("api")?, Some(config));
+    assert_eq!(snapshots.load_launched("api")?, Some(config.clone()));
+
+    // One that cannot get its name can still be launched from where it is.
+    fs::create_dir(snapshots.directory.join("web.launch.yml"))?;
+    let mut staged = snapshots.stage("web", &config)?;
+    assert!(staged.publish().is_err());
+    assert_eq!(parse_file(staged.path())?, config);
+    drop(staged);
+    fs::remove_dir(snapshots.directory.join("web.launch.yml"))?;
     assert_eq!(fs::read_dir(&snapshots.directory)?.count(), 1);
     Ok(())
 }
@@ -255,6 +308,18 @@ fn an_empty_directory_in_place_of_another_deletes_nothing() -> Result<(), Box<dy
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
     for _scan in 0..3 {
         assert_eq!(pass(&mut tracker)?, (Some(ReconcileAction::Keep), 1));
+    }
+    // Regression: a broken definition made the new directory the trusted one,
+    // and its removal then deleted every service.
+    for name in ["other.yml", "api.yml"] {
+        fs::write(directory.join(name), "version: 1\n")?;
+        for _scan in 0..3 {
+            assert_eq!(pass(&mut tracker)?.0, Some(ReconcileAction::Keep));
+        }
+        fs::remove_file(directory.join(name))?;
+        for _scan in 0..3 {
+            assert_eq!(pass(&mut tracker)?, (Some(ReconcileAction::Keep), 1));
+        }
     }
 
     // The next manager knows the directory from the record.

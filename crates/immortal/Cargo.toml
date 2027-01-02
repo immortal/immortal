@@ -29,6 +29,10 @@ path = "tests/waitable_policy_contract.rs"
 harness = false
 
 [[test]]
+name = "unread_output_contract"
+path = "tests/unread_output_contract.rs"
+
+[[test]]
 name = "foreground_contract"
 path = "tests/foreground_contract.rs"
 harness = false

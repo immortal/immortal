@@ -1,16 +1,17 @@
 //! Rotating file sink and Immortal-owned archive retention.
 //!
-//! This child owns sync-before-rename rotation, archive-name allocation,
-//! retention pruning, and archive discovery. Retention only removes regular
-//! non-symlink siblings matching the exact Immortal archive namespace.
+//! This child owns sync-before-rename rotation and archive-name allocation; its
+//! private `archive` child lists the archives and removes those beyond the
+//! limits.
 //!
 //! Output comes first. The sink rotates only between lines, and a rotation or
 //! retention step that fails is reported and retried later while the current
 //! file keeps growing: ending the adapter there dropped the bytes it had
 //! already taken from the pipe. A daemonized supervisor has no stderr, so the
-//! log file itself also gets one line about the failure. Before each write the sink checks that its
-//! path still names the file it holds, so a file renamed, removed, truncated,
-//! or rotated by someone else is followed instead of written to unseen.
+//! log file itself also gets one line about the failure. Before each write the
+//! sink checks that its path still names the file it holds, so a file renamed,
+//! removed, truncated, or rotated by someone else is followed instead of
+//! written to unseen.
 //!
 //! A new live file takes over the mode and, where permitted, the owner and group
 //! of the file it replaces, so rotation never opens a restricted log to others.
@@ -24,8 +25,15 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub use self::archive::{Archive, archives};
+use self::archive::{archive_location, prune};
 use super::LoggingError;
-use crate::{config::FileLogConfig, platform::file_identity};
+use crate::{
+    config::FileLogConfig,
+    platform::{MAX_SYMBOLIC_LINKS, file_identity},
+};
+
+mod archive;
 
 /// Longest live-file name, in bytes, whose archive names still fit in the 255
 /// bytes common to the supported file systems.
@@ -80,102 +88,6 @@ impl RotationPolicy {
     }
 }
 
-/// One Immortal-owned rotated file and its parsed storage identity.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Archive {
-    path: PathBuf,
-    unix_nanoseconds: u64,
-    adapter_pid: u32,
-    sequence: u64,
-    byte_length: u64,
-}
-
-impl Archive {
-    /// Archive path.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Rotation time measured in nanoseconds since the Unix epoch.
-    #[must_use]
-    pub const fn unix_nanoseconds(&self) -> u64 {
-        self.unix_nanoseconds
-    }
-
-    /// Process identifier of the `immortallog` adapter that rotated the file.
-    #[must_use]
-    pub const fn adapter_pid(&self) -> u32 {
-        self.adapter_pid
-    }
-
-    /// Per-adapter sequence used to disambiguate archive names.
-    #[must_use]
-    pub const fn sequence(&self) -> u64 {
-        self.sequence
-    }
-
-    /// File length observed while scanning the archive directory.
-    #[must_use]
-    pub const fn byte_length(&self) -> u64 {
-        self.byte_length
-    }
-}
-
-/// List archives owned by one live-file namespace in chronological order.
-///
-/// The live file need not exist. Only regular non-symlink siblings named
-/// `<live>.@<unix-nanoseconds>.<adapter-pid>.<sequence>` are returned. For a
-/// symbolic link they are the siblings of the file it points to, where the
-/// sink writes them.
-///
-/// # Errors
-///
-/// Returns an error when the live filename is not UTF-8 or its parent
-/// directory or matching archive metadata cannot be read.
-pub fn archives(path: &Path) -> io::Result<Vec<Archive>> {
-    let path = resolve_link(path)?;
-    let (parent, prefix) = archive_location(&path)?;
-    let mut archives = Vec::new();
-    for entry in fs::read_dir(parent)? {
-        let entry = entry?;
-        let archive_path = entry.path();
-        let Some(name) = archive_path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let Some((unix_nanoseconds, adapter_pid, sequence)) = archive_identity(name, &prefix)
-        else {
-            continue;
-        };
-        let metadata = match fs::symlink_metadata(&archive_path) {
-            Ok(metadata) => metadata,
-            // Another adapter, an operator, or this sink's own retention may
-            // remove an archive while the directory is being walked. A
-            // vanished archive simply is not retained, and failing here would
-            // turn a routine log write into a hard error.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        if metadata.is_file() && !metadata.file_type().is_symlink() {
-            archives.push(Archive {
-                path: archive_path,
-                unix_nanoseconds,
-                adapter_pid,
-                sequence,
-                byte_length: metadata.len(),
-            });
-        }
-    }
-    archives.sort_by_key(|archive| {
-        (
-            archive.unix_nanoseconds,
-            archive.adapter_pid,
-            archive.sequence,
-        )
-    });
-    Ok(archives)
-}
-
 /// Append-only file sink with atomic rename rotation and bounded retention.
 ///
 /// Rotation syncs the live file before renaming it into Immortal's `.@`
@@ -196,20 +108,59 @@ pub struct RotatingFile {
     /// Whatever is written to it is lost once it is closed.
     unreachable: bool,
     /// The live file already tells of the failure that is going on.
-    failure_noted: bool,
+    noted: Option<Step>,
 }
 
-/// A rotation step which failed while the sink went on writing.
+/// A step which failed while the sink went on writing.
 struct Deferred {
+    step: Step,
     kind: io::ErrorKind,
     message: String,
     reported: bool,
     retry_at: Instant,
 }
 
+/// What failed, and so what waits for the next attempt.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    /// The live file is still the old one.
+    Rotation,
+    /// The new file is in place; its directory entry or old archives are left.
+    Cleanup,
+}
+
 impl Deferred {
     fn error(&self) -> io::Error {
-        io::Error::new(self.kind, self.message.clone())
+        let message = format!("{}: {}", self.step.failed(), self.message);
+        io::Error::new(self.kind, message)
+    }
+
+    fn warning(&self) -> io::Error {
+        let what = self.step.failed();
+        let message = format!("{what} and will be retried: {}", self.message);
+        io::Error::new(self.kind, message)
+    }
+
+    fn is_waiting(&self) -> bool {
+        Instant::now() < self.retry_at
+    }
+}
+
+impl Step {
+    const fn failed(self) -> &'static str {
+        match self {
+            Self::Rotation => "log rotation failed",
+            Self::Cleanup => "log cleanup after a rotation failed",
+        }
+    }
+}
+
+/// A failed step of [`RotatingFile::rotate`].
+struct StepError(Step, io::Error);
+
+impl From<io::Error> for StepError {
+    fn from(error: io::Error) -> Self {
+        Self(Step::Rotation, error)
     }
 }
 
@@ -252,10 +203,10 @@ impl RotatingFile {
             line_bytes: 0,
             deferred: None,
             unreachable: false,
-            failure_noted: false,
+            noted: None,
         };
         if let Err(error) = sink.enforce_retention() {
-            sink.defer(&error);
+            sink.defer(Step::Cleanup, &error);
         }
         Ok(sink)
     }
@@ -284,7 +235,7 @@ impl RotatingFile {
     pub fn take_warning(&mut self) -> Option<io::Error> {
         let deferred = self.deferred.as_mut().filter(|entry| !entry.reported)?;
         deferred.reported = true;
-        Some(deferred.error())
+        Some(deferred.warning())
     }
 
     /// Sync the destination and report a rotation that never succeeded.
@@ -353,15 +304,14 @@ impl RotatingFile {
                 })
         })?;
         if self.rotation_is_due(incoming)
-            && let Err(error) = self.rotate()
+            && let Err(StepError(step, error)) = self.rotate()
         {
-            self.defer(&error);
-            self.note_failure(&error)?;
+            self.defer(step, &error);
+            self.note_failure()?;
         }
         for part in parts {
             self.write_part(part)?;
         }
-        self.bytes_written = self.bytes_written.saturating_add(incoming);
         Ok(())
     }
 
@@ -385,6 +335,12 @@ impl RotatingFile {
             };
             match progress {
                 Progress::Wrote(left) => {
+                    // Counted at once: between attempts the length of the
+                    // file, with what it already took, is learned again.
+                    let written = rest.len().saturating_sub(left.len());
+                    self.bytes_written = self
+                        .bytes_written
+                        .saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
                     rest = left;
                     full_since = None;
                 }
@@ -437,35 +393,47 @@ impl RotatingFile {
                 self.line_open = false;
                 self.line_bytes = 0;
                 self.deferred = None;
+                self.noted = None;
                 self.unreachable = false;
             }
             Err(error) => {
                 self.unreachable = self.file.metadata().is_ok_and(|held| held.nlink() == 0);
-                self.defer(&error);
+                self.defer(Step::Rotation, &error);
             }
         }
     }
 
-    /// Say in the log file, once per failure, that it is not being rotated.
+    /// Say in the log file what is waiting to be tried again: a failed rotation
+    /// once in each file, a failed cleanup once until it succeeds. Repeated in
+    /// every file, that one would take the room of the service's own lines.
     ///
     /// Inside an unfinished line nothing is added, so no record is altered.
-    fn note_failure(&mut self, error: &io::Error) -> io::Result<()> {
-        if self.failure_noted || self.line_open {
+    fn note_failure(&mut self) -> io::Result<()> {
+        if self.line_open {
             return Ok(());
         }
-        self.failure_noted = true;
-        let notice = format!("immortallog: log rotation failed and will be retried: {error}\n");
-        self.write_part(notice.as_bytes())?;
-        self.bytes_written = self
-            .bytes_written
-            .saturating_add(u64::try_from(notice.len()).unwrap_or(u64::MAX));
-        Ok(())
+        let Some(deferred) = self
+            .deferred
+            .as_ref()
+            .filter(|deferred| self.noted != Some(deferred.step))
+        else {
+            return Ok(());
+        };
+        let notice = format!("immortallog: {}\n", deferred.warning());
+        self.noted = Some(deferred.step);
+        self.write_part(notice.as_bytes())
     }
 
-    /// Remember a failure and when to try again. One already waiting stays.
-    fn defer(&mut self, error: &io::Error) {
-        if !self.rotation_is_delayed() {
+    /// Remember a failure and when to try again. One already waiting stays,
+    /// unless it was a cleanup and now the rotation itself fails.
+    fn defer(&mut self, step: Step, error: &io::Error) {
+        let keep = self
+            .deferred
+            .as_ref()
+            .is_some_and(|waiting| waiting.is_waiting() && waiting.step <= step);
+        if !keep {
             self.deferred = Some(Deferred {
+                step,
                 kind: error.kind(),
                 message: error.to_string(),
                 reported: false,
@@ -474,10 +442,12 @@ impl RotatingFile {
         }
     }
 
+    /// Only a failed rotation delays the next one. A failed cleanup must not
+    /// let the new file outgrow its limit.
     fn rotation_is_delayed(&self) -> bool {
         self.deferred
             .as_ref()
-            .is_some_and(|deferred| Instant::now() < deferred.retry_at)
+            .is_some_and(|deferred| deferred.step == Step::Rotation && deferred.is_waiting())
     }
 
     /// Flush userspace buffers and request durable file contents.
@@ -520,7 +490,7 @@ impl RotatingFile {
         })
     }
 
-    fn rotate(&mut self) -> io::Result<()> {
+    fn rotate(&mut self) -> Result<(), StepError> {
         self.sync()?;
         // The sync can take long enough for another adapter of the same file
         // to rotate it first; renaming would then archive its new file.
@@ -534,8 +504,15 @@ impl RotatingFile {
         let replacement = match open_replacement(&self.path, &held) {
             Ok((file, _metadata)) => file,
             Err(error) => {
-                let _rollback = fs::rename(&archive, &self.path);
-                return Err(error);
+                if put_back(&archive, &self.path)
+                    .is_err_and(|kept| kept.kind() == io::ErrorKind::AlreadyExists)
+                {
+                    // Another adapter made the new file meanwhile, so the
+                    // rotation is complete.
+                    self.follow_live_file();
+                    return Ok(());
+                }
+                return Err(error.into());
             }
         };
         self.file = replacement;
@@ -543,11 +520,26 @@ impl RotatingFile {
         self.opened_at = SystemTime::now();
         self.line_open = false;
         self.line_bytes = 0;
-        self.deferred = None;
-        sync_parent(&self.path)?;
-        self.enforce_retention()?;
-        self.failure_noted = false;
-        Ok(())
+        let cleaned = sync_parent(&self.path).and(self.enforce_retention());
+        self.finish_rotation(cleaned)
+    }
+
+    /// Settle what is known of failures once a new file is in place, by whether
+    /// the work after the rename succeeded.
+    fn finish_rotation(&mut self, cleaned: io::Result<()>) -> Result<(), StepError> {
+        let Err(error) = cleaned else {
+            self.deferred = None;
+            self.noted = None;
+            return Ok(());
+        };
+        // A cleanup that keeps failing is reported now and then, not at every
+        // rotation.
+        self.deferred = self
+            .deferred
+            .take()
+            .filter(|waiting| waiting.step == Step::Cleanup);
+        self.noted = self.noted.filter(|step| *step == Step::Cleanup);
+        Err(StepError(Step::Cleanup, error))
     }
 
     fn next_archive_path(&mut self) -> io::Result<PathBuf> {
@@ -557,7 +549,7 @@ impl RotatingFile {
         // would be the first to go.
         let newest = archives(&self.path)?
             .last()
-            .map_or(0, |archive| archive.unix_nanoseconds.saturating_add(1));
+            .map_or(0, |archive| archive.unix_nanoseconds().saturating_add(1));
         let timestamp = unix_nanoseconds(SystemTime::now())?.max(newest);
         for _ in 0..1024 {
             self.archive_sequence = self
@@ -580,64 +572,10 @@ impl RotatingFile {
     }
 
     fn enforce_retention(&mut self) -> io::Result<()> {
-        let archives = archives(&self.path)?;
-        let mut total_bytes = archives.iter().fold(0_u64, |total, archive| {
-            total.saturating_add(archive.byte_length)
-        });
-        let mut remaining = archives.len();
-        for archive in archives {
-            let over_count = self.policy.keep.is_some_and(|keep| remaining > keep);
-            let over_bytes = self
-                .policy
-                .max_total_bytes
-                .is_some_and(|limit| total_bytes > limit);
-            if !(over_count || over_bytes) {
-                break;
-            }
-            // Retention is idempotent: an archive somebody else already
-            // removed has met the goal, so it must not fail the write.
-            if let Err(error) = fs::remove_file(&archive.path)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(error);
-            }
-            remaining = remaining.saturating_sub(1);
-            total_bytes = total_bytes.saturating_sub(archive.byte_length);
-        }
-        Ok(())
+        prune(&archives(&self.path)?, self.policy, |path| {
+            fs::remove_file(path)
+        })
     }
-}
-
-fn archive_location(path: &Path) -> io::Result<(&Path, String)> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let filename = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "log filename is not UTF-8"))?;
-    Ok((parent, format!("{filename}.@")))
-}
-
-fn archive_identity(name: &str, prefix: &str) -> Option<(u64, u32, u64)> {
-    let mut fields = name.strip_prefix(prefix)?.split('.');
-    let timestamp = fields.next()?;
-    let process = fields.next()?;
-    let sequence = fields.next()?;
-    if fields.next().is_some()
-        || [timestamp, process, sequence]
-            .iter()
-            .any(|field| field.is_empty() || !field.bytes().all(|byte| byte.is_ascii_digit()))
-    {
-        return None;
-    }
-    Some((
-        // 64 bits reach the year 2554, so a longer number is not one of ours.
-        timestamp.parse().ok()?,
-        process.parse().ok()?,
-        sequence.parse().ok()?,
-    ))
 }
 
 fn unix_nanoseconds(time: SystemTime) -> io::Result<u64> {
@@ -689,17 +627,42 @@ fn validate_rotated_name(path: &Path, policy: RotationPolicy) -> io::Result<()> 
 }
 
 /// Follow a symbolic link to the file it names, so rotation replaces that file
-/// and never the link. A path that is no link, or does not exist, is kept.
-fn resolve_link(path: &Path) -> io::Result<PathBuf> {
+/// and never the link. The file need not exist, so its archives are found after
+/// it was removed. A path that is no link, or does not exist, is kept.
+pub(crate) fn resolve_link(path: &Path) -> io::Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => match fs::canonicalize(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.to_owned()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => dangling_target(path),
             resolved => resolved,
         },
         Ok(_) => Ok(path.to_owned()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.to_owned()),
         Err(error) => Err(error),
     }
+}
+
+/// Name the missing file that a chain of symbolic links ends at.
+fn dangling_target(path: &Path) -> io::Result<PathBuf> {
+    let mut target = path.to_owned();
+    // One look more than links allowed: the last one is the missing file.
+    for _ in 0..=MAX_SYMBOLIC_LINKS {
+        match fs::read_link(&target) {
+            Ok(next) => {
+                let parent = target.parent().unwrap_or_else(|| Path::new(""));
+                target = parent.join(next);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+                ) =>
+            {
+                return Ok(target);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("too many symbolic links"))
 }
 
 /// What one attempt to write left to do.
@@ -747,6 +710,16 @@ fn open_append(path: &Path) -> io::Result<(File, Metadata)> {
     let metadata = file.metadata()?;
     require_regular_file(&metadata)?;
     Ok((file, metadata))
+}
+
+/// Give an archive the name of the live file again, unless that name was taken.
+///
+/// A rename would replace what another adapter wrote there meanwhile. Where the
+/// file cannot be put back, as on a filesystem without hard links, it stays an
+/// archive, and output goes on to it until a new live file can be created.
+fn put_back(archive: &Path, live: &Path) -> io::Result<()> {
+    fs::hard_link(archive, live)?;
+    fs::remove_file(archive)
 }
 
 /// Create the live file anew with the access of the file it replaces, or open

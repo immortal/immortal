@@ -13,10 +13,10 @@ use tokio::time::Instant as TokioInstant;
 use super::{
     AuxiliaryExecution, BROKER_EVENT_TIMEOUT, CHILD_STARTUP_TIMEOUT, ChildEvent, ChildResult,
     DesiredState, ExecutionContext, ExecutorError, FailureReason, Generation, LifecycleHookKind,
-    LifecycleHookState, PendingCompletion, PendingDetach, PendingSignal, ProcessBrokerClient,
-    ProcessBrokerEvent, ProcessCommand, ProcessMode, ReadinessMode, ResponseCode, RestartDecision,
-    RestartPolicy, RestartTracker, RuntimeStatus, SERVICE_STOP_GRACE, ServiceConfig, StateMachine,
-    StopCompletion, SupervisionOutcome, SupervisorState, allocate_task, elapsed_seconds,
+    LifecycleHookState, PendingCompletion, PendingSignal, ProcessBrokerClient, ProcessBrokerEvent,
+    ProcessCommand, ProcessMode, ReadinessMode, ResponseCode, RestartDecision, RestartPolicy,
+    RestartTracker, RuntimeStatus, SERVICE_STOP_GRACE, ServiceConfig, StateMachine, StopCompletion,
+    SupervisionOutcome, SupervisorState, allocate_task, cancel_pending_work, elapsed_seconds,
     jittered_backoff, request_group_stop, respond_lifecycle,
 };
 
@@ -204,36 +204,43 @@ pub(super) fn publish_readiness(
     Ok(())
 }
 
-pub(super) fn finish_detach(
+pub(super) async fn finish_detach(
+    client: &mut ProcessBrokerClient,
     generation: Generation,
     succeeded: bool,
-    machine: &mut StateMachine,
-    runtime_status: &mut RuntimeStatus,
-    pending_detach: &mut Option<PendingDetach>,
+    execution: &mut ExecutionContext,
 ) -> Result<(), ExecutorError> {
     let unexpected = if succeeded {
         ProcessBrokerEvent::Detached { generation }
     } else {
         ProcessBrokerEvent::DetachFailed { generation }
     };
-    let Some(pending) = pending_detach.take() else {
+    let Some(pending) = execution
+        .pending_detach
+        .take_if(|pending| pending.generation == generation)
+    else {
         return Err(ExecutorError::UnexpectedBrokerEvent(unexpected));
     };
-    if pending.generation != generation {
-        return Err(ExecutorError::UnexpectedBrokerEvent(unexpected));
-    }
     if succeeded {
-        machine.set_desired(DesiredState::Exit);
-        machine.child_detached(generation)?;
-        runtime_status.clear_main_pid();
-        runtime_status.started_at = None;
+        execution.machine.set_desired(DesiredState::Exit);
+        execution.machine.child_detached(generation)?;
+        execution.status.clear_main_pid();
+        execution.status.started_at = None;
+        let _ = pending.command.respond(pending.success);
+    } else if execution.machine.state().live_generation().is_none() {
+        // The service ended before the broker could release it. Nothing is
+        // left to keep running, so the supervisor exits as it was asked to.
+        execution.machine.set_desired(DesiredState::Exit);
+        cancel_pending_work(client, execution).await?;
         let _ = pending.command.respond(pending.success);
     } else {
         // The goal was put back before the detach was sent. What it became
         // since, by the service ending meanwhile, is newer.
         let mut response = pending.success;
-        response.code = ResponseCode::Internal;
-        "broker could not detach the requested live generation".clone_into(&mut response.message);
+        response.code = ResponseCode::Conflict;
+        "the service could not be left running: it was ending, a hook still ran, or it had to be \
+         stopped; look at its status and ask again"
+            .clone_into(&mut response.message);
         let _ = pending.command.respond(response);
     }
     Ok(())

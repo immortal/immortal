@@ -63,31 +63,48 @@ impl Drop for ManagerLock {
 
 /// A complete snapshot that is not visible under its name yet, and is removed
 /// again unless it gets published.
+///
+/// It can be read at [`Self::path`] from the beginning, so a supervisor can be
+/// launched with it even when the last step of publishing fails.
 #[derive(Debug)]
 pub struct StagedSnapshot {
     temporary: PathBuf,
     destination: PathBuf,
     directory: PathBuf,
+    published: bool,
 }
 
 impl StagedSnapshot {
-    /// Give the snapshot its name, replacing an earlier one, and return it.
+    /// Where the snapshot is now.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        if self.published {
+            &self.destination
+        } else {
+            &self.temporary
+        }
+    }
+
+    /// Give the snapshot its name, replacing an earlier one.
     ///
     /// # Errors
     ///
     /// Returns a rename or parent-directory sync failure.
-    pub fn publish(self) -> io::Result<PathBuf> {
+    pub fn publish(&mut self) -> io::Result<()> {
         fs::rename(&self.temporary, &self.destination)
-            .and_then(|()| File::open(&self.directory)?.sync_all())
-            .map_err(|error| named(&self.destination, &error))?;
-        Ok(self.destination.clone())
+            .and_then(|()| {
+                self.published = true;
+                File::open(&self.directory)?.sync_all()
+            })
+            .map_err(|error| named(&self.destination, &error))
     }
 }
 
 impl Drop for StagedSnapshot {
     fn drop(&mut self) {
-        // After a successful rename there is nothing left to remove.
-        let _ignored = fs::remove_file(&self.temporary);
+        if !self.published {
+            let _ignored = fs::remove_file(&self.temporary);
+        }
     }
 }
 
@@ -210,6 +227,30 @@ impl DefinitionSnapshots {
         Ok(())
     }
 
+    /// Record that `name` was launched with `staged` and now runs `config`.
+    ///
+    /// A snapshot that never got its name was launched from where it was staged.
+    /// The launch record beside it is then of an earlier launch, and would be
+    /// taken for what runs, so it is removed and the applied one stands alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failures of [`Self::record_applied`], or a failure to remove
+    /// the outdated launch record. The next manager may then replace the
+    /// supervisor once.
+    pub fn record_launch(
+        &self,
+        name: &str,
+        config: &ServiceConfig,
+        staged: &StagedSnapshot,
+    ) -> io::Result<()> {
+        self.record_applied(name, config)?;
+        if staged.published {
+            return Ok(());
+        }
+        self.remove_named(name, "launch")
+    }
+
     /// Load the last applied desired state without following replacement links.
     ///
     /// # Errors
@@ -309,9 +350,13 @@ impl DefinitionSnapshots {
             if name.len() > MAX_RECORDED_NAME_BYTES {
                 continue;
             }
-            let recorded = match self.load_applied(&name) {
-                Ok(None) => self.load_launched(&name),
-                applied => applied,
+            let recorded = match (self.load_applied(&name), self.load_launched(&name)) {
+                (Ok(None), launched) => launched,
+                (Ok(Some(applied)), Err(error)) if record_is_damaged(&error) => {
+                    problems.push(format!("service `{name}`: unusable launch record: {error}"));
+                    Ok(Some(applied))
+                }
+                (applied, _) => applied,
             };
             match recorded {
                 Ok(Some(config)) => {
@@ -554,7 +599,9 @@ impl DefinitionSnapshots {
     }
 
     fn publish_named(&self, name: &str, kind: &str, config: &ServiceConfig) -> io::Result<PathBuf> {
-        self.stage_named(name, kind, config)?.publish()
+        let mut staged = self.stage_named(name, kind, config)?;
+        staged.publish()?;
+        Ok(staged.path().to_owned())
     }
 
     fn stage_named(
@@ -577,7 +624,6 @@ impl DefinitionSnapshots {
     fn atomic_replace(&self, destination: &Path, label: &str, contents: &[u8]) -> io::Result<()> {
         self.stage_contents(destination.to_owned(), label, contents)?
             .publish()
-            .map(|_destination| ())
     }
 
     fn stage_contents(
@@ -612,6 +658,7 @@ impl DefinitionSnapshots {
             temporary,
             destination,
             directory: self.directory.clone(),
+            published: false,
         };
         file.write_all(contents)?;
         file.sync_all()?;

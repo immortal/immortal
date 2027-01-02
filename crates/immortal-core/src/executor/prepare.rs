@@ -33,20 +33,49 @@ pub(super) fn prepare_execution(
 pub fn check_commands(config: &ServiceConfig) -> io::Result<()> {
     validate_pid_files(config)?;
     let execution = prepare_processes(config)?;
-    let logger = config
-        .logging
-        .logger
-        .as_ref()
-        .map(|command| ProcessCommand::from_lifecycle(command, &execution.service))
-        .transpose()?;
-    check_sizes(&execution, logger.as_ref())
+    let (logging, _loggers) = prepare_logging(config, &execution.service)?;
+    check_sizes(&execution, &logging)
+}
+
+/// Check that the programs of `config` are there, before a running supervisor is
+/// ended for it.
+///
+/// A supervisor that is started without its program waits for it, and keeps
+/// trying. That is no reason to end a service which runs. The file adapter is
+/// checked only when it is configured, since the default one lies beside
+/// `immortal`, which need not be beside the caller.
+///
+/// # Errors
+///
+/// Returns the failures of [`check_commands`], or the program which is missing or
+/// not executable.
+pub fn check_replacement(config: &ServiceConfig) -> io::Result<()> {
+    check_commands(config)?;
+    let execution = prepare_processes(config)?;
+    let (logging, _loggers) = prepare_logging(config, &execution.service)?;
+    let adapters = logging
+        .local_files
+        .iter()
+        .filter(|_| config.logging.file_adapter.is_some());
+    [
+        Some(&execution.service),
+        execution.condition.as_ref(),
+        execution.post_exit.as_ref(),
+        execution.descriptor_stop.as_ref(),
+        execution.descriptor_reload.as_ref(),
+        logging.logger.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(adapters.map(|route| &route.command))
+    .try_for_each(ProcessCommand::check_program)
 }
 
 fn prepare_commands(config: &ServiceConfig) -> io::Result<PreparedLaunch> {
     validate_pid_files(config)?;
     let execution = prepare_processes(config)?;
     let (logging, loggers) = prepare_logging(config, &execution.service)?;
-    check_sizes(&execution, logging.logger.as_ref())?;
+    check_sizes(&execution, &logging)?;
     Ok(PreparedLaunch {
         execution,
         loggers,
@@ -55,8 +84,8 @@ fn prepare_commands(config: &ServiceConfig) -> io::Result<PreparedLaunch> {
 }
 
 /// Every other command shares the environment of the service, so that is the
-/// largest unless a hook has a long argument list of its own.
-fn check_sizes(execution: &PreparedExecution, logger: Option<&ProcessCommand>) -> io::Result<()> {
+/// largest unless another has a longer argument list of its own.
+fn check_sizes(execution: &PreparedExecution, logging: &BrokerLoggingPlan) -> io::Result<()> {
     // The hook is told how the service ended; these are the longest values.
     let post_exit = execution.post_exit.as_ref().map(|hook| {
         post_exit_command(
@@ -73,10 +102,11 @@ fn check_sizes(execution: &PreparedExecution, logger: Option<&ProcessCommand>) -
         post_exit.as_ref(),
         execution.descriptor_stop.as_ref(),
         execution.descriptor_reload.as_ref(),
-        logger,
+        logging.logger.as_ref(),
     ]
     .into_iter()
     .flatten()
+    .chain(logging.local_files.iter().map(|route| &route.command))
     .try_for_each(ProcessCommand::check_size)
 }
 

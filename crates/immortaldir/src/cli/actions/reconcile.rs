@@ -24,6 +24,7 @@
 
 mod errors;
 mod planning;
+mod preview;
 mod starts;
 #[cfg(test)]
 mod tests;
@@ -47,11 +48,13 @@ use immortal_core::{
     },
     process::{ProcessBrokerEndpoint, start_process_broker},
     reconcile::{
-        DefinitionSnapshots, DesiredStateTracker, ReconcileAction, ScanLimits, ScanResult,
-        SupervisorLauncher, canonical_definitions_directory, dependency_plan, scan_directory,
+        DefinitionSnapshots, DesiredStateTracker, ReconcileAction, ScanLimits, ScanProblem,
+        ScanProblemKind, ScanResult, StagedSnapshot, SupervisorLauncher,
+        canonical_definitions_directory, dependency_plan, scan_directory,
     },
     runtime::{RuntimeOwner, RuntimeService, discover_live, supervisor_is_active},
     shutdown::TerminationSignals,
+    status::reported_command,
     supervisor::DesiredState,
     watch::{DEFAULT_DEBOUNCE, ReconcileTriggers},
 };
@@ -59,7 +62,8 @@ use tokio::runtime::Builder;
 
 use self::{
     errors::{MutationError, ServiceFailureKind},
-    planning::{DesiredPlan, Running, desired_plan, running_configuration},
+    planning::{DesiredPlan, MovingServices, Running, desired_plan, running_configuration},
+    preview::{PlanPreview, scan_and_print, watch_dry_run},
     starts::apply_start_waves,
     waits::{wait_for_absence, wait_for_down},
 };
@@ -104,14 +108,17 @@ pub async fn execute_with_endpoint(
     action: &DirectoryAction,
     endpoint: Option<ProcessBrokerEndpoint>,
 ) -> Result<(), ActionError> {
-    let directory = canonical_definitions_directory(&action.directory)?;
+    // Checked here, but resolved again by every scan: a link above it may be
+    // switched to another release while this runs.
+    let _ = canonical_definitions_directory(&action.directory)?;
+    let directory = action.directory.as_path();
     if action.dry_run {
         let mut preview = PlanPreview::default();
         if action.once {
-            let summary = scan_and_print(action, &directory, &mut preview)?;
+            let summary = scan_and_print(action, directory, &mut preview)?;
             return one_shot_outcome(summary.invalid_definitions, summary.unresolvable);
         }
-        return watch_dry_run(action, &directory, &mut preview).await;
+        return watch_dry_run(action, directory, &mut preview).await;
     }
 
     let endpoint = endpoint.ok_or(ActionError::MissingBroker)?;
@@ -138,7 +145,7 @@ pub async fn execute_with_endpoint(
         let ending = Arc::clone(&operational.ending);
         let pass = scan_and_apply(
             action,
-            &directory,
+            directory,
             &snapshots,
             &mut tracker,
             &mut operational,
@@ -156,7 +163,7 @@ pub async fn execute_with_endpoint(
     }
 
     let mut triggers = ReconcileTriggers::with_intervals(
-        &directory,
+        directory,
         DEFAULT_DEBOUNCE,
         Duration::from_secs(action.scan_interval_seconds),
     )?;
@@ -177,7 +184,7 @@ pub async fn execute_with_endpoint(
         let ending = Arc::clone(&operational.ending);
         let pass = scan_and_apply(
             action,
-            &directory,
+            directory,
             &snapshots,
             &mut tracker,
             &mut operational,
@@ -224,68 +231,6 @@ async fn finish_launcher(
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), _) | (Ok(()), Err(error)) => Err(error),
     }
-}
-
-async fn watch_dry_run(
-    action: &DirectoryAction,
-    directory: &Path,
-    preview: &mut PlanPreview,
-) -> Result<(), ActionError> {
-    let mut triggers = ReconcileTriggers::with_intervals(
-        directory,
-        DEFAULT_DEBOUNCE,
-        Duration::from_secs(action.scan_interval_seconds),
-    )?;
-    let mut signals = TerminationSignals::new()?;
-    loop {
-        let trigger = tokio::select! {
-            result = signals.recv() => {
-                result?;
-                return Ok(());
-            }
-            trigger = triggers.next() => trigger,
-        };
-        for error in trigger.watcher_errors {
-            writeln!(io::stderr().lock(), "watcher: {error}")?;
-        }
-        let summary = match scan_and_print(action, directory, preview) {
-            Ok(summary) => summary,
-            // The directory may be back at the next scan, as for a real run.
-            Err(error @ ActionError::Scan(_)) => {
-                writeln!(io::stderr().lock(), "reconcile: {error}")?;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        for failure in summary.unresolvable {
-            writeln!(io::stderr().lock(), "{failure}")?;
-        }
-    }
-}
-
-/// What successive dry-run scans have seen and what they simulated applying.
-///
-/// A preview starts from an empty runtime root and assumes each action it
-/// prints succeeds. It keeps the configuration each service would then be
-/// running, and plans every scan against that with the real pass's own
-/// [`desired_plan`]. An action it withholds is therefore not recorded as
-/// applied and stays owed, and a definition changed back before its restart
-/// could be scheduled needs no restart, exactly as in a real pass.
-#[derive(Default)]
-struct PlanPreview {
-    tracker: DesiredStateTracker,
-    /// Configuration of every service the preview has started, as applied.
-    applied: BTreeMap<String, immortal_core::config::ServiceConfig>,
-    /// The directory that last held a definition.
-    definitions: Option<String>,
-}
-
-/// What a complete scan found besides the work it planned.
-struct PlanSummary {
-    /// Definitions the scan rejected and skipped.
-    invalid_definitions: usize,
-    /// Enabled services whose requirements can never be met.
-    unresolvable: Vec<ServiceFailure>,
 }
 
 /// Turn a finished one-shot pass into its exit result.
@@ -335,8 +280,12 @@ fn scan_definitions(
     tracker: &DesiredStateTracker,
     operational: &mut OperationalState,
 ) -> Result<ScanResult, ActionError> {
+    // One directory for all of it, even if a link above it is switched meanwhile.
+    let directory = &canonical_definitions_directory(directory)?;
     let mut scan = scan_directory(directory, ScanLimits::default())?;
-    if scan.definitions.is_empty() && tracker.desired().is_empty() {
+    // A definition that cannot be used is no proof of where the others are.
+    scan.reject_unreachable(&action.runtime_directory);
+    if scan.definitions.is_empty() && !tracker.knows_services() {
         // There is no service an empty directory could delete.
         return Ok(scan);
     }
@@ -349,7 +298,6 @@ fn scan_definitions(
     {
         snapshots.record_directory(current)?;
     }
-    scan.reject_unreachable(&action.runtime_directory);
     Ok(scan)
 }
 
@@ -365,9 +313,7 @@ async fn scan_and_apply(
 ) -> Result<usize, ActionError> {
     let scan = scan_definitions(action, directory, snapshots, tracker, operational)?;
     let invalid_definitions = scan.problems.len();
-    for problem in &scan.problems {
-        writeln!(io::stderr().lock(), "{problem}")?;
-    }
+    write_problems(&scan.problems, &mut io::stderr().lock())?;
     for (name, planned) in tracker.apply(&scan) {
         if planned != ReconcileAction::Keep {
             operational.pending.insert(name, planned);
@@ -436,6 +382,11 @@ async fn scan_and_apply(
         }
         snapshots.record_tracker(tracker)?;
     }
+    failures.extend(
+        operational
+            .withhold_moved(action, tracker, &discovery)
+            .await,
+    );
     let desired = tracker.desired();
     let plan = dependency_plan(desired);
     for unresolvable in plan.unresolvable {
@@ -586,6 +537,55 @@ impl OperationalState {
         (!config.enabled).then(|| DesiredPlan::replace(config))
     }
 
+    /// Withhold every service that is a missing one under another name, until the
+    /// supervisor of the old name has ended.
+    ///
+    /// A missing definition keeps its service until the deletion is confirmed,
+    /// so a renamed one would run twice meanwhile. A supervisor whose
+    /// configuration is not known is asked for its command; one that does not
+    /// answer withholds nothing, because it could do so for ever.
+    async fn withhold_moved(
+        &mut self,
+        action: &DirectoryAction,
+        tracker: &DesiredStateTracker,
+        discovery: &immortal_core::runtime::DiscoveryResult,
+    ) -> Vec<ServiceFailure> {
+        let mut moving = MovingServices::default();
+        for name in tracker.missing() {
+            let Some(service) = discovery.services.get(name) else {
+                continue;
+            };
+            if !supervisor_is_active(&action.runtime_directory.join(name)).unwrap_or(true) {
+                continue;
+            }
+            let reported = match self.known.get(name) {
+                Some(config) => Some(reported_command(&config.command)),
+                None => status(service)
+                    .await
+                    .ok()
+                    .and_then(|response| response.status)
+                    .map(|status| status.command),
+            };
+            if let Some(reported) = reported {
+                moving.insert(name, reported);
+            }
+        }
+        let mut withheld = Vec::new();
+        self.pending.retain(|name, pending| {
+            let origin = tracker
+                .desired()
+                .get(name)
+                .filter(|_| *pending != ReconcileAction::Stop)
+                .and_then(|config| moving.origin(config));
+            if let Some(origin) = origin {
+                let kind = ServiceFailureKind::StillNamed(origin.to_owned());
+                withheld.push(ServiceFailure::new(name, kind));
+            }
+            origin.is_none()
+        });
+        withheld
+    }
+
     /// Forget what a disabled service ran once its supervisor is gone.
     ///
     /// Nothing is launched for it, so a supervisor that appears later was
@@ -649,11 +649,12 @@ impl OperationalState {
         &mut self,
         name: &str,
         config: &immortal_core::config::ServiceConfig,
+        staged: &StagedSnapshot,
         snapshots: &DefinitionSnapshots,
     ) -> Result<(), ServiceFailureKind> {
         self.pending.remove(name);
         self.known.insert(name.to_owned(), config.clone());
-        snapshots.record_applied(name, config)?;
+        snapshots.record_launch(name, config, staged)?;
         Ok(())
     }
 }
@@ -699,91 +700,26 @@ fn require_success(response: Response) -> Result<Response, ServiceFailureKind> {
     }
 }
 
-fn scan_and_print(
-    action: &DirectoryAction,
-    directory: &std::path::Path,
-    preview: &mut PlanPreview,
-) -> Result<PlanSummary, ActionError> {
-    let mut scan = scan_directory(directory, ScanLimits::default())?;
-    if !preview.tracker.desired().is_empty() || !scan.definitions.is_empty() {
-        scan.distrust_empty_replacement(directory, &mut preview.definitions);
-    }
-    scan.reject_unreachable(&action.runtime_directory);
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
-    Ok(write_plan(preview, scan, &mut stdout, &mut stderr)?)
-}
+/// Name at most this many definitions beyond the limit; the rest are counted.
+const NAMED_BEYOND_LIMIT: usize = 16;
 
-/// Print the plan a real pass would apply and report what it would skip.
+/// Print every scan problem, and of the definitions beyond the limit a few.
 ///
-/// A start or restart is withheld for a service whose requirements can never
-/// be met, exactly as the real pass withholds it; the service is returned in
-/// the summary instead, and the action is printed by the first later scan in
-/// which it is still needed and its requirements can be met. Scan problems go
-/// to `stderr`.
-fn write_plan(
-    preview: &mut PlanPreview,
-    scan: ScanResult,
-    stdout: &mut impl Write,
-    stderr: &mut impl Write,
-) -> io::Result<PlanSummary> {
-    let actions = preview.tracker.apply(&scan);
-    let unresolvable = dependency_plan(preview.tracker.desired()).unresolvable;
-    for name in actions.into_keys() {
-        let desired = preview.tracker.desired().get(&name);
-        let action = match desired {
-            Some(config) => {
-                match desired_plan(
-                    preview.applied.contains_key(&name),
-                    config,
-                    preview.applied.get(&name),
-                ) {
-                    // Only an enabled service enters a start wave, so a
-                    // real pass never starts or restarts a disabled one.
-                    DesiredPlan::Apply(ReconcileAction::Start | ReconcileAction::Restart)
-                        if !config.enabled =>
-                    {
-                        ReconcileAction::Keep
-                    }
-                    DesiredPlan::Apply(action) => action,
-                    DesiredPlan::Adopt | DesiredPlan::Keep => ReconcileAction::Keep,
-                }
-            }
-            // A confirmed deletion stops what was started and is otherwise
-            // nothing to act on.
-            None if preview.applied.contains_key(&name) => ReconcileAction::Stop,
-            None => continue,
-        };
-        let gated = matches!(action, ReconcileAction::Start | ReconcileAction::Restart);
-        if gated && unresolvable.iter().any(|blocked| blocked.service == name) {
-            continue;
-        }
-        let verb = match action {
-            ReconcileAction::Start => "START",
-            ReconcileAction::Restart => "RESTART",
-            ReconcileAction::Stop => "STOP",
-            ReconcileAction::Keep => "KEEP",
-        };
-        writeln!(stdout, "{verb}\t{name}")?;
-        match (action, desired) {
-            (ReconcileAction::Keep, _) => {}
-            (_, Some(config)) => {
-                preview.applied.insert(name, config.clone());
-            }
-            (_, None) => {
-                preview.applied.remove(&name);
+/// The scan itself returns all of them, because a service that already runs is
+/// kept while its definition is only skipped.
+fn write_problems(problems: &[ScanProblem], output: &mut impl Write) -> io::Result<()> {
+    let mut beyond = 0_usize;
+    for problem in problems {
+        if matches!(problem.kind, ScanProblemKind::DefinitionLimit) {
+            beyond = beyond.saturating_add(1);
+            if beyond > NAMED_BEYOND_LIMIT {
+                continue;
             }
         }
+        writeln!(output, "{problem}")?;
     }
-    let invalid_definitions = scan.problems.len();
-    for problem in scan.problems {
-        writeln!(stderr, "{problem}")?;
+    match beyond.saturating_sub(NAMED_BEYOND_LIMIT) {
+        0 => Ok(()),
+        more => writeln!(output, "{more} more definitions beyond the limit; skipped"),
     }
-    Ok(PlanSummary {
-        invalid_definitions,
-        unresolvable: unresolvable
-            .into_iter()
-            .map(|blocked| ServiceFailure::new(&blocked.service, blocked.reason.into()))
-            .collect(),
-    })
 }

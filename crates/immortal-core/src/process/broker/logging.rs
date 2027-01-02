@@ -6,12 +6,14 @@
 //! service descriptors can be cloned into every spawned child without ever
 //! copying bytes itself. Closing the retained writers (`close_writer_masters`)
 //! begins ordered EOF drain; child-held writer clones keep downstream input
-//! alive until every upstream adapter has exited.
+//! alive until every upstream adapter has exited. The retained readers outlive
+//! every logger, so what none of them read is still known when the broker ends.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::OwnedFd;
 
+use crate::diagnostic;
 use crate::logging::OutputStream;
 use crate::supervisor::Generation;
 
@@ -228,6 +230,40 @@ impl BrokerLogging {
         if let Some(logger) = &mut self.logger {
             logger.input.writer = None;
         }
+    }
+
+    /// Say how much output is lost with the pipes, as the broker ends.
+    ///
+    /// A logger that gave up, or was killed when its time to drain ran out,
+    /// leaves unread what the service wrote successfully. The bytes are counted
+    /// and not taken, since a logger that moved to the background may still
+    /// read them.
+    pub(super) fn report_unread(&self) {
+        for (reader, bytes) in self.unread() {
+            diagnostic::report(format_args!(
+                "immortal process broker: logging ended with {bytes} bytes of output that {reader} \
+                 had not read"
+            ));
+        }
+    }
+
+    /// Every pipe that still holds output, by who should have read it.
+    fn unread(&self) -> Vec<(&'static str, u64)> {
+        let files = self
+            .local_files
+            .iter()
+            .map(|route| ("a log file adapter", &route.input));
+        let shared = self
+            .logger
+            .iter()
+            .map(|logger| ("the logger", &logger.input));
+        files
+            .chain(shared)
+            .filter_map(|(reader, input)| {
+                let bytes = rustix::io::ioctl_fionread(&input.reader).ok()?;
+                (bytes > 0).then_some((reader, bytes))
+            })
+            .collect()
     }
 }
 

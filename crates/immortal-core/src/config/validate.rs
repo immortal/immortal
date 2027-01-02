@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    BackoffConfig, CommandHook, ConfigError, FileLogConfig, FileLogRoutes, LoggerRestartConfig,
-    LoggingConfig, ProcessMode, ServiceConfig, StartConditionConfig,
+    BackoffConfig, CommandHook, ConfigError, EnvironmentMode, FileLogConfig, FileLogRoutes,
+    LoggerRestartConfig, LoggingConfig, ProcessMode, ServiceConfig, StartConditionConfig,
     environment::{environment_key_is_valid, environment_value_is_valid},
 };
 
@@ -42,6 +42,7 @@ pub(super) fn validate(config: &ServiceConfig) -> Result<(), ConfigError> {
     validate_argv(&config.command, "command", &mut errors);
     validate_optional_text(config.user.as_deref(), "user", &mut errors);
     validate_environment(config, &mut errors);
+    validate_program_search(config, &mut errors);
     validate_service_names(&config.requires, &mut errors);
     if config.start_delay_seconds > MAX_SCHEDULE_SECONDS {
         errors.push(format!(
@@ -315,6 +316,50 @@ fn validate_environment(config: &ServiceConfig, errors: &mut Vec<String>) {
     }
 }
 
+/// A program without a `/` is looked up in the `PATH` of the service, which
+/// `environment_mode: clear` empties unless the definition sets it. An empty
+/// `PATH` is one: it names the working directory. A disabled service is not
+/// asked whether it could run, so that it can always be stopped.
+fn validate_program_search(config: &ServiceConfig, errors: &mut Vec<String>) {
+    if !config.enabled
+        || config.environment_mode != EnvironmentMode::Clear
+        || config.environment.contains_key("PATH")
+    {
+        return;
+    }
+    let tracking = config.descriptor_tracking.as_ref();
+    for (path, command) in [
+        ("command", Some(&config.command)),
+        (
+            "start_condition.command",
+            config.start_condition.as_ref().map(|hook| &hook.command),
+        ),
+        (
+            "post_exit.command",
+            config.post_exit.as_ref().map(|hook| &hook.command),
+        ),
+        (
+            "descriptor_tracking.stop.command",
+            tracking.map(|tracking| &tracking.stop.command),
+        ),
+        (
+            "descriptor_tracking.reload.command",
+            tracking.map(|tracking| &tracking.reload.command),
+        ),
+        ("logger", config.logging.logger.as_ref()),
+    ] {
+        if let Some(program) = command.and_then(|command| command.first())
+            && !program.is_empty()
+            && !program.contains('/')
+        {
+            errors.push(format!(
+                "{path}: `{program}` cannot be found without PATH; give its full path or set \
+                 PATH in environment"
+            ));
+        }
+    }
+}
+
 fn validate_pid_files(config: &ServiceConfig, errors: &mut Vec<String>) {
     validate_path(
         config.pid_files.supervisor.as_deref(),
@@ -556,5 +601,26 @@ process_mode: descriptor-tracking
         variable(MAX_EXEC_STRING_BYTES - 2)?;
         assert!(variable(MAX_EXEC_STRING_BYTES - 1).is_err());
         Ok(())
+    }
+
+    /// Regression: a bare program with an emptied environment passed the check
+    /// and then failed at every start.
+    #[test]
+    fn a_bare_program_needs_a_path() {
+        let clear = "version: 2\nenvironment_mode: clear\n";
+        for (source, valid) in [
+            ("command: [app]\n", false),
+            ("command: [/bin/app]\n", true),
+            ("command: [app]\nenvironment: {PATH: /bin}\n", true),
+            ("command: [/bin/app]\nlogger: [logger]\n", false),
+            (
+                "command: [/bin/app]\npost_exit: {command: [hook], timeout_seconds: 1}\n",
+                false,
+            ),
+        ] {
+            let parsed = parse_str(&format!("{clear}{source}"));
+            assert_eq!(parsed.is_ok(), valid, "{source}");
+        }
+        assert!(parse_str("version: 2\ncommand: [app]\n").is_ok());
     }
 }

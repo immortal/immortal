@@ -63,7 +63,14 @@ pub(super) fn render_output(
 ) -> Result<(), ActionError> {
     match format {
         OutputFormat::Json => {
-            serde_json::to_writer(&mut *output, records).map_err(ActionError::Json)?;
+            serde_json::to_writer(&mut *output, records).map_err(|error| {
+                // A reader that left is no fault of this program.
+                if error.is_io() {
+                    ActionError::Output(error.into())
+                } else {
+                    ActionError::Json(error)
+                }
+            })?;
             writeln!(output).map_err(ActionError::Output)
         }
         OutputFormat::Table => {

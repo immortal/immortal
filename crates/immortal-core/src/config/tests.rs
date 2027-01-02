@@ -173,3 +173,16 @@ fn complete_descriptor_tracking() -> DescriptorTrackingConfig {
         lifetime_timeout_seconds: 13,
     }
 }
+
+/// Regression: the message did not say which file could not be read.
+#[test]
+fn an_unreadable_file_is_named() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::path::Path::new("/nonexistent/api.yml");
+    let error = super::parse_file(path)
+        .err()
+        .ok_or("a missing file was read")?;
+    assert!(matches!(&error, super::ConfigError::Io(source)
+            if source.kind() == std::io::ErrorKind::NotFound));
+    assert!(error.to_string().contains("/nonexistent/api.yml"));
+    Ok(())
+}

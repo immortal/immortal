@@ -22,10 +22,11 @@ use super::{
     ProcessMode, ServiceConfig, StartupReporter, StateMachine, SupervisionOutcome, SupervisorState,
     TerminationSignals, advance_childless_state, advance_logger_shutdown, apply_control_command,
     begin_descriptor_shutdown, begin_requested_shutdown, begin_supervisor_shutdown,
-    broker_lifetime_plan, cancel_auxiliary, fail_childless_start_on_logger_exhaustion,
-    handle_broker_event, handle_due_logger_timers, handle_executor_timer, handle_lifecycle_timer,
-    is_due, next_executor_event, outcome, reap_broker, run_control_server, shutdown_broker,
-    start_down_loggers, start_process_broker_with_logging,
+    broker_lifetime_plan, broker_start_error, cancel_auxiliary,
+    fail_childless_start_on_logger_exhaustion, handle_broker_event, handle_due_logger_timers,
+    handle_executor_timer, handle_lifecycle_timer, is_due, next_executor_event, outcome,
+    reap_broker, run_control_server, shutdown_broker, start_down_loggers,
+    start_process_broker_with_logging,
 };
 
 pub(super) fn run_prepared(
@@ -138,6 +139,9 @@ pub(super) async fn drive_controlled_service(
 pub(super) async fn wait_for_ready(client: &mut ProcessBrokerClient) -> Result<(), ExecutorError> {
     match timeout(BROKER_EVENT_TIMEOUT, client.next_event()).await {
         Ok(Ok(ProcessBrokerEvent::Ready)) => Ok(()),
+        Ok(Ok(ProcessBrokerEvent::StartFailed { os_error })) => {
+            Err(broker_start_error(os_error).into())
+        }
         Ok(Ok(event)) => Err(ExecutorError::UnexpectedBrokerEvent(event)),
         Ok(Err(error)) => Err(error.into()),
         Err(_) => Err(ExecutorError::BrokerTimedOut("startup")),
@@ -171,7 +175,7 @@ pub(super) async fn drive_service(
             continue;
         }
         if execution.auxiliary.is_idle()
-            && execution.lifecycle.is_none()
+            && !execution.request_under_way()
             && (execution.loggers_ready()
                 || matches!(
                     execution.machine.desired(),
@@ -190,7 +194,7 @@ pub(super) async fn drive_service(
             &execution.machine,
             controls.is_some(),
             execution.first_start,
-        ) && execution.lifecycle.is_none(); // A stop hook can outlive a failed start.
+        ) && !execution.request_under_way();
         if let Some(outcome) = finish_supervision(
             client,
             &commands,

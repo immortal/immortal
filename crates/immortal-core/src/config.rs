@@ -18,7 +18,11 @@
 //! shared failure type. Every child is private; every public item below is
 //! re-exported so `immortal_core::config` remains the single reachable path.
 
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
 
 use serde::{Serialize, de::IgnoredAny};
 
@@ -57,8 +61,10 @@ const DEFAULT_LOG_KEEP: u32 = 7;
 /// Returns an error when the file cannot be read, exceeds the size limit, is
 /// malformed, selects an unsupported schema, or violates service invariants.
 pub fn parse_file(path: &Path) -> Result<ServiceConfig, ConfigError> {
-    let file = File::open(path)?;
-    let declared_size = file.metadata()?.len();
+    let named =
+        |error: io::Error| io::Error::new(error.kind(), format!("`{}`: {error}", path.display()));
+    let file = File::open(path).map_err(named)?;
+    let declared_size = file.metadata().map_err(named)?.len();
     if declared_size > MAX_CONFIG_BYTES as u64 {
         return Err(ConfigError::TooLarge {
             actual: declared_size,
@@ -67,7 +73,8 @@ pub fn parse_file(path: &Path) -> Result<ServiceConfig, ConfigError> {
 
     let mut bytes = Vec::with_capacity(usize::try_from(declared_size).unwrap_or(0));
     file.take((MAX_CONFIG_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(named)?;
     parse_bytes_at(&bytes, path)
 }
 
@@ -79,7 +86,11 @@ pub fn parse_file(path: &Path) -> Result<ServiceConfig, ConfigError> {
 /// [`parse_file`], without reopening a path already read by a safe scanner.
 pub(crate) fn parse_bytes_at(bytes: &[u8], path: &Path) -> Result<ServiceConfig, ConfigError> {
     let config = parse_record_at(bytes, path)?;
-    paths::validate_resolved(&config)?;
+    // Whether a disabled service could run does not matter, and must not keep
+    // the manager from stopping it.
+    if config.enabled {
+        paths::validate_resolved(&config)?;
+    }
     // A supervisor is launched with the normalized form, which can be several
     // times the size of a compact source and has to be read back.
     let normalized = emit_config(&config)?.len();
@@ -120,12 +131,13 @@ pub(crate) fn parse_record_at(bytes: &[u8], path: &Path) -> Result<ServiceConfig
 }
 
 /// Check what only the host that will run a definition can tell: its account.
+/// A disabled definition runs nowhere, so it always passes.
 ///
 /// # Errors
 ///
 /// Returns a validation error when `user` names no account here.
 pub fn validate_host(config: &ServiceConfig) -> Result<(), ConfigError> {
-    let Some(user) = config.user.as_deref() else {
+    let Some(user) = config.user.as_deref().filter(|_| config.enabled) else {
         return Ok(());
     };
     crate::platform::resolve_account(user)

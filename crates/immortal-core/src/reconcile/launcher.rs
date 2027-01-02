@@ -30,7 +30,7 @@ use crate::{
     config::{ConfigError, ServiceConfig},
     process::{
         BrokerTaskId, ChildEvent, ProcessBrokerEndpoint, ProcessBrokerEvent, ProcessCommand,
-        wait_for_event,
+        broker_start_error, wait_for_event,
     },
 };
 
@@ -189,6 +189,9 @@ impl SupervisorLauncher {
                 client,
                 next_task: 1,
             }),
+            Ok(Ok(ProcessBrokerEvent::StartFailed { os_error })) => {
+                Err(broker_start_error(os_error).into())
+            }
             Ok(Ok(event)) => Err(LauncherError::UnexpectedEvent(event)),
             Ok(Err(error)) => Err(error.into()),
             Err(_) => Err(LauncherError::Timeout),

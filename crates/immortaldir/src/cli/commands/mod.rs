@@ -4,6 +4,7 @@ use clap::{
     Arg, ArgAction, ColorChoice, Command, ValueHint,
     builder::styling::{AnsiColor, Effects, Styles},
 };
+use immortal_core::config::MAX_SCHEDULE_SECONDS;
 
 /// Build the command-line interface.
 #[must_use]
@@ -70,7 +71,7 @@ fn arg_scan_interval() -> Arg {
         .value_name("SECONDS")
         .default_value("30")
         .help("Maximum delay between reconciliation scans")
-        .value_parser(clap::value_parser!(u64).range(1..))
+        .value_parser(clap::value_parser!(u64).range(1..=MAX_SCHEDULE_SECONDS))
 }
 
 fn arg_max_concurrent_starts() -> Arg {
@@ -228,13 +229,20 @@ mod tests {
     }
 
     #[test]
-    fn scan_interval_must_be_positive() {
-        let result =
-            new().try_get_matches_from(["immortaldir", "--scan-interval", "0", "/tmp/services"]);
-        assert_eq!(
-            result.err().map(|error| error.kind()),
-            Some(ErrorKind::ValueValidation)
-        );
+    fn scan_interval_must_be_positive_and_at_most_a_year() {
+        // A time no clock can reach ended the manager with a panic.
+        for interval in ["0", "31536001", "18446744073709551615"] {
+            let result = new().try_get_matches_from([
+                "immortaldir",
+                "--scan-interval",
+                interval,
+                "/tmp/services",
+            ]);
+            assert_eq!(
+                result.err().map(|error| error.kind()),
+                Some(ErrorKind::ValueValidation)
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,9 @@
 //! with a status the parent never observes directly. Acquiring the subreaper
 //! role while still single-threaded and pre-runtime keeps that process-wide
 //! attribute owned by the one task that reaps the subtree; a platform without
-//! the role degrades to ordinary supervision.
+//! the role degrades to ordinary supervision. A child that cannot prepare itself
+//! sends the system error in place of its readiness, so that the supervisor can
+//! tell a host without resources from a broker that failed.
 //!
 //! The child also leaves the supervisor's process group before it owns
 //! anything. That group is the terminal's foreground group under
@@ -38,7 +40,7 @@
 //! supervisor. The role is not inherited across fork, so the broker still
 //! acquires its own role for the subtree it owns while alive.
 
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::process;
@@ -46,13 +48,13 @@ use std::process;
 use tokio::net::UnixStream;
 use tokio::runtime::Builder;
 
-use super::ProcessId;
 use super::acquire_subreaper;
 use super::client::ProcessBrokerEndpoint;
 use super::error::ProcessBrokerError;
 use super::logging::{BrokerLogging, BrokerLoggingPlan};
 use super::runtime::run_broker;
 use super::types::BrokerLifetimePlan;
+use super::{BrokerEvent, ProcessId};
 
 const BROKER_EXIT_SOFTWARE: i32 = 70;
 
@@ -124,23 +126,58 @@ pub(crate) fn start_process_broker_with_logging(
     }
 }
 
+/// Describe the failure a broker reported in place of its readiness.
+pub(crate) fn broker_start_error(os_error: Option<i32>) -> io::Error {
+    let (kind, cause) = os_error.map_or_else(
+        || (io::ErrorKind::Other, "unknown cause".to_owned()),
+        |code| {
+            let error = io::Error::from_raw_os_error(code);
+            (error.kind(), error.to_string())
+        },
+    );
+    io::Error::new(kind, format!("unable to start the process broker: {cause}"))
+}
+
 fn run_broker_process(
     socket: OwnedFd,
     logging: BrokerLoggingPlan,
     lifetime_cleanup: Option<BrokerLifetimePlan>,
     subreaper_active: bool,
 ) -> Result<(), ProcessBrokerError> {
-    let logging = BrokerLogging::prepare(logging)?;
-    let stream = StdUnixStream::from(socket);
-    stream.set_nonblocking(true)?;
-    let runtime = Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()?;
-    runtime.block_on(async move {
-        let stream = UnixStream::from_std(stream)?;
-        run_broker(stream, logging, lifetime_cleanup, subreaper_active).await
-    })
+    let mut stream = StdUnixStream::from(socket);
+    let prepared = BrokerLogging::prepare(logging).and_then(|logging| {
+        let runtime = Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()?;
+        // The socket itself stays at hand to report a failure.
+        let registered = stream.try_clone()?;
+        registered.set_nonblocking(true)?;
+        let registered = {
+            let _context = runtime.enter();
+            UnixStream::from_std(registered)?
+        };
+        Ok((logging, runtime, registered))
+    });
+    let (logging, runtime, registered) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            // Without it the supervisor sees no more than a closed connection.
+            let event = BrokerEvent::StartFailed {
+                os_error: error.raw_os_error(),
+            };
+            let _ = stream.write_all(&event.encode()?);
+            return Err(error.into());
+        }
+    };
+    // Another copy would keep the connection open after this one is closed.
+    drop(stream);
+    runtime.block_on(run_broker(
+        registered,
+        logging,
+        lifetime_cleanup,
+        subreaper_active,
+    ))
 }
 
 /// Move the broker into its own process group before it owns any workload.

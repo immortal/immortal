@@ -635,7 +635,8 @@ only after every upstream writer is gone can the shared reader observe EOF.
 The external logger then receives its own drain and escalation interval before
 broker reaping. A stage in backoff gets one last start, since its pipe may hold output;
 a failed stage, or one whose last start fails, is Down, and nothing restarts a
-logger from then on. Permission denial, oversized lossless backpressure, split
+logger from then on. The broker keeps the reading ends to the last, so it counts what
+is left in them and reports it before it ends. Permission denial, oversized lossless backpressure, split
 fan-in, tail drain, and TERM-resistant expiry are process contract-tested.
 
 ### Required `immortal/fork` contract
@@ -751,7 +752,7 @@ aggregation. Root failures are isolated, user ownership is checked against the
 effective UID, and one global service bound covers both scans. User-home
 resolution failure is also isolated so system discovery continues. Scope
 remains in status output, and duplicate names require an explicit system or
-user scope for mutation rather than relying on precedence.
+user scope whenever one is named rather than relying on precedence.
 
 The readiness, lifecycle-hook, and descriptor-tracking portions of milestone 3
 are implemented. For each
@@ -818,7 +819,9 @@ not change what was launched. A damaged ledger is rebuilt from the records.
 
 A replacement has one window in which the service is down, from Halt to launch.
 Everything that can fail or wait is done outside it: requirements, the binary,
-the preparation of every command as the supervisor itself will do it, and a staged snapshot that is only renamed into place inside. It is published
+the preparation of every command as the supervisor itself will do it, the
+existence of its program, and a staged snapshot that is only renamed into place inside; if that fails, the
+supervisor is launched from the staged file, because the service is down. It is published
 after the lock is free, never before, since a launch snapshot that differs from
 the applied one means that it runs. Replacements of a batch are serial, each
 launched at once, so that a request to end is honoured between two of them and
@@ -826,10 +829,18 @@ never leaves a halted service behind. Whether the service is still wanted is ask
 again right before its Halt, because an operator may have stopped it meanwhile.
 
 The identity of the directory that last held a definition is kept beside the
-ledger. An empty directory with another identity is no evidence of deletion, and
+ledger. A directory with another identity and no definition that can be used is no evidence
+of deletion, also when a broken one appears in it and is removed again, and
 a manager that remembered it only in memory would delete every service after its
-own restart. While no service is known there is nothing to protect, and an empty
+own restart. While no service is known there is nothing to protect, and any
 directory is accepted.
+
+Two kinds of trouble are told apart. A full disk, a manager killed at any step, an
+operator who acts during a pass, and another writer of the same log cost no
+service and no output: each step either leaves the old state usable or is
+completed by the next pass. The runtime state itself being removed or closed while
+it is used is only detected and reported. Without it nothing can be launched, so a
+service caught between Halt and launch waits until a pass finds it usable.
 
 One manager holds an advisory lock on the snapshot directory. Two would each
 halt what the other launched. The lock is taken after the broker was forked, so
@@ -838,7 +849,9 @@ no supervisor inherits it.
 An accepted stop is recorded before its end is awaited, because it is carried
 out however long it takes, and enabling the service again must then count as a
 change. A definition missing from a scan starts nothing until it returns or its
-deletion is confirmed.
+deletion is confirmed. The same command under another name is withheld as long as
+the old supervisor lives: ending that one at the first scan would bypass the
+confirmation, and starting the new one would run the service twice.
 Confirmed deletions remain in the ledger until Halt, lock release, and snapshot
 removal succeed. The ledger holds twice as many names as a directory, since a
 full one may have every definition replaced at once. A black-box contract replaces

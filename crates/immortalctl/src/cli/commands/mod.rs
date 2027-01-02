@@ -1,6 +1,8 @@
 //! Clap command and option definitions for `immortalctl`.
 
-use std::ffi::{OsStr, OsString};
+mod aliases;
+
+use std::ffi::OsString;
 
 use clap::{
     Arg, ArgAction, ArgGroup, ArgMatches, ColorChoice, Command, Error, ValueHint,
@@ -90,31 +92,10 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
-    let has_subcommand = arguments.iter().skip(1).any(|argument| {
-        matches!(
-            argument.to_str(),
-            Some("status" | "start" | "stop" | "restart" | "once" | "exit" | "halt" | "signal")
-        )
-    });
-    let mut normalized = Vec::with_capacity(arguments.len());
-    for (position, argument) in arguments.into_iter().enumerate() {
-        if position == 0 || has_subcommand {
-            normalized.push(argument);
-            continue;
-        }
-        if let Some(signal) = legacy_signal_name(&argument) {
-            normalized.push(OsString::from("--legacy-signal"));
-            normalized.push(OsString::from(signal));
-        } else if argument == OsStr::new("-A") {
-            normalized.push(OsString::from("--color=never"));
-        } else if argument == OsStr::new("-v") {
-            normalized.push(OsString::from("--version"));
-        } else {
-            normalized.push(argument);
-        }
-    }
-    let matches = new().try_get_matches_from(normalized)?;
+    let command = new();
+    let arguments = arguments.into_iter().map(Into::into).collect();
+    let arguments = aliases::translate(&command, arguments);
+    let matches = command.try_get_matches_from(arguments)?;
     check_selection(&matches)?;
     Ok(matches)
 }
@@ -155,30 +136,6 @@ fn both_on_command_line(matches: &ArgMatches, first: &str, second: &str) -> bool
     [first, second]
         .iter()
         .all(|id| matches.value_source(id) == Some(ValueSource::CommandLine))
-}
-
-/// Map a Go-era single-dash signal spelling onto its canonical signal name.
-///
-/// These aliases are accepted only when no subcommand is present. `-h` is
-/// deliberately absent: it means help everywhere else, so accepting it as
-/// `hup` silently signalled a production service whenever an operator asked
-/// for usage. `immortalctl signal hup <service>` is the explicit spelling.
-fn legacy_signal_name(argument: &OsStr) -> Option<&'static str> {
-    match argument.to_str() {
-        Some("-1") => Some("usr1"),
-        Some("-2") => Some("usr2"),
-        Some("-a") => Some("alrm"),
-        Some("-c") => Some("cont"),
-        Some("-i") => Some("int"),
-        Some("-k") => Some("kill"),
-        Some("-in") => Some("ttin"),
-        Some("-ou") => Some("ttou"),
-        Some("-q") => Some("quit"),
-        Some("-s") => Some("stop"),
-        Some("-t") => Some("term"),
-        Some("-w") => Some("winch"),
-        Some(_) | None => None,
-    }
 }
 
 fn styles() -> Styles {

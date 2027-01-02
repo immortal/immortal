@@ -316,6 +316,67 @@ mod tests {
         Ok(())
     }
 
+    /// Regressions: a service named like a command could not be reached; then
+    /// not with an option behind it; then not with one before it, or a `--`.
+    #[test]
+    fn a_legacy_target_may_be_named_like_a_command() -> Result<(), Box<dyn Error>> {
+        for name in [
+            "status", "start", "stop", "restart", "once", "exit", "halt", "signal", "api",
+        ] {
+            for line in [
+                &["-t", name][..],
+                &["-A", "-t", name],
+                &["-t", "-A", name],
+                &["-t", "--", name],
+                &["-t", "--no-wait", name],
+                &["--no-wait", "-t", "--", name],
+                &["-t", name, "--output", "json"],
+                &["-t", "--output", "json", name],
+                &["-o", "json", "-t", name],
+                &["-t", "-o", "json", name],
+                &["--timeout", "9", "-t", name, "--color=never"],
+                &["--runtime-dir", "stop", "-t", name],
+                &["-t", "--runtime-dir", "status", name],
+                &["--runtime-dir=halt", "-t", name],
+            ] {
+                let words = std::iter::once("immortalctl").chain(line.iter().copied());
+                let matches = commands::try_get_matches_from(words)
+                    .map_err(|error| format!("{line:?}: {error}"))?;
+                let found = action(&matches)?;
+                let (operation, control) = parts(&found);
+                assert_eq!(operation, Operation::Signal, "{line:?}");
+                assert_eq!(control.target, Target::Service(name.to_owned()), "{line:?}");
+                assert_eq!(control.signal, Some(Signal::Terminate), "{line:?}");
+                assert_eq!(
+                    control.output == OutputFormat::Json,
+                    line.contains(&"json"),
+                    "{line:?}"
+                );
+            }
+        }
+        for refused in [
+            &["stop", "-t"][..],
+            &["-t", "stop", "api"],
+            &["-t", "api", "stop"],
+            &["-t", "stop", "--", "-v"],
+            &["-t", "-k", "stop"],
+            &["-t"],
+            &["api", "stop"],
+            &["--", "stop"],
+        ] {
+            let words = std::iter::once("immortalctl").chain(refused.iter().copied());
+            assert!(
+                commands::try_get_matches_from(words).is_err(),
+                "{refused:?}"
+            );
+        }
+        // A command stays one behind an option whose value is named like one.
+        let matches =
+            commands::try_get_matches_from(["immortalctl", "--runtime-dir", "stop", "status"])?;
+        assert_eq!(parts(&action(&matches)?).0, Operation::Status);
+        Ok(())
+    }
+
     #[test]
     fn legacy_star_means_all() -> Result<(), Box<dyn Error>> {
         let matches = commands::try_get_matches_from(["immortalctl", "-t", "*"])?;

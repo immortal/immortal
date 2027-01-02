@@ -66,6 +66,8 @@ pub(super) enum ServiceFailureKind {
     },
     /// A required service is neither ready nor a job that finished successfully.
     RequirementNotReady(String),
+    /// The same command still runs under the name of a missing file.
+    StillNamed(String),
     ActiveWithoutControl,
 }
 
@@ -160,6 +162,13 @@ impl Display for ServiceFailureKind {
                     "requires service `{requirement}`, which is not ready"
                 )
             }
+            Self::StillNamed(origin) => {
+                write!(
+                    formatter,
+                    "has the command of service `{origin}`, whose file is missing; it waits \
+                     until that deletion is confirmed"
+                )
+            }
             Self::ActiveWithoutControl => {
                 formatter.write_str("supervisor lock is active but control socket is unavailable")
             }
@@ -178,6 +187,7 @@ impl Error for ServiceFailureKind {
             | Self::LifecycleTimeout(_)
             | Self::StartAbandoned { .. }
             | Self::RequirementNotReady(_)
+            | Self::StillNamed(_)
             | Self::ActiveWithoutControl => None,
         }
     }

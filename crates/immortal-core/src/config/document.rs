@@ -11,7 +11,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
 use super::{
     CommandHook, ConfigError, DescriptorTrackingConfig, EnvironmentMode, LoggerRestartConfig,
@@ -37,7 +37,7 @@ struct ConfigDocument {
     enabled: bool,
     command: Vec<String>,
     working_directory: Option<PathBuf>,
-    #[serde(default, alias = "env", deserialize_with = "deserialize_environment")]
+    #[serde(default, alias = "env")]
     environment: BTreeMap<String, String>,
     #[serde(default)]
     environment_mode: EnvironmentMode,
@@ -65,43 +65,6 @@ struct ConfigDocument {
     #[serde(default)]
     process_mode: ProcessMode,
     descriptor_tracking: Option<DescriptorTrackingConfig>,
-}
-
-#[derive(Deserialize)]
-#[serde(
-    untagged,
-    expecting = "an environment value must be text, a number, or a boolean; write `''` for an empty one"
-)]
-enum EnvironmentValue {
-    Text(String),
-    Signed(i64),
-    Unsigned(u64),
-    Float(f64),
-    Boolean(bool),
-}
-
-impl EnvironmentValue {
-    fn into_string(self) -> String {
-        match self {
-            Self::Text(value) => value,
-            Self::Signed(value) => value.to_string(),
-            Self::Unsigned(value) => value.to_string(),
-            Self::Float(value) => value.to_string(),
-            Self::Boolean(value) => value.to_string(),
-        }
-    }
-}
-
-fn deserialize_environment<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    BTreeMap::<String, EnvironmentValue>::deserialize(deserializer).map(|environment| {
-        environment
-            .into_iter()
-            .map(|(key, value)| (key, value.into_string()))
-            .collect()
-    })
 }
 
 fn default_true() -> bool {
@@ -177,9 +140,8 @@ pub(super) fn parse_error(error: &serde_saphyr::Error) -> ConfigError {
 /// Bounded YAML parser budget and scalar policy shared by every decode call.
 ///
 /// Quoted scalars are strings, so typed numeric and boolean fields reject them,
-/// and tags on field names are errors. Uppercase radix prefixes such as `0X10`
-/// are plain text, so an unquoted environment value is never silently rewritten
-/// as a decimal.
+/// and tags on field names are errors. Text fields, environment values among
+/// them, take the scalar as it is written: `NO`, `010` and `1.0` stay that.
 pub(super) fn yaml_options() -> serde_saphyr::Options {
     serde_saphyr::options! {
         budget: serde_saphyr::budget! {
@@ -265,18 +227,42 @@ mod tests {
         Ok(())
     }
 
+    /// Regression: unquoted values were read as YAML booleans and numbers and
+    /// written back, so `COUNTRY: NO` reached the service as `false`.
     #[test]
-    fn environment_rejects_unquoted_integers_beyond_64_bits() -> Result<(), Box<dyn Error>> {
-        for value in ["99999999999999999999", "0xffffffffffffffffffff"] {
+    fn environment_values_are_kept_as_written() -> Result<(), Box<dyn Error>> {
+        for value in [
+            "NO",
+            "n",
+            "y",
+            "on",
+            "True",
+            "0xff",
+            "0b101",
+            "0o17",
+            "1_000",
+            "1.0",
+            "010",
+            "1e3",
+            "-0",
+            "+5",
+            ".5",
+            ".inf",
+            "99999999999999999999",
+            "2027-01-01",
+            "12:30:45",
+        ] {
             let source = format!("version: 2\ncommand: [/bin/true]\nenv:\n  KEY: {value}\n");
-            assert!(parse_str(&source).is_err(), "accepted unquoted {value}");
-
-            let source = format!("version: 2\ncommand: [/bin/true]\nenv:\n  KEY: \"{value}\"\n");
             let config = parse_str(&source)?;
             assert_eq!(
                 config.environment.get("KEY").map(String::as_str),
                 Some(value)
             );
+            assert_eq!(parse_str(&emit_config(&config)?)?, config, "{value}");
+        }
+        for value in ["", "~", "null", "[a]", "{a: b}"] {
+            let source = format!("version: 2\ncommand: [/bin/true]\nenv:\n  KEY: {value}\n");
+            assert!(parse_str(&source).is_err(), "accepted {value:?}");
         }
         Ok(())
     }
@@ -287,7 +273,6 @@ mod tests {
             "version: ! 2\ncommand: [/bin/true]\n",
             "version: 2\ncommand: [/bin/true]\nstart_delay_seconds: ! 5\n",
             "version: 2\ncommand: [/bin/true]\nstart_delay_seconds: 0X5\n",
-            "version: 2\ncommand: [/bin/true]\nenv:\n  KEY: !str 1\n",
         ] {
             assert!(parse_str(source).is_err(), "accepted {source:?}");
         }

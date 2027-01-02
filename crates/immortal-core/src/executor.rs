@@ -51,7 +51,7 @@ pub use self::daemon::run_daemon;
 pub use self::error::ExecutorError;
 pub use self::foreground::{run_foreground, run_foreground_controlled};
 pub use self::outcome::{DaemonRunOutcome, SupervisionOutcome};
-pub use self::prepare::check_commands;
+pub use self::prepare::{check_commands, check_replacement};
 
 const BROKER_EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long the supervisor waits for each event while the broker shuts down.
@@ -87,7 +87,7 @@ use self::{
     control::{
         LifecycleHookRequest, apply_control_command, begin_descriptor_shutdown,
         begin_lifecycle_hook, begin_requested_shutdown, begin_supervisor_shutdown,
-        next_executor_event, request_group_stop,
+        cancel_pending_work, next_executor_event, request_group_stop,
     },
     events::{
         finish_lifecycle_failure, handle_broker_event, handle_readiness_failure, respond_lifecycle,
@@ -116,7 +116,7 @@ use crate::{
     control::{
         ControlCommand, ControlEffect, ControlListener, DEFAULT_MAX_CONTROL_CLIENTS, Operation,
         Response, ResponseCode, Signal, SignalScope, StopCompletion, decide_request,
-        run_control_server,
+        run_control_server, status_message,
     },
     logging::LoggingPlan,
     pid_file::OwnedPidFile,
@@ -124,8 +124,8 @@ use crate::{
         BrokerFileRoute, BrokerLifetimePlan, BrokerLoggerId, BrokerLoggingPlan, BrokerSignalScope,
         BrokerTaskId, ChildEvent, DaemonError, DaemonStartup, Daemonized, ProcessBrokerClient,
         ProcessBrokerError, ProcessBrokerEvent, ProcessCommand, ProcessGroupId, ProcessId,
-        ProcessSignal, daemonize, reap_any_event, start_process_broker_with_logging,
-        wait_for_event,
+        ProcessSignal, broker_start_error, daemonize, reap_any_event,
+        start_process_broker_with_logging, wait_for_event,
     },
     runtime::RuntimeOwner,
     shutdown::TerminationSignals,

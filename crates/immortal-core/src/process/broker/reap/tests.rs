@@ -768,3 +768,30 @@ fn an_undelivered_kill_is_repeated_until_one_is_delivered() -> Result<(), Box<dy
     assert!(!retiring.awaits_kill(group));
     Ok(())
 }
+
+/// Regression: without the subreaper role, the end of a service that `exit` had
+/// left running was an unowned child, which ended the broker with a failure.
+#[test]
+fn the_end_of_a_detached_service_is_no_fault() -> Result<(), Box<dyn Error>> {
+    let (service, other) = (ProcessId::try_from(4242)?, ProcessId::try_from(4243)?);
+    let mut detached = Some(service);
+    let stopped = ChildEvent::Stopped {
+        pid: service,
+        signal: 19,
+    };
+    let exited = ChildEvent::Exited {
+        pid: service,
+        code: 0,
+    };
+    super::reap_unowned(service, stopped, &mut detached, false)?;
+    let stranger = ChildEvent::Exited {
+        pid: other,
+        code: 0,
+    };
+    assert!(super::reap_unowned(other, stranger, &mut detached, false).is_err());
+    super::reap_unowned(service, exited, &mut detached, false)?;
+    assert_eq!(detached, None);
+    // Its ID may belong to another process from now on.
+    assert!(super::reap_unowned(service, exited, &mut detached, false).is_err());
+    Ok(())
+}

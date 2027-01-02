@@ -45,12 +45,14 @@ impl OwnedPidFile {
         let metadata = file.metadata()?;
         fs::rename(&temporary, path)?;
         cleanup.disarm();
-        sync_directory(parent)?;
-        Ok(Self {
+        // Owned from here on, so a failed sync does not leave the file behind.
+        let published = Self {
             path: path.to_owned(),
             device: metadata.dev(),
             inode: metadata.ino(),
-        })
+        };
+        sync_directory(parent)?;
+        Ok(published)
     }
 
     fn still_owned(&self) -> bool {
@@ -113,7 +115,9 @@ impl Drop for TemporaryFile {
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error, fs, path::PathBuf, sync::atomic::AtomicU64};
+    use std::{
+        error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::atomic::AtomicU64,
+    };
 
     use super::OwnedPidFile;
 
@@ -126,6 +130,27 @@ mod tests {
         let owner = OwnedPidFile::publish(&path, 42)?;
         assert_eq!(fs::read_to_string(&path)?, "42\n");
         drop(owner);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    /// Regression: a PID file stayed behind when its directory could not be
+    /// synced and the supervisor therefore refused to start.
+    #[test]
+    fn a_failed_publication_leaves_no_file() -> Result<(), Box<dyn Error>> {
+        let directory = TestDirectory::new()?;
+        let path = directory.path().join("service.pid");
+        // Files can be created here, but the directory cannot be opened.
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o300))?;
+        let published = OwnedPidFile::publish(&path, 42);
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        // Root may open it all the same, and then owns the file as usual.
+        if !nix::unistd::geteuid().is_root() {
+            let error = published.as_ref().err().map(std::io::Error::kind);
+            assert_eq!(error, Some(std::io::ErrorKind::PermissionDenied));
+            assert!(!path.exists(), "removed before the error is returned");
+        }
+        drop(published);
         assert!(!path.exists());
         Ok(())
     }

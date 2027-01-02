@@ -11,7 +11,8 @@ use crate::{
 pub const MAX_STATUS_ARGUMENTS: usize = 1024;
 /// Most bytes of argv one status carries, well within a control frame.
 pub const MAX_STATUS_COMMAND_BYTES: usize = 32 * 1024;
-/// Ends an argument, or stands for the arguments, that status left out.
+/// Ends an argument, or stands for the arguments, that status left out. The
+/// fingerprint of the whole argv follows it.
 const OMITTED: &str = "…";
 
 /// Lifecycle state without embedding generation-specific process identity.
@@ -376,7 +377,9 @@ pub struct StatusSnapshot {
 ///
 /// An argv of ordinary length is reported exactly. A longer one is cut, which
 /// `…` at its end shows: a supervisor whose status cannot be sent could be
-/// neither inspected nor stopped.
+/// neither inspected nor stopped. A fingerprint of the whole argv follows the
+/// `…`, so that two commands which differ only in what was left out are still
+/// told apart.
 #[must_use]
 pub fn reported_command(command: &[String]) -> Vec<String> {
     let mut reported = Vec::with_capacity(command.len().min(MAX_STATUS_ARGUMENTS));
@@ -385,13 +388,13 @@ pub fn reported_command(command: &[String]) -> Vec<String> {
         if left == 0
             || reported.len() + 1 == MAX_STATUS_ARGUMENTS && command.len() > MAX_STATUS_ARGUMENTS
         {
-            reported.push(OMITTED.to_owned());
+            reported.push(format!("{OMITTED}{:016x}", fingerprint(command)));
             break;
         }
         if argument.len() > left {
             let cut = argument.floor_char_boundary(left);
             let (kept, _omitted) = argument.split_at(cut);
-            reported.push(format!("{kept}{OMITTED}"));
+            reported.push(format!("{kept}{OMITTED}{:016x}", fingerprint(command)));
             break;
         }
         // The length prefix counts, so many empty arguments are bounded too.
@@ -399,6 +402,22 @@ pub fn reported_command(command: &[String]) -> Vec<String> {
         reported.push(argument.clone());
     }
     reported
+}
+
+/// The 64-bit FNV-1a hash of an argv, each argument ended by a NUL.
+///
+/// It must stay the same between builds, because a supervisor keeps running
+/// while `immortaldir` is replaced. It is no protection against a command made
+/// to collide.
+fn fingerprint(command: &[String]) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    command
+        .iter()
+        .flat_map(|argument| argument.bytes().chain([0]))
+        .fold(OFFSET, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+        })
 }
 
 /// How a start attempt ended.
@@ -527,7 +546,7 @@ pub(crate) const fn desired_state_from_code(code: u8) -> Option<DesiredState> {
 mod tests {
     use super::{
         LastResult, LoggerLastResult, MAX_STATUS_ARGUMENTS, MAX_STATUS_COMMAND_BYTES, ServiceState,
-        SpawnDetail, reported_command,
+        SpawnDetail, fingerprint, reported_command,
     };
     use crate::process::{SpawnFailure, SpawnStage};
 
@@ -660,8 +679,33 @@ mod tests {
             let reported = reported_command(&command);
             let bytes: usize = reported.iter().map(String::len).sum();
             assert!(reported.len() <= MAX_STATUS_ARGUMENTS);
-            assert!(bytes <= MAX_STATUS_COMMAND_BYTES + "…".len());
-            assert!(reported.last().is_some_and(|last| last.ends_with('…')));
+            assert!(bytes <= MAX_STATUS_COMMAND_BYTES + "…".len() + 16);
+            let fingerprint = reported.last().and_then(|last| last.split_once('…'));
+            assert!(fingerprint.is_some_and(|(_kept, hash)| hash.len() == 16));
         }
+    }
+
+    /// Regression: commands that differ only after the cut looked the same, so a
+    /// supervisor started by hand was taken for running another definition.
+    #[test]
+    fn a_cut_command_is_still_told_apart() {
+        let mut many = vec!["a".to_owned(); MAX_STATUS_ARGUMENTS + 1];
+        let mut long = vec!["a".repeat(70_000)];
+        for command in [&mut many, &mut long] {
+            let before = reported_command(command);
+            assert_eq!(before, reported_command(command));
+            if let Some(last) = command.last_mut() {
+                last.push('b');
+            }
+            assert_ne!(before, reported_command(command));
+        }
+        // Where one argument ends counts as well.
+        assert_ne!(
+            fingerprint(&["ab".into()]),
+            fingerprint(&["a".into(), "b".into()])
+        );
+        // The published FNV-1a value of no input and of one zero byte.
+        assert_eq!(fingerprint(&[]), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fingerprint(&[String::new()]), 0xaf63_bd4c_8601_b7df);
     }
 }

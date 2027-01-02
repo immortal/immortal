@@ -142,6 +142,12 @@ controls it. To move the services to the new version too, stop the manager, halt
 every service, and start the manager again. Each platform section gives both
 steps. Read the [changelog](CHANGELOG.md) before every upgrade.
 
+That holds within one `0.x` series, such as from `0.25.0` to `0.25.1`. Between
+series, as from `0.25.x` to `0.26.0`, the new `immortalctl` may not control a
+supervisor of the old one, and neither would the halt at system shutdown. Unless
+the changelog says that the two work together, stop the manager and halt every
+service with the installed `immortalctl` **before** you replace the executables.
+
 This applies between Rust releases. The Go release needs the
 [definition migration](#definition-migration), which stops the old installation.
 
@@ -205,8 +211,7 @@ contracts which were deliberately replaced.
 Write numbers and booleans without quotes. A quoted value is a string, so
 `start_delay_seconds: "2"` and `enabled: "true"` are rejected with the line and
 column of the value. Check definitions produced by templates in particular.
-Environment values are the opposite case: quote them when the exact text
-matters, as in `BUILD: "0010"`, because unquoted numbers may be normalized.
+Environment values are text and are kept as they are written, quoted or not.
 
 The Go `pid.follow` path read a numeric PID written by the application and then
 treated that number as the live service. A stale or replaced file and PID reuse
@@ -414,7 +419,8 @@ immortalctl status
 ### Upgrade on FreeBSD
 
 [Install the new executables](#install-the-executables) and `rc.d` scripts over
-the old ones, then restart the manager. Services keep running:
+the old ones, then restart the manager. Services keep running. To
+another `0.x` series, [halt them first](#how-an-upgrade-works):
 
 ```sh
 install -m 0555 contrib/freebsd/immortaldir contrib/freebsd/immortal_halt \
@@ -494,8 +500,8 @@ leaves it, and the running services, untouched; `service immortal_halt stop`
 by hand halts every service. Set `immortal_halt_runtime_dir` if the manager
 uses a runtime root other than `/var/run/immortal`. Services are halted one
 after another: `immortal_halt_timeout`, 30 seconds by default, is how long
-each one may take, including a stop hook, after a probe that can take up to
-five seconds more, so N services need at most N × (timeout + 5) seconds.
+each one may take, including a stop hook; a probe before and a last look after
+can take six seconds more, so N services need at most N × (timeout + 6) seconds.
 `rc.shutdown` ends the whole shutdown sequence after `rcshutdown_timeout`
 seconds, 90 by default, which covers two services that each use their whole
 budget. Raise `rcshutdown_timeout` in `rc.conf`, or lower the timeout, to fit
@@ -528,7 +534,8 @@ immortalctl status
 ### Upgrade on Linux
 
 [Install the new executables](#install-the-executables) and units over the old
-ones, then restart the manager. Services keep running:
+ones, then restart the manager. Services keep running. To
+another `0.x` series, [halt them first](#how-an-upgrade-works):
 
 ```sh
 install -m 0644 contrib/systemd/immortaldir.service \
@@ -589,8 +596,8 @@ while the system is still up. Restarting or stopping `immortaldir` alone
 leaves it, and the running services, untouched; stopping `immortal-halt` by
 hand halts every service. Services are halted one after another: `--timeout`
 in its `ExecStop` (30 seconds) is how long each one may take, including a stop
-hook, after a probe that can take up to five seconds more, so N services need
-at most N × (timeout + 5) seconds. `TimeoutStopSec` bounds the whole command,
+hook; a probe before and a last look after can take six seconds more, so N
+services need at most N × (timeout + 6) seconds. `TimeoutStopSec` bounds the whole command,
 after which systemd continues the shutdown regardless; its 180 seconds cover
 five services that each use their whole budget. Raise it, or lower `--timeout`,
 to fit your service count, and raise both for a service whose stop hook is
@@ -637,7 +644,8 @@ done
 ```
 
 To move the services to the new version, which stops and starts each of them, halt
-them now with `immortalctl halt --all`. Then
+them now with `immortalctl halt --all`. Moving to another `0.x` series
+[needs that](#how-an-upgrade-works). Then
 [install the new executables](#install-the-executables) and start the manager:
 
 ```sh
@@ -698,8 +706,10 @@ immortalctl --runtime-dir /run/immortal halt --all
 
 Use `/var/run/immortal` on FreeBSD and `/private/var/db/immortal/run` on macOS.
 
-When returning to an earlier Rust build, halt them only if the managed services
-must also stop.
+When returning to an earlier Rust build of the same `0.x` series, halt them only if
+the managed services must also stop. For a build of another series, halt them first
+with the `immortalctl` still installed, because the earlier one may not control
+them.
 
 Preserve the strict definitions for diagnosis, remove only runtime entries
 proven inactive, then restore the previous release to its recorded paths using

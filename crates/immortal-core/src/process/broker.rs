@@ -84,7 +84,7 @@ use super::{
 pub use self::client::{ProcessBrokerClient, ProcessBrokerEndpoint};
 pub use self::error::ProcessBrokerError;
 pub use self::event::ProcessBrokerEvent;
-pub(crate) use self::launch::start_process_broker_with_logging;
+pub(crate) use self::launch::{broker_start_error, start_process_broker_with_logging};
 pub use self::launch::{start_process_broker, start_process_broker_with_lifetime};
 pub(crate) use self::logging::{BrokerFileRoute, BrokerLoggerId, BrokerLoggingPlan};
 pub(crate) use self::shutdown::BROKER_SHUTDOWN_BOUND;

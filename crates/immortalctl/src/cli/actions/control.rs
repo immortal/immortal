@@ -1,6 +1,7 @@
 //! Shared runtime discovery, bounded control requests, and stable client output.
 
 mod output;
+mod waiting;
 
 use std::{
     error::Error,
@@ -19,20 +20,21 @@ use immortal_core::{
         MAX_RUNTIME_SERVICES, RuntimeRootError, RuntimeService, discover, discover_user,
         supervisor_is_active, system_runtime_root, user_runtime_root,
     },
-    status::{LoggerLastResult, ServiceState, StartEnd, StatusSnapshot, desired_state_name},
+    status::{LoggerLastResult, ServiceState, StatusSnapshot, desired_state_name},
     supervisor::Generation,
 };
 use serde::Serialize;
-use tokio::{
-    net::UnixStream,
-    runtime::Builder,
-    time::{sleep, timeout},
-};
+use tokio::{net::UnixStream, runtime::Builder, time::timeout};
 
-use self::output::write_output;
+use self::{
+    output::write_output,
+    waiting::{Initial, WaitOutcome, abandoned, timed_out, unanswered, wait_for_completion},
+};
 use super::{ActionError, ControlAction, RuntimeDiscovery, RuntimeScope, Target};
 
-const LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// An operation that used up its time before it was answered may be complete,
+/// so its outcome is still looked at once.
+const FINAL_LOOK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -121,7 +123,7 @@ async fn run(action: &ControlAction, operation: Operation) -> Result<(), ActionE
                 records.push(OutputRecord {
                     scope: service.origin,
                     service: service.service.name,
-                    result: "transport-error".to_owned(),
+                    result: error_result(&error).to_owned(),
                     supervisor_pid: None,
                     main_pid: None,
                     generation: None,
@@ -337,16 +339,23 @@ async fn contact(
     // One budget covers the reply and the wait after it: a supervisor may
     // withhold the reply to a mutation until the work is complete.
     let started = Instant::now();
-    let mut response = exchange(
+    let patience = reply_timeout(operation, action.wait_timeout);
+    let reply = exchange(
         &service.service,
         operation,
         expected_generation,
         action.scope,
         action.signal,
-        reply_timeout(operation, action.wait_timeout),
+        patience,
     )
     .await
-    .map_err(|error| reply_error(operation, error))?;
+    .map_err(|error| reply_error(operation, error));
+    let mut response = match reply {
+        Err(ActionError::LifecycleTimeout) => {
+            return unanswered(service, operation, initial, patience).await;
+        }
+        reply => reply?,
+    };
     if response.code.is_success()
         && !action.no_wait
         && matches!(
@@ -361,7 +370,10 @@ async fn contact(
     {
         let mut last = None;
         let waited = timeout(
-            action.wait_timeout.saturating_sub(started.elapsed()),
+            action
+                .wait_timeout
+                .saturating_sub(started.elapsed())
+                .max(FINAL_LOOK),
             wait_for_completion(&service.service, operation, initial, response, &mut last),
         )
         .await;
@@ -381,184 +393,11 @@ async fn contact(
     Ok((record(service, response), failure))
 }
 
-/// What the status probe before a mutation showed.
-#[derive(Clone, Copy, Debug, Default)]
-struct Initial {
-    generation: Option<Generation>,
-    starts: u64,
-    /// A generation was running, and not already being stopped.
-    running: bool,
-}
-
-async fn wait_for_completion(
-    service: &RuntimeService,
-    operation: Operation,
-    initial: Initial,
-    accepted: Response,
-    last: &mut Option<Response>,
-) -> Result<(Response, WaitOutcome), ActionError> {
-    loop {
-        sleep(LIFECYCLE_POLL_INTERVAL).await;
-        let response = match exchange(
-            service,
-            Operation::Status,
-            GenerationMatch::Any,
-            SignalScope::Main,
-            None,
-            CONTROL_IO_TIMEOUT,
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error)
-                if matches!(operation, Operation::Exit | Operation::Halt)
-                    && supervisor_has_gone(&error) =>
-            {
-                let message = "supervisor exited".to_owned();
-                return Ok((
-                    Response {
-                        message,
-                        ..accepted
-                    },
-                    WaitOutcome::Completed,
-                ));
-            }
-            Err(error) => return Err(error),
-        };
-        if !response.code.is_success() {
-            return Ok((response, WaitOutcome::Completed));
-        }
-        let status = response
-            .status
-            .as_ref()
-            .ok_or(ActionError::StatusUnavailable)?;
-        let outcome = operation_outcome(operation, initial, response.generation, status);
-        if outcome != WaitOutcome::Pending {
-            return Ok((response, outcome));
-        }
-        *last = Some(response);
-    }
-}
-
-/// Whether a failed poll shows that an ending supervisor has ended.
-///
-/// Its socket disappears or refuses the connection. A poll it had accepted
-/// but not answered is cut off instead.
-fn supervisor_has_gone(error: &ActionError) -> bool {
-    let (ActionError::Connect(error) | ActionError::Transport(TransportError::Io(error))) = error
-    else {
-        return false;
-    };
-    matches!(
-        error.kind(),
-        io::ErrorKind::NotFound
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::BrokenPipe
-            | io::ErrorKind::UnexpectedEof
-    )
-}
-
-/// Report an accepted operation that did not finish in time, with the status
-/// last seen: it usually says what the service is waiting for.
-fn timed_out(
-    service: &ScopedService,
-    mut response: Response,
-    waited: Duration,
-) -> (OutputRecord, Option<ExitClass>) {
-    let state = response
-        .status
-        .as_ref()
-        .map_or("unknown", |status| status.state.name());
-    response.message = format!(
-        "accepted, but still `{state}` after {} s; the supervisor goes on with it",
-        waited.as_secs()
-    );
-    let mut record = record(service, response);
-    "timeout".clone_into(&mut record.result);
-    (record, Some(ActionError::LifecycleTimeout.exit_class()))
-}
-
-/// Report a goal that can no longer be reached together with the status that
-/// showed it, so the output says why the service is not running.
-fn abandoned(service: &ScopedService, mut response: Response) -> (OutputRecord, Option<ExitClass>) {
-    let state = response
-        .status
-        .as_ref()
-        .map_or("unknown", |status| status.state.name());
-    response.message = if state == ServiceState::Paused.name() {
-        "the service is paused by a stop signal; continue it with `immortalctl signal cont`"
-            .to_owned()
-    } else {
-        format!("supervisor settled in `{state}`; the goal cannot be reached")
-    };
-    let mut record = record(service, response);
-    "unavailable".clone_into(&mut record.result);
-    (record, Some(ExitClass::Unavailable))
-}
-
-/// What one status observation says about the operation being awaited.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WaitOutcome {
-    /// The operation reached its goal.
-    Completed,
-    /// The supervisor settled somewhere the goal can no longer be reached.
-    Abandoned,
-    /// Nothing is decided yet.
-    Pending,
-}
-
-/// Classify one status observation for the operation being awaited.
-///
-/// `Failed` and `Exited` are settled: a supervisor which stopped restarting, or
-/// which is shutting down, will not reach a start goal on its own. Waiting out
-/// the full deadline there reported a retryable temporary failure for a
-/// permanent condition, so those states resolve immediately instead. A stop
-/// goal is already satisfied by both, because neither state runs a child.
-///
-/// A short job can start and finish between two polls. The start counter shows
-/// that it did, so its end completes the operation although no poll saw it run.
-///
-/// A paused service stays so until someone continues it, so a start ends there.
-fn operation_outcome(
-    operation: Operation,
-    initial: Initial,
-    current_generation: Option<Generation>,
-    status: &StatusSnapshot,
-) -> WaitOutcome {
-    let settled = matches!(status.state, ServiceState::Failed | ServiceState::Exited);
-    let ended = status.start_ended(initial.starts);
-    let ran = ended == Some(StartEnd::Ran);
-    let settled = settled || ended == Some(StartEnd::NeverStarted);
-    match operation {
-        Operation::Start => outcome(
-            status.state == ServiceState::Ready || ran,
-            settled || status.state == ServiceState::Paused,
-        ),
-        Operation::Stop => outcome(status.state == ServiceState::Down || settled, false),
-        Operation::Restart => outcome(
-            ran || (status.state == ServiceState::Ready
-                && current_generation != initial.generation),
-            settled,
-        ),
-        // A service that already ran finishes without a new start. Any other
-        // goes down by running once more, or not at all.
-        Operation::Once => outcome(
-            ran || (initial.running && status.state == ServiceState::Down && !settled),
-            settled,
-        ),
-        Operation::Exit | Operation::Halt => WaitOutcome::Pending,
-        Operation::Status | Operation::Signal => WaitOutcome::Completed,
-    }
-}
-
-const fn outcome(completed: bool, settled: bool) -> WaitOutcome {
-    if completed {
-        WaitOutcome::Completed
-    } else if settled {
-        WaitOutcome::Abandoned
-    } else {
-        WaitOutcome::Pending
+/// The `result` of a service that could not be asked, or did not answer.
+const fn error_result(error: &ActionError) -> &'static str {
+    match error {
+        ActionError::LifecycleTimeout => "timeout",
+        _ => "transport-error",
     }
 }
 
@@ -586,7 +425,31 @@ fn reply_error(operation: Operation, error: ActionError) -> ActionError {
     }
 }
 
+/// Ask one supervisor and wait for its answer, all within `deadline`.
 async fn exchange(
+    service: &RuntimeService,
+    operation: Operation,
+    expected_generation: GenerationMatch,
+    scope: SignalScope,
+    signal: Option<Signal>,
+    deadline: Duration,
+) -> Result<Response, ActionError> {
+    timeout(
+        deadline,
+        request(
+            service,
+            operation,
+            expected_generation,
+            scope,
+            signal,
+            deadline,
+        ),
+    )
+    .await
+    .map_err(|_elapsed| ActionError::Transport(TransportError::Timeout))?
+}
+
+async fn request(
     service: &RuntimeService,
     operation: Operation,
     expected_generation: GenerationMatch,

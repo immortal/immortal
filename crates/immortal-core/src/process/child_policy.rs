@@ -8,7 +8,7 @@
 
 use std::io;
 
-use nix::sys::signal::SigSet;
+use nix::sys::signal::{SigSet, Signal};
 
 use super::{ChildEvent, ProcessId, ProcessSignal, SignalTarget, reap_event, signal};
 
@@ -45,7 +45,13 @@ pub(crate) fn prepare_child_policy() -> io::Result<()> {
             "restored inherited SIGCHLD auto-reaping policy to retain waitable children"
         );
     }
-    SigSet::empty().thread_set_mask()?;
+    // Other signals stay as the parent left them: a blocked one that is
+    // pending could end the supervisor before it has begun.
+    let mut needed = SigSet::empty();
+    for signal in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGCHLD] {
+        needed.add(signal);
+    }
+    needed.thread_unblock()?;
     Ok(())
 }
 
@@ -94,8 +100,13 @@ mod tests {
         for signal in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGCHLD] {
             SigSet::from(signal).thread_block()?;
         }
+        SigSet::from(Signal::SIGUSR1).thread_block()?;
         prepare_child_policy()?;
-        assert_eq!(SigSet::thread_get_mask()?, SigSet::empty());
+        assert_eq!(
+            SigSet::thread_get_mask()?,
+            SigSet::from(Signal::SIGUSR1),
+            "a signal the supervisor does not handle stays blocked"
+        );
         Ok(())
     }
 }

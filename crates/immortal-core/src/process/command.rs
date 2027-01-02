@@ -201,14 +201,78 @@ impl ProcessCommand {
         self
     }
 
-    /// Check that the process broker can be sent this command.
+    /// Check that the process broker can be sent this command and the system
+    /// can execute it.
     ///
     /// # Errors
     ///
     /// Returns `InvalidInput` with the exceeded limit on arguments, environment
     /// entries, one value, or the whole command.
     pub(crate) fn check_size(&self) -> io::Result<()> {
-        check_command(self).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+        check_command(self).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        self.check_exec_size(crate::platform::exec_limit()?)
+    }
+
+    /// Compare what `execve` copies with the limit on all of it together.
+    /// Without a limit anything fits.
+    ///
+    /// Each string is copied with its end and its pointer, and the path of the
+    /// program once more. Systems differ in the rest, and a script adds its
+    /// interpreter and its path again, so some room is kept: a command refused
+    /// here is a message, one refused by the system is a service that is down.
+    fn check_exec_size(&self, limit: Option<usize>) -> io::Result<()> {
+        const PER_STRING: usize = 1 + size_of::<usize>();
+        /// The longest interpreter line, and variables added at the start.
+        const RESERVE: usize = 512;
+        let paths = self.program.len().saturating_add(PER_STRING);
+        let ends = RESERVE.saturating_add(paths.saturating_mul(2));
+        let arguments = std::iter::once(&self.program)
+            .chain(&self.arguments)
+            .map(|argument| argument.len());
+        let environment = self
+            .environment
+            .iter()
+            .map(|(name, value)| name.len().saturating_add(value.len()).saturating_add(1));
+        let size = arguments.chain(environment).fold(ends, |size, length| {
+            size.saturating_add(length).saturating_add(PER_STRING)
+        });
+        match limit {
+            Some(limit) if size > limit => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the arguments and environment of a command need {size} bytes; \
+                     the system allows {limit}"
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Check that the program is a file this process could execute.
+    ///
+    /// Whether the account of the service may execute it, or whether the
+    /// interpreter it names exists, is only known when it is started.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong, with the path of the program.
+    pub(crate) fn check_program(&self) -> io::Result<()> {
+        let path = std::path::Path::new(&self.program);
+        let checked = path.metadata().and_then(|metadata| {
+            if !metadata.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "not a regular file",
+                ));
+            }
+            rustix::fs::access(path, rustix::fs::Access::EXEC_OK).map_err(io::Error::from)
+        });
+        checked.map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("unable to execute `{}`: {error}", path.display()),
+            )
+        })
     }
 
     /// Return the exact executable path.
@@ -338,6 +402,7 @@ mod tests {
     use std::error::Error;
     use std::ffi::{OsStr, OsString};
     use std::io;
+    use std::os::unix::fs::PermissionsExt;
 
     use crate::config::{EnvironmentMode, ServiceConfig, parse_str};
 
@@ -454,13 +519,65 @@ mod tests {
 
     #[test]
     fn bare_program_without_path_fails_before_broker_start() -> Result<(), Box<dyn Error>> {
-        let config = parse_str(
-            "version: 2\ncommand: [definitely-not-an-immortal-command]\nenvironment_mode: clear\n",
-        )?;
+        let config = parse_str("version: 2\ncommand: [definitely-not-an-immortal-command]\n")?;
         let error = ProcessCommand::from_service(&config, ProcessEnvironment::new())
             .err()
             .ok_or_else(|| io::Error::other("missing bare program unexpectedly resolved"))?;
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        Ok(())
+    }
+
+    /// Regression: a command within the broker's limits but beyond the
+    /// system's was only refused by `execve`, after the old service had ended.
+    #[test]
+    fn a_command_larger_than_the_system_allows_is_refused() {
+        let mut command = ProcessCommand::new("/bin/true");
+        command.argument("x".repeat(100));
+        let needed = "/bin/true".len() + 100 + 2 + 2 * size_of::<usize>();
+        let size = needed + 2 * ("/bin/true".len() + 1 + size_of::<usize>()) + 512;
+        assert!(command.check_exec_size(Some(size)).is_ok());
+        assert!(command.check_exec_size(Some(size - 1)).is_err());
+        assert!(command.check_exec_size(None).is_ok());
+    }
+
+    /// Regression: a command that passed the check could still be refused by
+    /// the system, because the path of the program counts once more, and that
+    /// of a script again with its interpreter line.
+    #[test]
+    fn a_command_that_passes_the_size_check_is_executed() -> Result<(), Box<dyn Error>> {
+        let directory = std::env::temp_dir().join(format!(
+            "immortal-exec-size-{}-{}",
+            std::process::id(),
+            "d".repeat(150)
+        ));
+        std::fs::create_dir(&directory)?;
+        let result = largest_script_runs(&directory.join("script"));
+        std::fs::remove_dir_all(&directory)?;
+        result
+    }
+
+    fn largest_script_runs(script: &std::path::Path) -> Result<(), Box<dyn Error>> {
+        let Some(limit) = crate::platform::exec_limit()? else {
+            return Ok(());
+        };
+        std::fs::write(script, "#!/bin/sh\nexit 7\n")?;
+        let mut permissions = std::fs::metadata(script)?.permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(script, permissions)?;
+        let mut command = ProcessCommand::new(script);
+        let mut piece = 100_000;
+        while piece > 0 {
+            command.argument("x".repeat(piece));
+            if command.check_exec_size(Some(limit)).is_err() {
+                command.arguments.pop();
+                piece /= 2;
+            }
+        }
+        let status = std::process::Command::new(command.program())
+            .args(command.arguments())
+            .env_clear()
+            .status()?;
+        assert_eq!(status.code(), Some(7));
         Ok(())
     }
 }

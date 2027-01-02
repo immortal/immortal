@@ -181,7 +181,7 @@ fn status_decision(machine: &StateMachine, generation: Option<Generation>) -> Co
         response: Response {
             code: ResponseCode::Ok,
             generation,
-            message: status_message(machine),
+            message: status_message(machine.desired(), machine.state()),
             status: Some(StatusSnapshot::from_machine(machine)),
         },
         effect: ControlEffect::None,
@@ -230,11 +230,11 @@ fn rejected(machine: &StateMachine, code: ResponseCode, message: &str) -> Contro
     }
 }
 
-fn status_message(machine: &StateMachine) -> String {
+pub(crate) fn status_message(desired: DesiredState, state: SupervisorState) -> String {
     format!(
         "desired={} state={}",
-        desired_name(machine.desired()),
-        state_name(machine.state())
+        desired_name(desired),
+        state_name(state)
     )
 }
 

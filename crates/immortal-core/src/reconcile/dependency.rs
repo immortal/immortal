@@ -15,9 +15,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt::{self, Display, Formatter},
+    sync::Arc,
 };
 
 use crate::config::ServiceConfig;
+
+/// Members of a cycle that its description names. Every member is reported, and
+/// each report would otherwise name thousands.
+const MAX_NAMED_MEMBERS: usize = 16;
 
 /// Deterministic groups of independent services which may start concurrently.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -52,8 +57,9 @@ pub enum DependencyError {
     },
     /// The service belongs to a dependency cycle.
     Cycle {
-        /// Sorted services which could not be topologically ordered.
-        services: Vec<String>,
+        /// Sorted services which require each other. One list is shared by all
+        /// members, because a copy for each would grow with their square.
+        services: Arc<[String]>,
     },
 }
 
@@ -68,7 +74,12 @@ impl Display for DependencyError {
                 "requires service `{dependency}`, which cannot start"
             ),
             Self::Cycle { services } => {
-                write!(formatter, "dependency cycle among: {}", services.join(", "))
+                let named = services.get(..MAX_NAMED_MEMBERS).unwrap_or(services);
+                write!(formatter, "dependency cycle among: {}", named.join(", "))?;
+                match services.len().saturating_sub(named.len()) {
+                    0 => Ok(()),
+                    more => write!(formatter, ", and {more} more"),
+                }
             }
         }
     }
@@ -147,15 +158,16 @@ pub fn dependency_plan(desired: &BTreeMap<String, ServiceConfig>) -> DependencyP
         ready.extend(next);
     }
 
-    // Anything still unscheduled and not already excluded belongs to a cycle,
-    // because every acyclic service reachable from a ready root was drained
-    // above.
-    let stalled: Vec<&str> = remaining_requirements
+    // Anything still unscheduled and not already excluded belongs to a cycle
+    // or requires a member of one, because every other service reachable from
+    // a ready root was drained above.
+    let stalled: BTreeSet<&str> = remaining_requirements
         .keys()
         .filter(|name| !scheduled.contains(*name) && !unresolvable.contains_key(*name))
         .copied()
         .collect();
-    record_cycle(&stalled, &mut unresolvable);
+    record_cycles(desired, &dependents, &stalled, &mut unresolvable);
+    propagate_unresolvable(&dependents, &mut unresolvable);
 
     DependencyPlan {
         waves,
@@ -171,52 +183,98 @@ pub fn dependency_plan(desired: &BTreeMap<String, ServiceConfig>) -> DependencyP
 
 /// Exclude every service which transitively requires an unresolvable service.
 ///
-/// Iterating to a fixed point over the dependent edges keeps the result
-/// independent of definition order, so the reported set is deterministic.
+/// One distance after the other is followed from the services already excluded,
+/// so each edge is looked at once. The result does not depend on definition
+/// order: the first name at the shortest distance is given as the reason.
 fn propagate_unresolvable<'graph>(
     dependents: &BTreeMap<&'graph str, BTreeSet<&'graph str>>,
     unresolvable: &mut BTreeMap<&'graph str, DependencyError>,
 ) {
-    loop {
-        let mut discovered: BTreeMap<&str, DependencyError> = BTreeMap::new();
-        for (dependency, children) in dependents {
-            if !unresolvable.contains_key(dependency) {
-                continue;
-            }
-            for child in children {
-                if unresolvable.contains_key(child) || discovered.contains_key(child) {
+    let mut nearest: BTreeSet<&str> = unresolvable.keys().copied().collect();
+    while !nearest.is_empty() {
+        let mut next = BTreeSet::new();
+        for dependency in nearest {
+            for child in dependents.get(dependency).into_iter().flatten() {
+                if unresolvable.contains_key(child) {
                     continue;
                 }
-                discovered.insert(
-                    child,
-                    DependencyError::Blocked {
-                        dependency: (*dependency).to_owned(),
-                    },
-                );
+                let dependency = dependency.to_owned();
+                unresolvable.insert(child, DependencyError::Blocked { dependency });
+                next.insert(*child);
             }
         }
-        if discovered.is_empty() {
-            return;
-        }
-        unresolvable.extend(discovered);
+        nearest = next;
     }
 }
 
-/// Report every remaining service as a member of the surviving cycle.
-fn record_cycle<'graph>(
-    stalled: &[&'graph str],
+/// Report the members of every cycle among the `stalled` services.
+///
+/// A cycle is a strongly connected component: services that all reach each
+/// other. They are found in two walks (Kosaraju), each of which visits a service
+/// once, because a directory may hold thousands of them in one chain. A service
+/// that only requires a member is left to be reported as blocked.
+fn record_cycles<'graph>(
+    desired: &'graph BTreeMap<String, ServiceConfig>,
+    dependents: &BTreeMap<&'graph str, BTreeSet<&'graph str>>,
+    stalled: &BTreeSet<&'graph str>,
     unresolvable: &mut BTreeMap<&'graph str, DependencyError>,
 ) {
-    if stalled.is_empty() {
-        return;
-    }
-    let services: Vec<String> = stalled.iter().map(|name| (*name).to_owned()).collect();
+    let requirements = |name: &str| -> Vec<&'graph str> {
+        let config = desired.get(name);
+        config
+            .into_iter()
+            .flat_map(|config| config.requires.iter().map(String::as_str))
+            .collect()
+    };
+    let requiring = |name: &str| -> Vec<&'graph str> {
+        let services = dependents.get(name);
+        services.into_iter().flatten().copied().collect()
+    };
+    let mut seen = BTreeSet::new();
+    let mut finished = Vec::with_capacity(stalled.len());
     for name in stalled {
-        unresolvable.insert(
-            name,
-            DependencyError::Cycle {
-                services: services.clone(),
-            },
-        );
+        finished.extend(walk(name, stalled, &mut seen, requirements));
     }
+    let mut seen = BTreeSet::new();
+    for name in finished.into_iter().rev() {
+        let mut members = walk(name, stalled, &mut seen, requiring);
+        let requires_itself = members.len() == 1 && requirements(name).contains(&name);
+        if members.len() < 2 && !requires_itself {
+            continue;
+        }
+        members.sort_unstable();
+        let services: Arc<[String]> = members.iter().map(|name| (*name).to_owned()).collect();
+        for member in members {
+            let services = Arc::clone(&services);
+            unresolvable.insert(member, DependencyError::Cycle { services });
+        }
+    }
+}
+
+/// Visit what `start` leads to within `among` and was not `seen` before, and
+/// return it in the order in which each service had nothing left to visit.
+fn walk<'graph>(
+    start: &'graph str,
+    among: &BTreeSet<&'graph str>,
+    seen: &mut BTreeSet<&'graph str>,
+    next: impl Fn(&str) -> Vec<&'graph str>,
+) -> Vec<&'graph str> {
+    let mut finished = Vec::new();
+    if !seen.insert(start) {
+        return finished;
+    }
+    let mut path = vec![(start, next(start))];
+    while let Some((name, waiting)) = path.last_mut() {
+        match waiting.pop() {
+            Some(found) if among.contains(found) && seen.insert(found) => {
+                path.push((found, next(found)));
+            }
+            Some(_) => {}
+            None => {
+                finished.push(*name);
+                path.pop();
+            }
+        }
+    }
+    finished
 }

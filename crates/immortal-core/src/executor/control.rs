@@ -19,7 +19,7 @@ use super::{
     ProcessCommand, ProcessMode, ProcessSignal, Response, ResponseCode, SERVICE_STOP_GRACE,
     ServiceConfig, Signal, SignalScope, StateMachine, StopCompletion, SupervisorState,
     TerminationSignals, TransitionError, allocate_task, cancel_auxiliary, decide_request, ending,
-    start_down_loggers,
+    start_down_loggers, status_message,
 };
 
 pub(super) async fn next_executor_event(
@@ -182,9 +182,14 @@ pub(super) async fn apply_control_command(
             execution.deadline,
             &execution.loggers,
         );
-        if execution.shutdown_requested {
+        // A detach under way comes first: once it succeeds, the supervisor
+        // can no longer stop the service, whatever was requested meanwhile.
+        if execution.pending_detach.is_some() {
+            status.desired = DesiredState::Exit;
+        } else if execution.shutdown_requested {
             status.desired = DesiredState::Halt;
         }
+        response.message = status_message(status.desired, execution.machine.state());
         response.status = Some(status);
     }
     if response.code == ResponseCode::Ok
@@ -248,13 +253,7 @@ pub(super) async fn apply_standard_control(
             }
         }
         ControlEffect::ExitSupervisor { leave_child: false } => {
-            cancel_auxiliary(client, execution).await?;
-            if execution.machine.state().awaits_start() {
-                execution.machine.cancel_pending()?;
-                if execution.auxiliary.is_idle() {
-                    execution.deadline = None;
-                }
-            }
+            cancel_pending_work(client, execution).await?;
         }
         ControlEffect::ExitSupervisor { leave_child: true } => {
             let Some(generation) = execution.machine.state().live_generation() else {
@@ -288,6 +287,26 @@ pub(super) async fn apply_standard_control(
         }
     }
     let _ = command.respond(response);
+    Ok(())
+}
+
+/// Drop what a supervisor without a live service still waits for or runs, so
+/// that it can exit.
+///
+/// # Errors
+///
+/// Returns a broker or transition failure.
+pub(super) async fn cancel_pending_work(
+    client: &mut ProcessBrokerClient,
+    execution: &mut ExecutionContext,
+) -> Result<(), ExecutorError> {
+    cancel_auxiliary(client, execution).await?;
+    if execution.machine.state().awaits_start() {
+        execution.machine.cancel_pending()?;
+        if execution.auxiliary.is_idle() {
+            execution.deadline = None;
+        }
+    }
     Ok(())
 }
 
@@ -579,16 +598,19 @@ pub(super) fn control_preflight_rejection(
             status: None,
         });
     }
-    // A failed stop hook restores the goal, but not the shutdown it was run for.
-    if ending(&execution.machine, execution.shutdown_requested)
-        && matches!(
-            operation,
-            Operation::Start
-                | Operation::Once
-                | Operation::Restart
-                | Operation::Stop
-                | Operation::Exit
-        )
+    // A failed stop hook restores the goal, but not the shutdown it was run
+    // for, which a reload hook would hold up.
+    let reload = execution.shutdown_requested && command.request().signal == Some(Signal::Hangup);
+    if reload
+        || ending(&execution.machine, execution.shutdown_requested)
+            && matches!(
+                operation,
+                Operation::Start
+                    | Operation::Once
+                    | Operation::Restart
+                    | Operation::Stop
+                    | Operation::Exit
+            )
     {
         return Some(Response {
             code: ResponseCode::Conflict,

@@ -15,6 +15,7 @@ use std::{
 };
 
 use super::{ConfigError, FileLogConfig, FileLogRoutes, ServiceConfig};
+use crate::logging::resolve_link;
 
 /// Resolve every path whose meaning would otherwise change after daemonization.
 ///
@@ -26,9 +27,15 @@ use super::{ConfigError, FileLogConfig, FileLogRoutes, ServiceConfig};
 /// # Errors
 ///
 /// Returns an error if an absolute executable path cannot be represented as
-/// UTF-8 by the argv-based configuration model.
+/// UTF-8 by the argv-based configuration model, or if `base` is relative and
+/// the current directory is not available.
 pub fn resolve_paths(config: &mut ServiceConfig, base: &Path) -> Result<(), ConfigError> {
-    let base = normalize_absolute(base, Path::new("."));
+    let base = if base.is_absolute() {
+        base.to_owned()
+    } else {
+        std::env::current_dir()?.join(base)
+    };
+    let base = normalize_absolute(&base, Path::new("."));
     if let Some(directory) = &mut config.working_directory {
         *directory = normalize_absolute(&base, directory);
     }
@@ -134,7 +141,8 @@ fn step_out(path: &mut PathBuf) {
 /// # Errors
 ///
 /// Returns an error when the resolved working directory is missing or is
-/// not a directory.
+/// not a directory, when a log or PID file is one, or when two of them are one
+/// file because of a symbolic link.
 pub(super) fn validate_resolved(config: &ServiceConfig) -> Result<(), ConfigError> {
     let mut errors = Vec::new();
     if let Some(directory) = &config.working_directory {
@@ -150,6 +158,36 @@ pub(super) fn validate_resolved(config: &ServiceConfig) -> Result<(), ConfigErro
             )),
         }
     }
+    let (combined, output, errors_output) = match &config.logging.files {
+        Some(FileLogRoutes::Combined(file)) => (Some(file), None, None),
+        Some(FileLogRoutes::Selected { stdout, stderr }) => {
+            (None, stdout.as_ref(), stderr.as_ref())
+        }
+        None => (None, None, None),
+    };
+    let destinations = [
+        ("log", combined.map(|log| &log.file)),
+        ("log.stdout", output.map(|log| &log.file)),
+        ("log.stderr", errors_output.map(|log| &log.file)),
+        ("pid_files.supervisor", config.pid_files.supervisor.as_ref()),
+        ("pid_files.main", config.pid_files.main.as_ref()),
+    ];
+    let mut written: Vec<(&str, PathBuf)> = Vec::with_capacity(destinations.len());
+    for (field, file) in destinations {
+        let Some(file) = file else { continue };
+        if file.is_dir() {
+            errors.push(format!("{field}: `{}` is a directory", file.display()));
+            continue;
+        }
+        let target = written_file(file, field.starts_with("log"));
+        if let Some((other, _)) = written.iter().find(|(_, written)| *written == target) {
+            errors.push(format!(
+                "{other} and {field} name the same file `{}` through a symbolic link",
+                target.display()
+            ));
+        }
+        written.push((field, target));
+    }
     if errors.is_empty() {
         Ok(())
     } else {
@@ -157,9 +195,22 @@ pub(super) fn validate_resolved(config: &ServiceConfig) -> Result<(), ConfigErro
     }
 }
 
+/// The file that writing to `path` changes, as far as it can be told now.
+///
+/// A log goes to the file a symbolic link leads to, while a PID file takes the
+/// place of the link itself. Either may lie in a directory reached by a link.
+fn written_file(path: &Path, follows_link: bool) -> PathBuf {
+    let linked = follows_link.then(|| resolve_link(path).ok()).flatten();
+    let path = linked.as_deref().unwrap_or(path);
+    match (path.parent().map(fs::canonicalize), path.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => path.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{error::Error, fs, io, path::Path};
+    use std::{error::Error, fs, io, os::unix::fs::symlink, path::Path};
 
     use crate::config::{EnvironmentMode, FileLogRoutes, parse_file, parse_str};
 
@@ -235,6 +286,34 @@ mod tests {
         result
     }
 
+    /// Regression: a directory as log or PID file passed the check, and the
+    /// service could then never start.
+    #[test]
+    fn a_directory_is_no_log_or_pid_file() -> Result<(), Box<dyn Error>> {
+        for field in [
+            "log: {file: /tmp}",
+            "log: {stderr: {file: /tmp/.}}",
+            "pid_files: {supervisor: /tmp/}",
+            "pid_files: {main: /tmp}",
+        ] {
+            let mut config = parse_str(&format!("version: 2\ncommand: [/bin/true]\n{field}\n"))?;
+            resolve_paths(&mut config, Path::new("/"))?;
+            assert!(validate_resolved(&config).is_err(), "{field}");
+        }
+        Ok(())
+    }
+
+    /// Regression: a relative base left every path relative, although the
+    /// supervisor changes its directory.
+    #[test]
+    fn a_relative_base_still_gives_absolute_paths() -> Result<(), Box<dyn Error>> {
+        let mut config = parse_str("version: 2\ncommand: [./app]\nlog: {file: app.log}\n")?;
+        resolve_paths(&mut config, Path::new("somewhere"))?;
+        let program = config.command.first().ok_or("no program")?;
+        assert!(Path::new(program).is_absolute());
+        Ok(())
+    }
+
     #[test]
     fn file_parser_rejects_missing_working_directory() -> Result<(), Box<dyn Error>> {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -281,5 +360,77 @@ mod tests {
             .map(|error| error.to_string())
             .unwrap_or_default();
         assert!(error.contains("name the same file"), "{error}");
+    }
+
+    /// Regressions: a directory in place of a log or PID file, an unknown
+    /// account, or a missing PATH made the whole definition invalid, so a
+    /// service could not even be disabled; and the message named `log` for
+    /// `log.stdout`.
+    #[test]
+    fn a_disabled_definition_need_not_be_able_to_run() -> Result<(), Box<dyn Error>> {
+        let at = Path::new("/srv/x.yml");
+        for problem in [
+            "command: [/bin/true]\npid_files: {main: /tmp}\n",
+            "command: [/bin/true]\nlog: {stdout: {file: /tmp}}\n",
+            "command: [/bin/true]\nworking_directory: /immortal-no-such-directory\n",
+            "command: [/bin/true]\nuser: immortal-no-such-user\n",
+            "command: [app]\nenvironment_mode: clear\n",
+        ] {
+            let check = |enabled: bool| {
+                let source = format!("version: 2\nenabled: {enabled}\n{problem}");
+                crate::config::parse_bytes_at(source.as_bytes(), at)
+                    .and_then(|config| crate::config::validate_host(&config))
+            };
+            check(false).map_err(|error| format!("{problem}: {error}"))?;
+            let error = check(true).err().map(|error| error.to_string());
+            let error = error.ok_or_else(|| format!("accepted: {problem}"))?;
+            assert!(
+                !problem.contains("stdout") || error.contains("log.stdout:"),
+                "{error}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Regression: a log reached through a link to the PID file was written into
+    /// that file, and removed with it.
+    #[test]
+    fn destinations_that_meet_through_links_are_refused() -> Result<(), Box<dyn Error>> {
+        let directory =
+            std::env::temp_dir().join(format!("immortal-destinations-{}", std::process::id()));
+        fs::create_dir(&directory)?;
+        let result = check_linked_destinations(&directory);
+        fs::remove_dir_all(&directory)?;
+        result
+    }
+
+    fn check_linked_destinations(directory: &Path) -> Result<(), Box<dyn Error>> {
+        // The file a link leads to does not exist before the first start.
+        symlink("main.pid", directory.join("link"))?;
+        fs::create_dir(directory.join("real"))?;
+        symlink("real", directory.join("other"))?;
+        for (files, accepted) in [
+            ("log: {file: link}\npid_files: {main: main.pid}", false),
+            (
+                "log: {stderr: {file: link}}\npid_files: {supervisor: main.pid}",
+                false,
+            ),
+            (
+                "log: {stdout: {file: link}, stderr: {file: main.pid}}",
+                false,
+            ),
+            ("log: {file: other/x}\npid_files: {main: real/x}", false),
+            ("pid_files: {main: other/x, supervisor: real/x}", false),
+            // A PID file replaces the link, so the log keeps its own file.
+            ("log: {file: main.pid}\npid_files: {main: link}", true),
+            ("log: {file: link}\npid_files: {main: other/x}", true),
+        ] {
+            let source = format!("version: 2\ncommand: [/bin/true]\n{files}\n");
+            let parsed = crate::config::parse_bytes_at(source.as_bytes(), &directory.join("x.yml"));
+            let error = parsed.err().map(|error| error.to_string());
+            assert_eq!(error.is_none(), accepted, "{files}: {error:?}");
+            assert!(error.is_none_or(|error| error.contains("through a symbolic link")));
+        }
+        Ok(())
     }
 }

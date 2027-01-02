@@ -71,7 +71,7 @@ fn write_definitions(root: &Path, definitions: &Path, enabled: bool) -> std::io:
     fs::write(
         definitions.join("tracked.yml"),
         format!(
-            "version: 2\nenabled: {enabled}\ncommand:\n  - /bin/sh\n  - -c\n  - 'rm -f {stop}; (while [ ! -e {stop} ]; do /bin/sleep 0.05; done) & exit 0'\nprocess_mode: descriptor-tracking\ndescriptor_tracking:\n  stop:\n    command: [/bin/sh, -c, '{slow}; : > {stop}']\n    timeout_seconds: 25\n  reload:\n    command: [/bin/true]\n    timeout_seconds: 2\n  lifetime_timeout_seconds: 5\n"
+            "version: 2\nenabled: {enabled}\ncommand:\n  - /bin/sh\n  - -c\n  - 'rm -f {stop}; (while [ ! -e {stop} ]; do /bin/sleep 0.05; done) & exit 0'\nprocess_mode: descriptor-tracking\ndescriptor_tracking:\n  stop:\n    command: [/bin/sh, -c, '{slow}; : > {stop}']\n    timeout_seconds: 25\n  reload:\n    command: [/usr/bin/true]\n    timeout_seconds: 2\n  lifetime_timeout_seconds: 5\n"
         ),
     )
 }

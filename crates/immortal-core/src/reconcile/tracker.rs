@@ -66,6 +66,17 @@ impl DesiredStateTracker {
         self.absent_scans.contains_key(name)
     }
 
+    /// Whether any service is known, if only by name.
+    #[must_use]
+    pub fn knows_services(&self) -> bool {
+        !self.desired.is_empty() || !self.unreadable.is_empty()
+    }
+
+    /// Services whose definition is gone and whose deletion is not complete.
+    pub fn missing(&self) -> impl Iterator<Item = &str> {
+        self.absent_scans.keys().map(String::as_str)
+    }
+
     /// Forget a confirmed deletion only after the supervisor and applied state
     /// have been removed successfully.
     pub fn acknowledge_deletion(&mut self, name: &str) {

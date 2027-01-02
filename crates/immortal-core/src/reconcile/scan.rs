@@ -109,8 +109,8 @@ impl Display for ScanProblemKind {
                  {MAX_CONTROL_SOCKET_PATH_BYTES} are possible"
             ),
             Self::ReplacedByEmpty => formatter.write_str(
-                "the definitions directory was replaced by an empty one, as when its filesystem \
-                 is not mounted; the services are left as they are",
+                "the definitions directory was replaced by one without a valid definition, as when \
+                 its filesystem is not mounted; the services are left as they are",
             ),
             Self::Config(error) => Display::fmt(error, formatter),
         }
@@ -159,17 +159,19 @@ pub struct ScanResult {
 }
 
 impl ScanResult {
-    /// Refuse to take an empty directory for the deletion of every definition
-    /// when it is not the directory that held them.
+    /// Refuse to take a directory without a valid definition for the deletion of
+    /// every definition when it is not the directory that held them.
     ///
-    /// `previous` names the directory of the last scan that found any definition,
-    /// as [`DirectoryIdentity`] is displayed, and is updated by one that does.
+    /// `previous` names the directory of the last scan that found a valid one, as
+    /// [`DirectoryIdentity`] is displayed, and is updated by one that does. A
+    /// broken file is no proof that the services moved there. Only when nothing
+    /// is known yet does a directory with broken definitions count as theirs.
     pub fn distrust_empty_replacement(&mut self, directory: &Path, previous: &mut Option<String>) {
         let Ok(current) = DirectoryIdentity::of(directory).map(|identity| identity.to_string())
         else {
             return;
         };
-        if !self.definitions.is_empty() || !self.problems.is_empty() {
+        if !self.definitions.is_empty() || (previous.is_none() && !self.problems.is_empty()) {
             *previous = Some(current);
         } else if previous.as_ref().is_some_and(|known| *known != current) {
             self.problems.push(ScanProblem {

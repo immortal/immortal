@@ -33,6 +33,7 @@ const EVENT_LOGGER_INPUTS_CLOSED: u8 = 13;
 const EVENT_LIFETIME_CLOSED: u8 = 14;
 const EVENT_LIFETIME_FAILED: u8 = 15;
 const EVENT_CONTAINMENT_FAILED: u8 = 16;
+const EVENT_START_FAILED: u8 = 17;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::process) enum BrokerReadinessFailure {
@@ -45,6 +46,10 @@ pub(in crate::process) enum BrokerReadinessFailure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::process) enum BrokerEvent {
     Ready,
+    /// Sent in place of `Ready`, as the last event.
+    StartFailed {
+        os_error: Option<i32>,
+    },
     Started {
         generation: Generation,
         process: ProcessId,
@@ -102,6 +107,10 @@ impl BrokerEvent {
         let mut payload = Vec::new();
         let kind = match self {
             Self::Ready => EVENT_READY,
+            Self::StartFailed { os_error } => {
+                encode_optional_error(*os_error, &mut payload);
+                EVENT_START_FAILED
+            }
             Self::Started {
                 generation,
                 process,
@@ -194,6 +203,9 @@ impl BrokerEvent {
         let mut cursor = Cursor::new(payload);
         let event = match kind {
             EVENT_READY => Self::Ready,
+            EVENT_START_FAILED => Self::StartFailed {
+                os_error: decode_optional_error(&mut cursor)?,
+            },
             EVENT_STARTED => Self::Started {
                 generation: decode_generation(&mut cursor)?,
                 process: decode_process(&mut cursor)?,
@@ -281,6 +293,7 @@ mod tests {
         let group = ProcessGroupId::new(123).ok_or("invalid test process group")?;
         for event in [
             BrokerEvent::Ready,
+            BrokerEvent::StartFailed { os_error: Some(24) },
             BrokerEvent::Started {
                 generation,
                 process,

@@ -270,9 +270,10 @@ unit, and every nested policy is typed. `environment` is the canonical
 environment-map field; `env` is an accepted input alias, but a document cannot
 contain both and canonical output always uses `environment`. Write numbers and
 booleans in typed fields without quotes: `start_delay_seconds: "5"` and
-`enabled: "true"` are rejected because quoted values are strings. Quote environment
-values which must be kept exactly as written: unquoted numbers may be
-normalized, and unquoted integers beyond 64 bits are rejected. The complete
+`enabled: "true"` are rejected because quoted values are strings. Environment
+values and arguments are text and reach the program as they are written, with or
+without quotes: `NO`, `010`, and `1.0` stay that. An empty value is written `''`.
+The complete
 currently implemented shape is:
 
 ```yaml
@@ -386,8 +387,15 @@ burst limit is configured, bounded by its `starts` value.
 `success_exit_codes` cannot be empty, and only the exit of a service that started
 and, with `notify-fd`, became ready is compared with it. One argument, or one
 `NAME=value` of `environment`, may hold at most 131071 bytes, the limit of Linux,
-on every platform. A command may have 4096 environment variables; `post_exit`
-needs five of them for its own. Lifecycle, readiness, and condition
+on every platform. All of them together, with the path of
+the program, must fit the limit of the system (`getconf ARG_MAX`, and on Linux
+never more than 6 MiB); about 600 bytes and twice that path are kept free for
+what the system and a script's interpreter line add. A command may have 4096 environment variables, inherited
+ones included; `post_exit` needs five of them for its own. With
+`environment_mode: clear` a program without a `/` needs a `PATH` in
+`environment`. What only matters to a service that runs, as this, its account,
+its working directory, and a directory in place of a log or PID file, is not
+checked with `enabled: false`, so a service can always be disabled. Lifecycle, readiness, and condition
 deadlines are capped at 24 hours; scheduled delay/backoff values are capped at
 one year so monotonic deadline construction remains representable. `notify-fd`
 publishes `IMMORTAL_READY_FD=3`. The child must write the exact six-byte
@@ -407,7 +415,8 @@ A stop sends `SIGTERM` to the process group and, if the service has not ended
 after 5 seconds, `SIGKILL`. The time is fixed. A service that needs longer to
 end cleanly, such as a database, needs descriptor tracking with its own stop
 command and `timeout_seconds`. Only `SIGTERM` and `SIGINT` make the supervisor
-stop its service this way; `SIGHUP` and `SIGQUIT` end the supervisor at once,
+stop its service this way. One that arrives while `exit` is being carried out
+comes too late: the service is left running, as `exit` was asked to. `SIGHUP` and `SIGQUIT` end the supervisor at once,
 and its process broker then kills the service.
 
 ### Example service
@@ -482,7 +491,10 @@ the service endpoint to descriptor 4 and publishes `IMMORTAL_LIFETIME_FD=4`.
 The application must keep that descriptor open across its own fork and close it
 only when the self-daemonized generation has ended; writing data is a protocol
 failure. The direct launcher PID is cleared as soon as it is reaped, while the
-generation remains Ready until EOF. `stop`, `restart`, and `halt` execute the
+generation remains Ready until EOF. The end of such a service does not show how
+it ended, so it never counts as a success: with `on-failure` it is started again,
+and a limit it reaches is a failure. Use `never` for one that may simply finish.
+`stop`, `restart`, and `halt` execute the
 stop hook and then wait `lifetime_timeout_seconds` for EOF. HUP executes the
 reload hook. Other raw signals and supervisor detachment are rejected because
 there is no adopted PID to target. Hook failure or timeout restores the live
@@ -531,8 +543,9 @@ directory. Bare executable names remain unresolved for the process executor's
 command with relative arguments such as `python app.py`.
 `environment_mode: inherit` defines overrides after the
 supervisor environment; `clear` defines an empty base with only configured
-values. Environment map values may be strings, numbers, or booleans and are
-normalized to their textual form; null and structured values are rejected.
+values. Environment map values are passed on exactly as written, so `010`, `1.0`,
+and `NO` stay what they are; quote an empty value or one YAML would read as
+null. Null and structured values are rejected.
 
 Direct commands also accept `-e DIR` or `--env-dir DIR`. The path is resolved
 from the invoking working directory and read once before daemonization. Each
@@ -659,10 +672,14 @@ fail the write which triggered the sweep.
 
 Files are divided between lines, and a line no longer than `size` is never
 split. A longer one may share a file with the lines before it, and is split only
-once the file is 64 KiB, or a whole `size` if that is more, past its limit. A failed rotation or retention
-step never stops output: the adapter keeps writing to the current file, adds one
+once the file is 64 KiB, or a whole `size` if that is more, past its limit, or
+once the line itself has 64 KiB and the file is older than `age`. A failed rotation
+never stops output: the adapter keeps writing to the current file, adds one
 `immortallog: log rotation failed and will be retried` line to it, and tries
-again after 30 seconds. On a full disk the adapter keeps what it could not
+again after 30 seconds. When only the cleanup after a rotation failed, such as
+removing an old archive, the line says so, in one file until a cleanup works
+again, the other archives are still removed, and the next rotation is not
+delayed. On a full disk the adapter keeps what it could not
 write and tries again twice a second, so the pipe holds the service back and no
 line is lost. If there is no space after one minute it exits with `74`, which
 `immortalctl` shows, and is started again; each such exit loses what it had
@@ -675,9 +692,11 @@ file takes over the mode of the one it follows, and its owner and group where
 the adapter may set them, so a log created as `0640` stays private; if the group
 cannot be kept, it gets no more access than everyone. Only a regular file is
 accepted: a FIFO or device is refused. A symbolic
-link is followed: the file it names is rotated, beside itself, and the link
-stays. Each destination belongs to one service; give two services two files.
-`log.stdout` and `log.stderr` must differ, and the name of a file that rotates
+link is followed when the log is opened: the file it names is rotated, beside
+itself, and the link stays. Pointing the link elsewhere later takes effect when
+the logger next starts. Each destination belongs to one service; give two services two files.
+`log.stdout` and `log.stderr` must differ from each other and from the PID files,
+also when a symbolic link leads from one to the other, and the name of a file that rotates
 may have at most 200 bytes, so that its archive names stay valid.
 `keep` counts rotated archives; the live file is additional. When a trigger is
 present and `keep` is omitted, seven archives are retained. `keep` without a
@@ -741,7 +760,11 @@ kernel-pipe backpressure remains lossless, and drain expiry escalates through
 TERM to KILL before the broker is reaped. At shutdown a logger that waits to be
 retried gets one last start, because its pipe may still hold output; one that has
 failed, or fails that start, counts as down, so shutdown does not spend grace
-periods waiting for a process that does not exist.
+periods waiting for a process that does not exist. Output that no logger has read by
+then is lost, unless a process the logger left behind still reads it. Its size is written to the supervisor's standard error:
+`logging ended with N bytes of output that the logger had not read`. A daemonized
+supervisor has no such stream; `status` shows a logger that gave up, but not one
+that runs without reading.
 
 ### Direct commands and precedence
 
@@ -794,7 +817,8 @@ installer creates once. The portable user root is
 `$HOME/.immortal`. `immortaldir` defaults to the platform system root.
 `immortalctl` automatically discovers both roots, while `--runtime-scope
 system|user` narrows automatic discovery and an explicit `--runtime-dir` or
-`IMMORTAL_SDIR` selects exactly one custom root.
+`IMMORTAL_SDIR` selects exactly one custom root. A `--runtime-scope` on the
+command line outranks `IMMORTAL_SDIR`.
 [FHS `/run`](https://specifications.freedesktop.org/fhs/latest/run.html)
 
 The Linux and FreeBSD system runtime roots are ephemeral state and must be
@@ -838,8 +862,8 @@ Failure to resolve an optional user home is isolated in the same way, so system
 discovery still proceeds. An account whose home does not exist simply has no
 user services.
 Status output includes `system`, `user`, or `custom` scope. Identical names from
-both automatic roots remain visible for all-status output, but a named mutation
-is rejected as ambiguous until `--runtime-scope` selects one root.
+both automatic roots remain visible for all-status output, but a command that
+names the service, `status` included, is rejected as ambiguous until `--runtime-scope` selects one root.
 
 The server authorizes only root or the socket owner using native Unix peer
 credentials on Linux, macOS, and FreeBSD. An unauthorized peer is answered with
@@ -856,7 +880,7 @@ Status responses use a typed bounded binary payload rather than an
 interpolated string or privileged JSON parser. The payload carries supervisor
 and main PID, desired and observed state, readiness, uptime/down time, start and
 failure counters, last result, backoff, logger health, and argv, which is exact up to 1024 arguments and
-32 KiB and is cut with a final `…` beyond that. When a
+32 KiB. Beyond that it is cut, and ends with `…` and a checksum of the whole argv. When a
 start fails before the program runs, the payload also carries the stage of
 process creation that failed, how it failed, and the operating-system error;
 while a logger stage is not healthy it carries that logger's most recent
@@ -901,22 +925,24 @@ for Ready, stop for Down, restart for a different Ready generation, and once
 for a generation to appear and then return Down. A job may start and end
 between two polls; the start counter shows that it ran, which completes a
 start, restart, or once as well, also under `policy: always` when the job exited
-with status 0. Starting a paused service ends at once with the advice to continue
-it. If the supervisor settles in `failed` or
+with status 0. Starting a paused service ends at once with the advice how to
+continue it. If the supervisor settles in `failed` or
 `exited`, or the service is down because its program could not be executed or
 did not become ready, the goal can no longer be reached, so the client stops
 waiting and reports an `unavailable` failure with that last status instead of
 running out the deadline and reporting a retryable one. An operation that is
 still under way at the deadline has the result `timeout` and shows the last
-status, with the cause of a failed start. Neither settled state
+status, with the cause of a failed start. So has one that was never answered,
+unless one last look shows its goal reached; its message does not say that the
+request was accepted, because nobody knows. Neither settled state
 runs a child, so a stop goal is treated as reached. Halt/exit complete when
 their owned control socket disappears. A descriptor-tracked service answers
 stop, restart, halt, and reload only after its hook and lifetime wait, so the
 reply to a mutation is awaited for the same `--timeout`, and never for less
-than five seconds; the wait that follows gets what is left of it. The status
-probe before a mutation, the connect, and the request write keep their own
-five-second deadlines, so `--timeout` bounds the lifecycle wait, not the whole
-command. `--no-wait` returns once that reply arrives. `immortaldir` awaits a
+than five seconds; the wait that follows gets what is left of it, and at least
+one second. The status probe before a mutation has five seconds of its own, so
+one service takes at most `--timeout` and six seconds more, with a `--timeout` of
+at least five. `--no-wait` returns once that reply arrives. `immortaldir` awaits a
 mutation's reply for its fixed lifecycle deadline. The outer deadline bounds
 polling and each generation comparison remains race-safe.
 
@@ -944,13 +970,15 @@ waiting` to standard error at most once a minute. A logger start the broker does
 not confirm in time is the exception: it counts as a failed logger start, so a
 long stall can use up a finite `logger_restart.max_retries`. A daemonized supervisor sends
 standard error to `/dev/null`, so the message is visible only in the
-foreground or under a service manager that keeps the stream. Only a broker
+foreground or under a service manager that keeps the stream. Nor does a supervisor
+wait for a reader: a message that cannot be written there within a quarter of a
+second is dropped. Only a broker
 that died, or a protocol or ownership violation, ends supervision. A
 supervisor told to halt or exit keeps bounded waits so shutdown cannot hang,
 and at startup the broker must still report ready within its bound.
 
 `immortaldir` reconciles a definitions directory. `--scan-interval SECONDS`
-(default `30`) bounds the delay between complete scans, `--max-concurrent-starts
+(default `30`, at most one year) bounds the delay between complete scans, `--max-concurrent-starts
 COUNT` (`IMMORTAL_MAX_CONCURRENT_STARTS`) bounds supervisors launched
 concurrently within one dependency wave, and `--supervisor-binary PATH`
 (`IMMORTAL_BIN`, default `immortal`) selects the executable used to launch new
@@ -990,14 +1018,16 @@ and later and kqueue on older releases, so build on the oldest release you
 deploy to. Only changes count as hints; opening or reading a definition does
 not. Hints are nonrecursive and debounced for 250 ms before a complete scan.
 Saturated/coalesced event delivery is safe
-because a complete scan runs at startup and every 30 seconds regardless of
-notifications. A definitions directory that is removed and created again is
-found by that scan and watched from then on. If the new one is empty, as when
-its filesystem is not mounted, the services are left as they are and every scan
+because a complete scan runs at startup and at every `--scan-interval`, 30
+seconds by default, regardless of notifications. A definitions directory that is removed and created again is
+found by that scan and watched from then on, and so is the one a symbolic link above it
+leads to after the link was switched to another release. The directory itself must not
+be a link. If the new one holds no valid
+definition, as when its filesystem is not mounted, the services are left as they are and every scan
 says so, also after `immortaldir` was started again. To remove them all, delete
 the definitions from the directory itself. To accept the new directory, put any
-definition into it, which may have `enabled: false`. A continuous `--dry-run`
-treats an empty or missing directory the same way.
+valid definition into it, which may have `enabled: false`. A continuous `--dry-run`
+treats such a directory, or a missing one, the same way.
 
 `immortaldir` can reconcile once or continuously. The definitions directory is
 a trust boundary: whoever can write there chooses the command, user, and
@@ -1006,7 +1036,8 @@ that is not group or world writable and is owned by `root` or the effective
 user. A directory failing any of those checks is rejected before the scan, not
 reported as a per-file problem. The scan is bounded, and when a directory holds
 more definitions than the limit allows, the lexicographically first ones are
-kept and the rest are reported; the surviving set does not depend on directory
+kept and the rest are skipped, the first 16 by name and the others as a count; a
+service that already runs stays. The surviving set does not depend on directory
 enumeration order, so repeated passes agree instead of flapping services. It
 creates one dedicated
 launcher broker before Tokio, publishes normalized launch snapshots in an
@@ -1036,7 +1067,8 @@ One `immortaldir` at a time manages a runtime root; a second one, also with
 than the service it belongs to: it is reported, and a supervisor that runs is
 replaced because nothing tells what it runs. When `.definitions` is removed
 under a running `immortaldir`, it exits `75` for its init system to start it
-again. A definition whose name would make the control
+again. A service that was being replaced at that moment stays down until then, or,
+when the directory only became unreadable, until a scan can use it again. A definition whose name would make the control
 socket path too long is reported as invalid. `--dry-run` performs the same bounded scan, change
 comparison, and dependency planning without opening a broker or touching
 runtime state, so it withholds the start of a service whose requirement is
@@ -1063,7 +1095,17 @@ healthy supervisor, stops an enabled supervisor when the definition becomes
 disabled, relaunches on re-enable, preserves an operator-requested Down state
 across configuration changes, also while that stop is still under way, and says
 once that the change waits, and halts a supervisor only after stable
-deletion, starting nothing for a definition that is missing meanwhile. A failed service retains one typed pending mutation for a later scan
+deletion, starting nothing for a definition that is missing meanwhile.
+A renamed definition is a deletion and a new service: while the old name still runs, a
+start or replacement with the same command is withheld and reported, and made once that
+deletion is confirmed, so a rename does not run the service twice. The old name is then stopped even
+if the new one cannot start, as when it requires a service that is not ready; do not change
+requirements and the name together. An invalid file still counts as present, so one under
+the old name keeps its service beside the new one. Replacements are made one after
+the other, so two services that exchange a port or a lock need a restart policy that
+retries; under `restart: never` the one that found it taken stays down. A disabled service
+that an operator starts through its supervisor stays up until it is stopped or that
+supervisor ends. A failed service retains one typed pending mutation for a later scan
 without blocking independent services in the current scan. A `requires:` target
 which is missing, disabled, or part of a dependency cycle does not stop the
 pass: the affected service and everything that transitively requires it are
@@ -1081,7 +1123,12 @@ service down. An operator's stop of a service that still waits for its turn is
 respected. The new launch snapshot is written, and the supervisor binary, the
 programs of the definition, its account, and its PID file directories are
 checked, before the old supervisor is halted, so a full disk or a missing program
-leaves the service running. Programs are looked up in the `PATH` of
+leaves the service running. If the finished snapshot can then not be given its
+name, the new supervisor is launched from it all the same, and the failure is
+reported. A program counts as there when it is a file that `immortaldir` itself
+could execute. Whether the service's account may, or whether a script's interpreter
+exists, shows only at its start, after the old supervisor has ended. Should the records beside it not be writable either, the next
+`immortaldir` may replace that supervisor once more. Programs are looked up in the `PATH` of
 `immortaldir`; `--dry-run` and `--check-config` do not look for them, because
 theirs may be another. A change of only `requires` or `exit_when_done`,
 which a supervisor never sees, restarts nothing. Independent checked starts run
@@ -1136,7 +1183,7 @@ Help and version exit with `0`. Every executable uses a shared BSD
 |---:|---|
 | 0 | success |
 | 64 | wrong command line |
-| 65 | malformed data or protocol |
+| 65 | malformed data or protocol, or a request that the service does not allow in its state or mode |
 | 66 | missing `--config` file or service |
 | 69 | unavailable capability or supervisor |
 | 70 | internal invariant/software failure |

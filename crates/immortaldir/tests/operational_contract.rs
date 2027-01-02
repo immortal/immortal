@@ -161,7 +161,11 @@ fn run_manager(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let action = DirectoryAction {
         directory,
         runtime_directory,
-        scan_interval_seconds: 30,
+        // A number in place of `--once`, for what only a periodic scan finds.
+        scan_interval_seconds: arguments
+            .get(4)
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(30),
         supervisor_binary: std::env::current_exe()?,
         launch_concurrency: LaunchConcurrency::new(2)?,
         once: arguments.get(4).map(String::as_str) == Some("--once"),

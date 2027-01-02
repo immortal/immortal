@@ -13,7 +13,8 @@ use immortal_core::{
 
 use super::super::{
     ActionError, Initial, RuntimeDiscovery, RuntimeOrigin, RuntimeScope, ScopedService,
-    WaitOutcome, discovery_roots_with, operation_outcome, supervisor_has_gone, timed_out,
+    WaitOutcome, discovery_roots_with, timed_out,
+    waiting::{operation_outcome, supervisor_has_gone},
 };
 
 fn down_after(starts: u64, last_result: LastResult) -> StatusSnapshot {

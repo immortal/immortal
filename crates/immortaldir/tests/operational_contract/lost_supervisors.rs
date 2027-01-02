@@ -121,7 +121,8 @@ async fn run(
     wait_for_service_absence(runtime, "other").await?;
 
     // A service that gave up is disabled at once.
-    let failing = "version: 2\ncommand: [/bin/false]\nrestart:\n  limits:\n    max_retries: 0\n";
+    let failing =
+        "version: 2\ncommand: [/usr/bin/false]\nrestart:\n  limits:\n    max_retries: 0\n";
     fs::write(definitions.join("api.yml"), failing)?;
     let given_up = reconcile::execute_with_endpoint(&action, Some(pass()?)).await;
     wait_for_service_state(runtime, "api", ServiceState::Failed)

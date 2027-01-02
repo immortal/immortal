@@ -22,8 +22,14 @@ does not read its configuration.
   their directory.
 - One `immortaldir` at a time may manage a runtime directory; a second one exits
   with `75`.
+- A renamed definition starts under its new name only after the old one is
+  confirmed deleted, at the second scan.
+- Values in `environment` reach the service exactly as they are written. Unquoted
+  `NO`, `010`, or `1.0` is no longer read as a YAML boolean or number first.
 - One argument or environment entry may hold at most 131071 bytes, which is what
   Linux can execute.
+- A definition whose log and PID file, or whose two PID files, are one file is
+  refused, also when a symbolic link leads from one to the other.
 - Quoted numbers and booleans are rejected where the schema expects a number or
   a boolean.
 

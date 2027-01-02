@@ -164,6 +164,13 @@ impl ExecutionContext {
                 || self.machine.state().live_generation().is_none())
     }
 
+    /// Whether a hook or a detach is still to be answered. Nothing new starts
+    /// and supervision does not end before: a stop hook can outlive a failed
+    /// start, and a service can end before the broker releases it.
+    pub(super) const fn request_under_way(&self) -> bool {
+        self.lifecycle.is_some() || self.pending_detach.is_some()
+    }
+
     /// Whether the lifecycle hook's own deadline has passed.
     pub(super) fn lifecycle_deadline_due(&self) -> bool {
         is_due(

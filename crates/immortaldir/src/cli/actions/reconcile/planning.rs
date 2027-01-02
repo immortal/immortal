@@ -9,6 +9,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
 use immortal_core::{
     config::ServiceConfig,
     reconcile::{DefinitionSnapshots, ReconcileAction, record_is_damaged},
@@ -87,6 +89,30 @@ pub(super) fn launch_form(config: &ServiceConfig) -> ServiceConfig {
     launched.requires.clear();
     launched.restart.exit_when_done = false;
     launched
+}
+
+/// Services that run although their definition is missing, by their command.
+///
+/// The command alone is compared, because a definition is often edited as it is
+/// renamed. Two that are unrelated but share it only cost the new one a scan.
+#[derive(Default)]
+pub(super) struct MovingServices(BTreeMap<Vec<String>, String>);
+
+impl MovingServices {
+    /// Add a service with its command as a supervisor reports it.
+    pub(super) fn insert(&mut self, name: &str, reported: Vec<String>) {
+        self.0.entry(reported).or_insert_with(|| name.to_owned());
+    }
+
+    /// The service that runs the command of `desired`.
+    pub(super) fn origin(&self, desired: &ServiceConfig) -> Option<&str> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.0
+            .get(&reported_command(&desired.command))
+            .map(String::as_str)
+    }
 }
 
 /// What is known about the configuration of a service at its first scan.

@@ -6,7 +6,13 @@
 //! again; a one-shot pass told to end left its service halted; and a change made
 //! while an operator's stop was still under way started the service again.
 
-use std::{error::Error, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    error::Error,
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    process::Command,
+};
 
 use immortal_core::{
     control::Operation,
@@ -22,6 +28,8 @@ use super::{
 };
 
 const SERVICES: [&str; 3] = ["a-fast", "b-slow", "c-slow"];
+/// Another name given to the definition of the first one.
+const RENAMED: &str = "0-renamed";
 
 /// The definitions of one contract run. Each service takes its version as the
 /// first argument; a slow one needs two seconds to stop.
@@ -41,6 +49,17 @@ impl Fixture<'_> {
             format!("version: 2\ncommand: [{}, {version}]\n", script.display()),
         )?;
         fs::rename(staged, self.definitions.join(format!("{name}.yml")))
+    }
+
+    /// Begin one pass over the directory.
+    fn pass(&self) -> Result<TestProcess, Box<dyn Error>> {
+        Ok(TestProcess {
+            child: Command::new(std::env::current_exe()?)
+                .arg("--manager")
+                .args([self.definitions, self.runtime])
+                .arg("--once")
+                .spawn()?,
+        })
     }
 
     async fn version(&self, name: &str) -> Result<Option<String>, Box<dyn Error>> {
@@ -89,7 +108,7 @@ pub(super) fn prove_replacements(root: &Path) -> Result<(), Box<dyn Error>> {
     let result = tokio.block_on(run(&fixture));
     let cleanup = tokio.block_on(async {
         let mut first_failure = Ok(());
-        for name in SERVICES {
+        for name in SERVICES.into_iter().chain([RENAMED]) {
             let halted = halt_if_present(&runtime, name).await;
             if first_failure.is_ok() {
                 first_failure = halted;
@@ -135,13 +154,7 @@ async fn run(fixture: &Fixture<'_>) -> Result<(), Box<dyn Error>> {
     // A one-shot pass does the same, and fails because work is left.
     wait_for_ready_command(runtime, "b-slow", "v3").await?;
     fixture.define("b-slow", "v4")?;
-    let mut once = TestProcess {
-        child: Command::new(&executable)
-            .arg("--manager")
-            .args([definitions, runtime])
-            .arg("--once")
-            .spawn()?,
-    };
+    let mut once = fixture.pass()?;
     wait_for_service_state(runtime, "b-slow", ServiceState::Stopping).await?;
     let process = ProcessId::try_from(i32::try_from(once.child.id())?)?;
     signal(SignalTarget::Process(process), ProcessSignal::Terminate)?;
@@ -176,20 +189,141 @@ async fn run(fixture: &Fixture<'_>) -> Result<(), Box<dyn Error>> {
     wait_for_ready_command(runtime, "a-fast", "v5").await?;
     for definition in [
         "version: 2\ncommand: [immortal-no-such-program]\n",
-        "version: 2\ncommand: [/bin/true]\nuser: immortal-no-such-user\n",
-        "version: 2\ncommand: [/bin/true]\npid_files: {main: /immortal-no-such-directory/pid}\n",
+        "version: 2\ncommand: [/immortal-no-such-directory/program]\n",
+        "version: 2\ncommand: [/etc/passwd]\n",
+        "version: 2\ncommand: [/usr/bin]\n",
+        "version: 2\ncommand: [/usr/bin/true]\nlogger: [/immortal-no-such-directory/logger]\n",
+        "version: 2\ncommand: [/usr/bin/true]\npost_exit: {command: [/etc/passwd], timeout_seconds: 1}\n",
+        "version: 2\ncommand: [/usr/bin/true]\nuser: immortal-no-such-user\n",
+        "version: 2\ncommand: [/usr/bin/true]\npid_files: {main: /immortal-no-such-directory/pid}\n",
     ] {
         fs::write(definitions.join("a-fast.yml"), definition)?;
         wait_for_reconciliation_window().await;
         wait_for_ready_command(runtime, "a-fast", "v5").await?;
     }
+    // A program is looked for from the working directory of its service.
+    fs::write(
+        definitions.join("a-fast.yml"),
+        format!(
+            "version: 2\ncommand: [./a-fast, v7]\nworking_directory: {}\n",
+            fixture.root.display()
+        ),
+    )?;
+    wait_for_ready_command(runtime, "a-fast", "v7").await?;
+    // Regression: when the new snapshot could not be put in place, the old
+    // supervisor had already ended and no new one was launched.
+    let snapshot = runtime.join(".definitions/a-fast.launch.yml");
+    fs::remove_file(&snapshot)?;
+    fs::create_dir(&snapshot)?;
+    fixture.define("a-fast", "v6")?;
+    wait_for_ready_command(runtime, "a-fast", "v6").await?;
+    fs::remove_dir(&snapshot)?;
+    // Disabling it still works, although it could not run like this.
+    fs::write(
+        definitions.join("a-fast.yml"),
+        "version: 2\nenabled: false\ncommand: [/bin/true]\npid_files: {main: /tmp}\n",
+    )?;
+    wait_for_service_state(runtime, "a-fast", ServiceState::Down).await?;
+    fixture.define("a-fast", "v5")?;
+    wait_for_ready_command(runtime, "a-fast", "v5").await?;
     // The change that waited is applied by the first scan that finds the
     // service wanted again.
     set_desired_state(runtime, "c-slow", Operation::Start).await?;
     fixture.define("c-slow", "v5")?;
     wait_for_ready_command(runtime, "c-slow", "v5").await?;
     manager.terminate()?;
-    prove_an_emptied_directory_deletes_nothing(fixture, &executable).await
+    prove_a_renamed_service_runs_once(fixture).await?;
+    prove_an_emptied_directory_deletes_nothing(fixture).await?;
+    prove_a_switched_release_is_followed(fixture, &executable).await
+}
+
+/// Regression: the definitions were read from where a link above them led when the
+/// manager started, so a release it was switched to later never ran.
+async fn prove_a_switched_release_is_followed(
+    fixture: &Fixture<'_>,
+    executable: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let current = fixture.root.join("current");
+    let release = |version: &str| -> std::io::Result<()> {
+        let definitions = fixture.root.join(version).join("definitions");
+        fs::create_dir_all(&definitions)?;
+        fs::set_permissions(&definitions, fs::Permissions::from_mode(0o755))?;
+        let script = fixture.root.join("a-fast");
+        fs::write(
+            definitions.join("a-fast.yml"),
+            format!("version: 2\ncommand: [{}, {version}]\n", script.display()),
+        )?;
+        let staged = fixture.root.join("next");
+        symlink(version, &staged)?;
+        fs::rename(staged, &current)
+    };
+    release("v8")?;
+    let definitions = current.join("definitions");
+    let mut manager = TestProcess {
+        child: Command::new(executable)
+            .arg("--manager")
+            .args([&definitions, fixture.runtime])
+            .arg("1")
+            .spawn()?,
+    };
+    for version in ["v8", "v9", "v10"] {
+        release(version)?;
+        wait_for_ready_command(fixture.runtime, "a-fast", version).await?;
+    }
+    manager.terminate()
+}
+
+/// Regression: a renamed definition was started at once, while the service kept
+/// running under its old name until the deletion of that was confirmed.
+async fn prove_a_renamed_service_runs_once(fixture: &Fixture<'_>) -> Result<(), Box<dyn Error>> {
+    for (from, to) in [("a-fast", RENAMED), (RENAMED, "a-fast")] {
+        let file = |name: &str| fixture.definitions.join(format!("{name}.yml"));
+        fs::rename(file(from), file(to))?;
+        if fixture.pass()?.wait_for_success("renaming pass").is_ok() {
+            return Err("a withheld start was not reported".into());
+        }
+        fixture.expect_version(from, "v5").await?;
+        if supervisor_is_active(&fixture.runtime.join(to))? {
+            return Err(format!("`{to}` was started beside `{from}`").into());
+        }
+        fixture.pass()?.wait_for_success("confirming pass")?;
+        if supervisor_is_active(&fixture.runtime.join(from))? {
+            return Err(format!("`{from}` was kept beside `{to}`").into());
+        }
+        wait_for_ready_command(fixture.runtime, to, "v5").await?;
+    }
+    // Regression: nor does it run twice when it is renamed over another service,
+    // edited as well, and the record of the old name is damaged.
+    let file = |name: &str| fixture.definitions.join(format!("{name}.yml"));
+    let mut definition = fs::read_to_string(file("a-fast"))?;
+    fs::write(file(RENAMED), definition.replace("v5", "other"))?;
+    fixture
+        .pass()?
+        .wait_for_success("pass over another service")?;
+    wait_for_ready_command(fixture.runtime, RENAMED, "other").await?;
+    fs::write(
+        fixture.runtime.join(".definitions/a-fast.applied.yml"),
+        "broken\n",
+    )?;
+    definition.push_str("environment: {EDITED: 'yes'}\n");
+    fs::write(file("a-fast"), definition)?;
+    fs::rename(file("a-fast"), file(RENAMED))?;
+    if fixture.pass()?.wait_for_success("overwriting pass").is_ok() {
+        return Err("a withheld replacement was not reported".into());
+    }
+    fixture.expect_version("a-fast", "v5").await?;
+    fixture.expect_version(RENAMED, "other").await?;
+    fixture.pass()?.wait_for_success("replacing pass")?;
+    wait_for_ready_command(fixture.runtime, RENAMED, "v5").await?;
+    if supervisor_is_active(&fixture.runtime.join("a-fast"))? {
+        return Err("the overwritten name runs beside the old one".into());
+    }
+    fs::rename(file(RENAMED), file("a-fast"))?;
+    if fixture.pass()?.wait_for_success("pass back").is_ok() {
+        return Err("a withheld start was not reported".into());
+    }
+    fixture.pass()?.wait_for_success("confirming pass back")?;
+    wait_for_ready_command(fixture.runtime, "a-fast", "v5").await
 }
 
 /// Regression: only a running manager knew which directory had held the
@@ -197,26 +331,29 @@ async fn run(fixture: &Fixture<'_>) -> Result<(), Box<dyn Error>> {
 /// beside a filesystem that is not mounted, deleted every service.
 async fn prove_an_emptied_directory_deletes_nothing(
     fixture: &Fixture<'_>,
-    executable: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    let pass = || -> std::io::Result<TestProcess> {
-        Ok(TestProcess {
-            child: Command::new(executable)
-                .arg("--manager")
-                .args([fixture.definitions, fixture.runtime])
-                .arg("--once")
-                .spawn()?,
-        })
-    };
     fs::rename(fixture.definitions, fixture.root.join("unmounted"))?;
     fs::create_dir(fixture.definitions)?;
     fs::set_permissions(fixture.definitions, fs::Permissions::from_mode(0o755))?;
     // A damaged record of the directory is no reason to trust the empty one.
-    for pass_number in 0..5 {
-        if pass_number == 2 {
-            fs::write(fixture.runtime.join(".definitions/directory.state"), [0xff])?;
+    // Regression: neither is one that cannot be used for its long name, nor are
+    // services forgotten of which only the names are known.
+    let unusable = fixture.definitions.join(format!("{}.yml", "x".repeat(100)));
+    let records = fixture.runtime.join(".definitions");
+    for pass_number in 0..11 {
+        match pass_number {
+            2 => fs::write(records.join("directory.state"), [0xff])?,
+            5 => fs::write(&unusable, "version: 2\ncommand: [/bin/sleep, '1']\n")?,
+            8 => {
+                fs::remove_file(&unusable)?;
+                for name in SERVICES {
+                    fs::write(records.join(format!("{name}.applied.yml")), "broken\n")?;
+                }
+            }
+            _ => {}
         }
-        if pass()?
+        if fixture
+            .pass()?
             .wait_for_success("pass over an empty directory")
             .is_ok()
         {
@@ -231,7 +368,9 @@ async fn prove_an_emptied_directory_deletes_nothing(
         "version: 2\nenabled: false\ncommand: [/bin/true]\n",
     )?;
     for _pass in 0..2 {
-        pass()?.wait_for_success("pass over the accepted directory")?;
+        fixture
+            .pass()?
+            .wait_for_success("pass over the accepted directory")?;
     }
     if supervisor_is_active(&fixture.runtime.join("a-fast"))? {
         return Err("a service without a definition was kept".into());
