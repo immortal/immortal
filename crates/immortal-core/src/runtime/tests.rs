@@ -16,9 +16,9 @@ use tokio::net::UnixListener;
 use super::{
     CONTROL_SOCKET_NAME, DiscoveryProblemKind, MAX_CONTROL_SOCKET_PATH_BYTES, RuntimeOwner,
     SUPERVISOR_LOCK_NAME, SupervisorLock, discover, discover_live, discover_user,
-    discover_with_owner, lock_within, owned_by_another_user, prepare_user_service_directory_at,
-    runtime_root_from_home, runtime_root_from_home_for_owner, supervisor_is_active,
-    system_runtime_root,
+    discovery::discover_with_owner, lock_within, owned_by_another_user,
+    prepare_user_service_directory_at, runtime_root_from_home, runtime_root_from_home_for_owner,
+    supervisor_is_active, system_runtime_root,
 };
 use crate::test_directory::TestDirectory;
 

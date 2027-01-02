@@ -3,7 +3,6 @@ test 899 crates/immortal-core/src/control/tests.rs
 production 502 crates/immortal-core/src/logging/rotation.rs
 production 700 crates/immortal-core/src/reconcile/snapshots.rs
 test 833 crates/immortal-core/src/reconcile/tests.rs
-production 721 crates/immortal-core/src/runtime.rs
 test 909 crates/immortal-core/tests/broker_retiring_group_contract.rs
 production 730 crates/immortaldir/src/cli/actions/reconcile.rs
 test 953 crates/immortaldir/tests/operational_contract.rs
