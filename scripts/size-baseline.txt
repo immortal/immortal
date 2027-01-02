@@ -16,8 +16,6 @@ production 721 crates/immortal-core/src/runtime.rs
 inline-test 251 crates/immortal-core/src/watch.rs
 test 909 crates/immortal-core/tests/broker_retiring_group_contract.rs
 inline-test 432 crates/immortal/src/cli/commands/mod.rs
-test 827 crates/immortal/tests/controlled_contract/main.rs
-test 985 crates/immortal/tests/foreground_contract.rs
 production 548 crates/immortalctl/src/cli/actions/control.rs
 test 829 crates/immortalctl/src/cli/actions/control/tests.rs
 inline-test 331 crates/immortalctl/src/cli/commands/mod.rs

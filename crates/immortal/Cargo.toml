@@ -34,7 +34,7 @@ path = "tests/unread_output_contract.rs"
 
 [[test]]
 name = "foreground_contract"
-path = "tests/foreground_contract.rs"
+path = "tests/foreground_contract/main.rs"
 harness = false
 
 [[test]]
