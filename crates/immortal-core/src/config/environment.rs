@@ -16,11 +16,12 @@ use std::{
     collections::BTreeMap,
     fs::{self, Metadata, OpenOptions},
     io::{self, BufRead, BufReader, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
 use super::error::ConfigError;
+use crate::platform::entry_changed;
 
 /// Maximum number of entries inspected in one direct-command environment directory.
 pub const MAX_ENVIRONMENT_DIRECTORY_ENTRIES: usize = 4_096;
@@ -222,21 +223,11 @@ fn invalid_environment_input(path: &Path, message: impl Into<String>) -> ConfigE
 }
 
 fn environment_directory_changed(before: &Metadata, after: &Metadata) -> bool {
-    !same_file_identity(before, after)
-        || before.len() != after.len()
-        || before.modified().ok() != after.modified().ok()
-        || !after.is_dir()
+    entry_changed(before, after) || !after.is_dir()
 }
 
 fn environment_file_changed(before: &Metadata, after: &Metadata) -> bool {
-    !same_file_identity(before, after)
-        || before.len() != after.len()
-        || before.modified().ok() != after.modified().ok()
-        || !after.is_file()
-}
-
-fn same_file_identity(left: &Metadata, right: &Metadata) -> bool {
-    left.dev() == right.dev() && left.ino() == right.ino()
+    entry_changed(before, after) || !after.is_file()
 }
 
 /// Whether `key` is an acceptable environment-variable name.

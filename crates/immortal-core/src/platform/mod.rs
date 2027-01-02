@@ -1,5 +1,7 @@
 //! Operating-system integration points supported by immortal.
 
+use std::{fs::Metadata, os::unix::fs::MetadataExt};
+
 mod account;
 
 pub(crate) use account::resolve as resolve_account;
@@ -15,19 +17,11 @@ pub(crate) fn exec_limit() -> std::io::Result<Option<usize>> {
     Ok(limit.and_then(|limit| usize::try_from(limit).ok()))
 }
 
-#[cfg(target_os = "freebsd")]
-pub mod freebsd;
 #[cfg(target_os = "linux")]
-pub mod linux;
-#[cfg(target_os = "macos")]
-pub mod macos;
+mod linux;
 
-#[cfg(target_os = "freebsd")]
-pub(crate) use freebsd::file_identity;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{MAX_SYMBOLIC_LINKS, exec_limit, file_identity};
-#[cfg(target_os = "macos")]
-pub(crate) use macos::file_identity;
+pub(crate) use linux::{MAX_SYMBOLIC_LINKS, exec_limit};
 
 /// Time since the system started, by a clock that nobody sets and that goes on
 /// while the machine sleeps. Only differences between two readings mean anything.
@@ -53,6 +47,17 @@ impl FileIdentity {
     pub(crate) const fn new(device: u64, inode: u64) -> Self {
         Self { device, inode }
     }
+
+    pub(crate) fn of(metadata: &Metadata) -> Self {
+        Self::new(metadata.dev(), metadata.ino())
+    }
+}
+
+/// Whether a path names another entry than `before`, or the same one changed.
+pub(crate) fn entry_changed(before: &Metadata, after: &Metadata) -> bool {
+    FileIdentity::of(before) != FileIdentity::of(after)
+        || before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
 }
 
 impl std::fmt::Display for FileIdentity {

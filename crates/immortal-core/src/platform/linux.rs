@@ -1,10 +1,8 @@
 //! Linux-specific process and filesystem integration.
 
-use std::{fs::Metadata, io, os::linux::fs::MetadataExt};
+use std::io;
 
 use nix::sys::resource::{Resource, getrlimit};
-
-use super::FileIdentity;
 
 /// How many symbolic links the system follows in one path.
 pub(crate) const MAX_SYMBOLIC_LINKS: usize = 40;
@@ -15,8 +13,4 @@ pub(crate) fn exec_limit() -> io::Result<Option<usize>> {
     let (stack, _hard) = getrlimit(Resource::RLIMIT_STACK)?;
     let limit = (stack / 4).clamp(128 * 1024, 6 * 1024 * 1024);
     Ok(usize::try_from(limit).ok())
-}
-
-pub(crate) fn file_identity(metadata: &Metadata) -> FileIdentity {
-    FileIdentity::new(metadata.st_dev(), metadata.st_ino())
 }

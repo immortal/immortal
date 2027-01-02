@@ -33,7 +33,7 @@ use self::{
 use super::LoggingError;
 use crate::{
     config::FileLogConfig,
-    platform::{MAX_SYMBOLIC_LINKS, file_identity},
+    platform::{FileIdentity, MAX_SYMBOLIC_LINKS},
 };
 
 mod age;
@@ -382,7 +382,7 @@ impl RotatingFile {
     /// on to the file already held, unless that was removed.
     pub fn follow_live_file(&mut self) {
         let reopened = match (fs::metadata(&self.path), self.file.metadata()) {
-            (Ok(named), Ok(held)) if file_identity(&named) == file_identity(&held) => {
+            (Ok(named), Ok(held)) if FileIdentity::of(&named) == FileIdentity::of(&held) => {
                 self.bytes_written = named.len();
                 self.unreachable = false;
                 return;
@@ -499,7 +499,7 @@ impl RotatingFile {
         // The sync can take long enough for another adapter of the same file
         // to rotate it first; renaming would then archive its new file.
         let held = self.file.metadata()?;
-        if file_identity(&fs::metadata(&self.path)?) != file_identity(&held) {
+        if FileIdentity::of(&fs::metadata(&self.path)?) != FileIdentity::of(&held) {
             self.follow_live_file();
             return Ok(());
         }

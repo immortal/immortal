@@ -4,10 +4,12 @@ use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+use crate::platform::FileIdentity;
 
 static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
@@ -15,8 +17,7 @@ static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 pub(crate) struct OwnedPidFile {
     path: PathBuf,
-    device: u64,
-    inode: u64,
+    identity: FileIdentity,
 }
 
 impl OwnedPidFile {
@@ -48,8 +49,7 @@ impl OwnedPidFile {
         // Owned from here on, so a failed sync does not leave the file behind.
         let published = Self {
             path: path.to_owned(),
-            device: metadata.dev(),
-            inode: metadata.ino(),
+            identity: FileIdentity::of(&metadata),
         };
         sync_directory(parent)?;
         Ok(published)
@@ -59,8 +59,7 @@ impl OwnedPidFile {
         fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
             !metadata.file_type().is_symlink()
                 && metadata.is_file()
-                && metadata.dev() == self.device
-                && metadata.ino() == self.inode
+                && FileIdentity::of(&metadata) == self.identity
         })
     }
 }

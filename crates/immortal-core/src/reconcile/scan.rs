@@ -28,7 +28,7 @@ use std::{
 use super::limits::ScanLimits;
 use crate::{
     config::{ConfigError, MAX_CONFIG_BYTES, ServiceConfig, parse_bytes_at, validate_host},
-    platform::{FileIdentity, file_identity},
+    platform::{FileIdentity, entry_changed},
     runtime::{MAX_CONTROL_SOCKET_PATH_BYTES, control_socket_path_bytes},
     service_name::is_safe_service_name,
 };
@@ -135,7 +135,7 @@ impl DirectoryIdentity {
         if !metadata.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        Ok(Self(file_identity(&metadata), metadata.created().ok()))
+        Ok(Self(FileIdentity::of(&metadata), metadata.created().ok()))
     }
 }
 
@@ -320,7 +320,7 @@ pub fn canonical_definitions_directory(directory: &Path) -> Result<PathBuf, Scan
     }
     let canonical = fs::canonicalize(directory).map_err(ScanError)?;
     let after = fs::metadata(&canonical).map_err(ScanError)?;
-    if !after.is_dir() || file_identity(&before) != file_identity(&after) {
+    if !after.is_dir() || FileIdentity::of(&before) != FileIdentity::of(&after) {
         return Err(ScanError(io::Error::new(
             io::ErrorKind::InvalidInput,
             "definitions directory changed during validation",
@@ -399,12 +399,5 @@ fn read_definition(path: &Path) -> Result<ServiceConfig, ScanProblemKind> {
 }
 
 pub(in crate::reconcile) fn metadata_changed(before: &Metadata, after: &Metadata) -> bool {
-    file_identity(before) != file_identity(after)
-        || before.len() != after.len()
-        || modified(before) != modified(after)
-        || !after.is_file()
-}
-
-fn modified(metadata: &Metadata) -> Option<SystemTime> {
-    metadata.modified().ok()
+    entry_changed(before, after) || !after.is_file()
 }

@@ -19,7 +19,7 @@ use std::{
 use super::{limits::MAX_RECORDED_SERVICES, scan::metadata_changed, tracker::DesiredStateTracker};
 use crate::{
     config::{MAX_CONFIG_BYTES, ServiceConfig, emit_config, parse_record_at},
-    platform::file_identity,
+    platform::FileIdentity,
     service_name::is_safe_service_name,
 };
 
@@ -49,7 +49,7 @@ impl ManagerLock {
     #[must_use]
     pub fn is_current(&self) -> bool {
         match (self.directory.metadata(), fs::symlink_metadata(&self.path)) {
-            (Ok(held), Ok(current)) => file_identity(&held) == file_identity(&current),
+            (Ok(held), Ok(current)) => FileIdentity::of(&held) == FileIdentity::of(&current),
             _ => false,
         }
     }
