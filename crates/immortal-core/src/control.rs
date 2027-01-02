@@ -48,11 +48,6 @@ pub use self::{
 
 #[cfg(test)]
 pub(in crate::control) use self::wire::HEADER_BYTES;
-#[cfg(all(test, unix))]
-pub(in crate::control) use self::{
-    listener::peer_is_authorized,
-    server::{accept_error_is_exhaustion, accept_error_is_transient},
-};
 
 #[cfg(test)]
 mod request_tests;

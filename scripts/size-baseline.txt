@@ -1,4 +1,3 @@
-test 899 crates/immortal-core/src/control/tests.rs
 production 502 crates/immortal-core/src/logging/rotation.rs
 test 833 crates/immortal-core/src/reconcile/tests.rs
 test 909 crates/immortal-core/tests/broker_retiring_group_contract.rs

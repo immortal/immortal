@@ -332,7 +332,7 @@ fn validate_socket_parent(path: &Path) -> io::Result<()> {
 /// request, so a peer cannot assert its own identity. Authorization is
 /// deliberately independent of the socket file mode, which is defense in depth
 /// rather than the check itself.
-pub(in crate::control) const fn peer_is_authorized(peer_uid: u32, owner_uid: u32) -> bool {
+const fn peer_is_authorized(peer_uid: u32, owner_uid: u32) -> bool {
     peer_uid == 0 || peer_uid == owner_uid
 }
 
@@ -362,3 +362,6 @@ fn reject_unauthorized_peer(mut stream: UnixStream, permit: OwnedSemaphorePermit
 fn cleanup_created_socket(path: &Path) {
     let _ignored = fs::remove_file(path);
 }
+
+#[cfg(test)]
+mod tests;

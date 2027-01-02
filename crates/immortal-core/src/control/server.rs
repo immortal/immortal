@@ -95,7 +95,7 @@ const ACCEPT_EXHAUSTION_BACKOFF: Duration = Duration::from_millis(100);
 /// `EMFILE`, `ENFILE`, and `ENOBUFS` have no stable [`io::ErrorKind`] across the
 /// supported platforms and Rust versions, so they are matched on the raw errno.
 #[cfg(unix)]
-pub(super) fn accept_error_is_transient(error: &io::Error) -> bool {
+fn accept_error_is_transient(error: &io::Error) -> bool {
     if matches!(
         error.kind(),
         io::ErrorKind::ConnectionAborted
@@ -110,7 +110,7 @@ pub(super) fn accept_error_is_transient(error: &io::Error) -> bool {
 
 /// Whether an accept failure is a transient resource shortage worth pacing.
 #[cfg(unix)]
-pub(super) fn accept_error_is_exhaustion(error: &io::Error) -> bool {
+fn accept_error_is_exhaustion(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
         Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
@@ -236,3 +236,6 @@ async fn serve_control_connection(
     };
     write_response(connection.stream_mut(), &response).await
 }
+
+#[cfg(test)]
+mod tests;
