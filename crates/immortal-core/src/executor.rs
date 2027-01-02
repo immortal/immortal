@@ -14,7 +14,8 @@
 //! points, `startup` owns control ownership and daemon readiness reporting,
 //! `prepare` owns command and logging materialization, `runtime` owns the main
 //! broker-driven loop, `context` owns mutable lifecycle state, `logger` owns
-//! logger restart and shutdown tiers, `timers` owns deadline transitions,
+//! logger restart and shutdown tiers, `logger_events` owns what the broker
+//! reports about loggers, `timers` owns deadline transitions,
 //! `overdue` owns waiting for a late broker answer instead of giving up,
 //! `readiness` owns readiness failures that arrive while the generation is
 //! paused or a lifecycle hook runs,
@@ -38,6 +39,7 @@ mod foreground;
 mod intake;
 mod lifecycle;
 mod logger;
+mod logger_events;
 mod lost_runtime;
 mod outcome;
 mod overdue;

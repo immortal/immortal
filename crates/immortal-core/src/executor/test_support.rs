@@ -15,10 +15,8 @@ use super::{
     AuxiliaryExecution, BrokerLoggerId, DescriptorExecution, DesiredState, ExecutionContext,
     ExecutorError, Generation, LifecycleExecution, LifecycleHookKind, LifecycleHookState,
     LoggerExecutionState, ProcessBrokerClient, ProcessBrokerError, ProcessCommand, ProcessId,
-    events::{handle_broker_event, handle_logger_event},
-    handle_due_logger_timers,
-    prepare::prepare_execution,
-    timers::cancel_auxiliary,
+    events::handle_broker_event, handle_due_logger_timers, logger_events::handle_logger_event,
+    prepare::prepare_execution, timers::cancel_auxiliary,
 };
 use crate::{
     config::{ServiceConfig, parse_str},
