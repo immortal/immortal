@@ -16,6 +16,8 @@ use std::{
 
 #[cfg(test)]
 pub(super) use self::ledger::{MAX_TRACKER_STATE_BYTES, TRACKER_STATE_FILE};
+pub use self::staged::StagedSnapshot;
+use self::staged::named;
 use super::scan::metadata_changed;
 use crate::{
     config::{MAX_CONFIG_BYTES, ServiceConfig, emit_config, parse_record_at},
@@ -24,6 +26,7 @@ use crate::{
 };
 
 mod ledger;
+mod staged;
 
 const SNAPSHOT_DIRECTORY: &str = ".definitions";
 const DIRECTORY_STATE_FILE: &str = "directory.state";
@@ -58,58 +61,6 @@ impl Drop for ManagerLock {
     fn drop(&mut self) {
         let _ignored = self.directory.unlock();
     }
-}
-
-/// A complete snapshot that is not visible under its name yet, and is removed
-/// again unless it gets published.
-///
-/// It can be read at [`Self::path`] from the beginning, so a supervisor can be
-/// launched with it even when the last step of publishing fails.
-#[derive(Debug)]
-pub struct StagedSnapshot {
-    temporary: PathBuf,
-    destination: PathBuf,
-    directory: PathBuf,
-    published: bool,
-}
-
-impl StagedSnapshot {
-    /// Where the snapshot is now.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        if self.published {
-            &self.destination
-        } else {
-            &self.temporary
-        }
-    }
-
-    /// Give the snapshot its name, replacing an earlier one.
-    ///
-    /// # Errors
-    ///
-    /// Returns a rename or parent-directory sync failure.
-    pub fn publish(&mut self) -> io::Result<()> {
-        fs::rename(&self.temporary, &self.destination)
-            .and_then(|()| {
-                self.published = true;
-                File::open(&self.directory)?.sync_all()
-            })
-            .map_err(|error| named(&self.destination, &error))
-    }
-}
-
-impl Drop for StagedSnapshot {
-    fn drop(&mut self) {
-        if !self.published {
-            let _ignored = fs::remove_file(&self.temporary);
-        }
-    }
-}
-
-/// The same failure, with the path it is about.
-fn named(path: &Path, error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
 /// Whether a record was refused for what it is, rather than for a failure to
