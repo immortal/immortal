@@ -98,13 +98,17 @@ pub(super) fn start_outcome(
 /// One that had given up before the stop stays `failed`, which is as good.
 pub(super) async fn wait_for_down(root: &Path, name: &str) -> Result<(), MutationError> {
     timeout(LIFECYCLE_TIMEOUT, async {
-        while observe(root, name)
-            .await?
-            .is_some_and(|current| !is_stopped(current.state))
-        {
+        loop {
+            let stopped = match observe(root, name).await? {
+                Some(current) => is_stopped(current.state),
+                // It may have lost its socket only, and its service still runs.
+                None => !supervisor_is_active(&root.join(name))?,
+            };
+            if stopped {
+                return Ok(());
+            }
             sleep(LIFECYCLE_POLL_INTERVAL).await;
         }
-        Ok(())
     })
     .await
     .map_err(|_| MutationError::Isolated(ServiceFailureKind::LifecycleTimeout(None)))?

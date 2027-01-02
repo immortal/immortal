@@ -66,6 +66,10 @@ pub(super) async fn apply_stops(
                 }
             }
             Err(MutationError::Isolated(error)) => {
+                // Whatever kept it from being settled, it may be carried out.
+                if !deleting {
+                    operational.unanswered_stops.insert(name.clone());
+                }
                 outcome.failures.push(ServiceFailure::new(&name, error));
             }
             Err(MutationError::RuntimeLost(error)) => {
@@ -143,13 +147,7 @@ async fn apply_one_stop(
         return Ok(());
     };
     if let Some(config) = desired.get(name) {
-        let disabling = match disable(service).await {
-            Ok(disabling) => disabling,
-            Err(error) => {
-                operational.unanswered_stops.insert(name.to_owned());
-                return Err(error.into());
-            }
-        };
+        let disabling = disable(service).await?;
         if matches!(disabling, Disabling::LeftAlone)
             && operational
                 .known

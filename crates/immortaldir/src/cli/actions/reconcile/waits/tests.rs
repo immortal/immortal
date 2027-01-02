@@ -13,8 +13,9 @@ use tokio::time::{Duration, Instant, timeout};
 
 use super::{
     super::errors::{MutationError, ServiceFailureKind},
-    confirm_started, is_stopped, requirement_met, start_outcome,
+    confirm_started, is_stopped, requirement_met, start_outcome, wait_for_down,
 };
+use crate::test_directory::TestDirectory;
 
 fn status(state: ServiceState, starts: u64, last_result: Option<LastResult>) -> StatusSnapshot {
     let mut status = StatusSnapshot::from_machine(&StateMachine::default());
@@ -141,5 +142,23 @@ async fn a_start_wait_ends_at_the_shared_deadline_or_when_the_manager_ends()
         gone?,
         Err(MutationError::Isolated(ServiceFailureKind::SupervisorEnded))
     ));
+    Ok(())
+}
+
+/// Regression: a supervisor whose socket disappeared while it was stopping its
+/// service counted as gone, and the stop as done.
+#[tokio::test]
+async fn a_stop_wait_outlasts_a_lost_socket() -> Result<(), Box<dyn Error>> {
+    let root = TestDirectory::new("reconcile")?;
+    let supervisor = RuntimeOwner::acquire(&root.path().join("api"))?;
+    let held = timeout(
+        Duration::from_millis(300),
+        wait_for_down(root.path(), "api"),
+    )
+    .await;
+    assert!(held.is_err(), "its supervisor still holds the lock");
+    drop(supervisor);
+    let ended = timeout(Duration::from_secs(10), wait_for_down(root.path(), "api")).await?;
+    assert!(matches!(ended, Ok(())));
     Ok(())
 }

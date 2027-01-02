@@ -4,6 +4,9 @@
 //! known to run, what is still to be done, and which stops and changes are
 //! unsettled.
 
+#[cfg(test)]
+mod tests;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -29,8 +32,8 @@ use super::{
 pub(super) struct OperationalState {
     pub(super) known: BTreeMap<String, immortal_core::config::ServiceConfig>,
     pub(super) pending: BTreeMap<String, ReconcileAction>,
-    /// Services whose stop was asked for without an answer. It may still be
-    /// carried out, as by a stop hook slower than the lifecycle deadline.
+    /// Services whose stop is not settled. It may still be carried out, as by a
+    /// stop hook slower than the lifecycle deadline.
     pub(super) unanswered_stops: BTreeSet<String>,
     /// Services whose change was reported to wait for them to run again.
     pub(super) waiting: BTreeSet<String>,
@@ -86,16 +89,19 @@ impl OperationalState {
             };
             let reported = answer
                 .and_then(|response| response.status)
-                .map(|status| status.command)
-                .or_else(|| {
-                    let launched = || snapshots.load_launched(name).ok().flatten();
-                    let recorded = self.known.get(name).cloned().or_else(launched);
-                    recorded
-                        .or_else(|| snapshots.load_applied(name).ok().flatten())
-                        .map(|config| reported_command(&config.command))
-                });
+                .map(|status| status.command);
             if let Some(reported) = reported {
                 moving.insert(name, reported);
+                continue;
+            }
+            // Without an answer any of these may be what runs.
+            let recorded = [
+                self.known.get(name).cloned(),
+                snapshots.load_launched(name).ok().flatten(),
+                snapshots.load_applied(name).ok().flatten(),
+            ];
+            for config in recorded.into_iter().flatten() {
+                moving.insert(name, reported_command(&config.command));
             }
         }
         let mut withheld = Vec::new();

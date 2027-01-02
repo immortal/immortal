@@ -1137,7 +1137,8 @@ once that the change waits, and halts a supervisor only after stable
 deletion, starting nothing for a definition that is missing meanwhile.
 A renamed definition is a deletion and a new service: while the old name still runs, a
 start or replacement with the same command is withheld and reported, and made once that
-deletion is confirmed, so a rename does not run the service twice. The old name is then stopped even
+deletion is confirmed, so a rename does not run the service twice. Only an old supervisor that
+neither answers nor has a record of its command cannot be recognized. The old name is then stopped even
 if the new one cannot start, as when it requires a service that is not ready; do not change
 requirements and the name together. An invalid file still counts as present, so one under
 the old name keeps its service beside the new one. Replacements are made one after

@@ -573,8 +573,8 @@ sends a generation-bound detach request to the broker; only a successful detach
 transitions the supervisor to `Exited`, after which the empty broker is shut
 down and reaped while the service is deliberately reparented to the OS; the
 released group also leaves the retiring set, so shutdown never awaits it.
-A live service with a record in the `.definitions` directory beside its own is
-not detached: a missing supervisor tells `immortaldir` that the service has to be
+A live service that `immortaldir` launched, or that has a record in the
+`.definitions` directory beside its own, is not detached: a missing supervisor tells `immortaldir` that the service has to be
 started, and nothing would tell it of the one left running.
 
 ### Conditions and hooks

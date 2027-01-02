@@ -198,6 +198,15 @@ async fn a_managed_service_cannot_be_detached() -> Result<(), Box<dyn Error>> {
     }
     std::fs::remove_dir_all(&root)?;
     assert_eq!(codes, [None, None, Some(ResponseCode::Invalid)]);
+
+    // One whose launch could not be recorded still knows who launched it.
+    let mut fixture = Fixture::new()?;
+    fixture.notify_generation()?;
+    fixture.execution.loggers.clear();
+    fixture.execution.status.ownership = Ownership::Manager;
+    let refused = request(&mut fixture, Operation::Exit).await?.try_recv();
+    assert!(fixture.execution.pending_detach.is_none());
+    assert_eq!(refused?.code, ResponseCode::Invalid);
     Ok(())
 }
 

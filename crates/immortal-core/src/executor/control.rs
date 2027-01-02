@@ -374,10 +374,11 @@ fn preflight_reason(
             ));
         }
         if state.live_generation().is_some()
-            && execution
-                .service_directory
-                .as_deref()
-                .is_some_and(is_managed)
+            && (execution.status.ownership != Ownership::Operator
+                || execution
+                    .service_directory
+                    .as_deref()
+                    .is_some_and(is_managed))
         {
             return Some((
                 ResponseCode::Invalid,
