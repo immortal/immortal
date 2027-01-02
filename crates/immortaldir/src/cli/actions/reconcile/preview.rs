@@ -27,7 +27,8 @@ use immortal_core::{
 };
 
 use super::{
-    ActionError, DirectoryAction, ServiceFailure, ServiceFailureKind,
+    ActionError, DirectoryAction, ServiceFailure,
+    errors::ServiceFailureKind,
     planning::{DesiredPlan, MovingServices, desired_plan},
     write_problems,
 };

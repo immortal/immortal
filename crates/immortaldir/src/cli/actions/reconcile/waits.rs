@@ -27,7 +27,7 @@ use tokio::time::{Instant, sleep, timeout};
 use super::{
     LIFECYCLE_POLL_INTERVAL, LIFECYCLE_TIMEOUT,
     errors::{MutationError, ServiceFailureKind, StartBlocker},
-    status,
+    requests::status,
 };
 
 /// Wait for a launched supervisor's service to start, then announce `APPLIED`.

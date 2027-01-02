@@ -25,13 +25,15 @@
 mod errors;
 mod planning;
 mod preview;
+mod requests;
 mod starts;
+mod state;
+mod stops;
 #[cfg(test)]
 mod tests;
 mod waits;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::Path,
     sync::{
@@ -42,30 +44,25 @@ use std::{
 };
 
 use immortal_core::{
-    control::{
-        GenerationMatch, Operation, Request, Response, SignalScope, exchange,
-        exchange_with_response_timeout,
-    },
     process::{ProcessBrokerEndpoint, start_process_broker},
     reconcile::{
         DefinitionSnapshots, DesiredStateTracker, ReconcileAction, ScanLimits, ScanProblem,
-        ScanProblemKind, ScanResult, StagedSnapshot, SupervisorLauncher,
-        canonical_definitions_directory, dependency_plan, scan_directory,
+        ScanProblemKind, ScanResult, SupervisorLauncher, canonical_definitions_directory,
+        dependency_plan, scan_directory,
     },
-    runtime::{RuntimeOwner, RuntimeService, discover_live, supervisor_is_active},
+    runtime::discover_live,
     shutdown::TerminationSignals,
-    status::reported_command,
-    supervisor::DesiredState,
     watch::{DEFAULT_DEBOUNCE, ReconcileTriggers},
 };
 use tokio::runtime::Builder;
 
 use self::{
-    errors::{MutationError, ServiceFailureKind},
-    planning::{DesiredPlan, MovingServices, Running, desired_plan, running_configuration},
+    planning::{DesiredPlan, Running, desired_plan, running_configuration},
     preview::{PlanPreview, scan_and_print, watch_dry_run},
+    requests::status,
     starts::apply_start_waves,
-    waits::{wait_for_absence, wait_for_down},
+    state::OperationalState,
+    stops::apply_stops,
 };
 use super::{ActionError, ReconcileAction as DirectoryAction};
 
@@ -250,27 +247,6 @@ fn one_shot_outcome(
     Ok(())
 }
 
-#[derive(Default)]
-struct OperationalState {
-    known: BTreeMap<String, immortal_core::config::ServiceConfig>,
-    pending: BTreeMap<String, ReconcileAction>,
-    /// Services whose stop was asked for without an answer. It may still be
-    /// carried out, as by a stop hook slower than the lifecycle deadline.
-    unanswered_stops: BTreeSet<String>,
-    /// Services whose change was reported to wait for them to run again.
-    waiting: BTreeSet<String>,
-    /// The directory that last held a definition.
-    definitions: Option<String>,
-    /// Set once TERM or INT arrived: finish what is in flight, begin no more.
-    ending: Arc<AtomicBool>,
-}
-
-#[derive(Default)]
-struct StopOutcome {
-    failures: Vec<ServiceFailure>,
-    deleted: Vec<String>,
-}
-
 /// Scan the definitions and remember the directory that holds them, so that an
 /// empty one in its place is not taken for their deletion.
 fn scan_definitions(
@@ -427,282 +403,6 @@ fn report_discovery_problems(
         )?;
     }
     Ok(())
-}
-
-async fn apply_stops(
-    action: &DirectoryAction,
-    desired: &BTreeMap<String, immortal_core::config::ServiceConfig>,
-    snapshots: &DefinitionSnapshots,
-    operational: &mut OperationalState,
-    discovery: &immortal_core::runtime::DiscoveryResult,
-) -> Result<StopOutcome, ActionError> {
-    let names: Vec<String> = operational
-        .pending
-        .iter()
-        .filter_map(|(name, pending)| (*pending == ReconcileAction::Stop).then_some(name.clone()))
-        .collect();
-    let mut outcome = StopOutcome::default();
-    for name in names {
-        if operational.ending.load(Ordering::Relaxed) {
-            break;
-        }
-        let deleting = !desired.contains_key(&name);
-        let result =
-            apply_one_stop(action, desired, snapshots, operational, &name, discovery).await;
-        match result {
-            Ok(()) => {
-                if let Some(config) = desired.get(&name) {
-                    operational.known.insert(name.clone(), config.clone());
-                } else {
-                    operational.known.remove(&name);
-                }
-                operational.pending.remove(&name);
-                if deleting {
-                    outcome.deleted.push(name);
-                }
-            }
-            Err(MutationError::Isolated(error)) => {
-                outcome.failures.push(ServiceFailure::new(&name, error));
-            }
-            Err(MutationError::RuntimeLost(error)) => {
-                return Err(ActionError::Runtime(error));
-            }
-        }
-    }
-    Ok(outcome)
-}
-
-async fn apply_one_stop(
-    action: &DirectoryAction,
-    desired: &BTreeMap<String, immortal_core::config::ServiceConfig>,
-    snapshots: &DefinitionSnapshots,
-    operational: &mut OperationalState,
-    name: &str,
-    discovery: &immortal_core::runtime::DiscoveryResult,
-) -> Result<(), MutationError> {
-    let Some(service) = discovery.services.get(name) else {
-        let directory = action.runtime_directory.join(name);
-        if supervisor_is_active(&directory)? {
-            return Err(MutationError::Isolated(
-                ServiceFailureKind::ActiveWithoutControl,
-            ));
-        }
-        if !desired.contains_key(name) {
-            // Taking the directory over removes the socket of a supervisor
-            // that was killed, so status no longer lists the service.
-            if directory.exists() {
-                drop(RuntimeOwner::acquire(&directory)?);
-            }
-            snapshots.remove_applied(name)?;
-        }
-        return Ok(());
-    };
-    if let Some(config) = desired.get(name) {
-        if let Err(error) = mutate(service, Operation::Stop).await {
-            operational.unanswered_stops.insert(name.to_owned());
-            return Err(error.into());
-        }
-        // The accepted stop is carried out however long it takes. Recording it
-        // only once it was seen to end made enabling the service again look
-        // like no change, and it stayed down.
-        operational.pending.remove(name);
-        operational.known.insert(name.to_owned(), config.clone());
-        snapshots.record_applied(name, config)?;
-        wait_for_down(&action.runtime_directory, name).await?;
-    } else {
-        mutate(service, Operation::Halt).await?;
-        wait_for_absence(&action.runtime_directory, name).await?;
-        snapshots.remove_applied(name)?;
-    }
-    Ok(())
-}
-
-impl OperationalState {
-    /// Plan for a service whose last stop was not answered: ask again while it
-    /// is disabled, and once it is enabled take it for stopped, as it may be.
-    fn settle_unanswered_stop(
-        &mut self,
-        name: &str,
-        config: &immortal_core::config::ServiceConfig,
-        missing: bool,
-    ) -> Option<DesiredPlan> {
-        if missing || !self.unanswered_stops.remove(name) {
-            return None;
-        }
-        if config.enabled
-            && let Some(known) = self.known.get_mut(name)
-        {
-            known.enabled = false;
-        }
-        (!config.enabled).then(|| DesiredPlan::replace(config))
-    }
-
-    /// Withhold every service that is a missing one under another name, until the
-    /// supervisor of the old name has ended.
-    ///
-    /// A missing definition keeps its service until the deletion is confirmed,
-    /// so a renamed one would run twice meanwhile. A supervisor whose
-    /// configuration is not known is asked for its command; one that does not
-    /// answer withholds nothing, because it could do so for ever.
-    async fn withhold_moved(
-        &mut self,
-        action: &DirectoryAction,
-        tracker: &DesiredStateTracker,
-        discovery: &immortal_core::runtime::DiscoveryResult,
-    ) -> Vec<ServiceFailure> {
-        let mut moving = MovingServices::default();
-        for name in tracker.missing() {
-            let Some(service) = discovery.services.get(name) else {
-                continue;
-            };
-            if !supervisor_is_active(&action.runtime_directory.join(name)).unwrap_or(true) {
-                continue;
-            }
-            let reported = match self.known.get(name) {
-                Some(config) => Some(reported_command(&config.command)),
-                None => status(service)
-                    .await
-                    .ok()
-                    .and_then(|response| response.status)
-                    .map(|status| status.command),
-            };
-            if let Some(reported) = reported {
-                moving.insert(name, reported);
-            }
-        }
-        let mut withheld = Vec::new();
-        self.pending.retain(|name, pending| {
-            let origin = tracker
-                .desired()
-                .get(name)
-                .filter(|_| *pending != ReconcileAction::Stop)
-                .and_then(|config| moving.origin(config));
-            if let Some(origin) = origin {
-                let kind = ServiceFailureKind::StillNamed(origin.to_owned());
-                withheld.push(ServiceFailure::new(name, kind));
-            }
-            origin.is_none()
-        });
-        withheld
-    }
-
-    /// Forget what a disabled service ran once its supervisor is gone.
-    ///
-    /// Nothing is launched for it, so a supervisor that appears later was
-    /// started by hand and must not be taken for one that is known.
-    fn forget_ended(
-        &mut self,
-        action: &DirectoryAction,
-        name: &str,
-        snapshots: &DefinitionSnapshots,
-    ) -> io::Result<()> {
-        if self.known.contains_key(name)
-            && !supervisor_is_active(&action.runtime_directory.join(name))?
-        {
-            snapshots.remove_applied(name)?;
-            self.known.remove(name);
-        }
-        Ok(())
-    }
-
-    /// Whether a changed definition has to wait because its service is meant to
-    /// stay down, as an operator or its restart policy left it.
-    ///
-    /// What is wanted decides, not the current state: a service that is still
-    /// stopping must not be started again by the change, and one that is down
-    /// only because its logger cannot run may be repaired by it.
-    async fn change_waits(
-        &mut self,
-        name: &str,
-        discovery: &immortal_core::runtime::DiscoveryResult,
-    ) -> Result<bool, ServiceFailureKind> {
-        let replaces = self.pending.get(name) == Some(&ReconcileAction::Restart)
-            && self.known.get(name).is_some_and(|known| known.enabled);
-        let Some(service) = discovery.services.get(name).filter(|_| replaces) else {
-            self.waiting.remove(name);
-            return Ok(false);
-        };
-        let down = status(service)
-            .await?
-            .status
-            .is_some_and(|status| status.desired == DesiredState::Down);
-        if !down {
-            self.waiting.remove(name);
-        } else if self.waiting.insert(name.to_owned()) {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "service `{name}`: the changed definition waits while the service is down; \
-                 start it, or halt its supervisor to apply the change"
-            );
-        }
-        Ok(down)
-    }
-
-    /// Record that a supervisor launched with `config` and runs it now.
-    ///
-    /// A launcher exits successfully only once its daemon owns the control
-    /// socket, so the definition is applied whether or not the service becomes
-    /// Ready in time. Recording it only after Ready made a service slower than
-    /// the lifecycle deadline look unapplied, and every later scan halted and
-    /// relaunched it, even once it was Ready.
-    fn record_launch(
-        &mut self,
-        name: &str,
-        config: &immortal_core::config::ServiceConfig,
-        staged: &StagedSnapshot,
-        snapshots: &DefinitionSnapshots,
-    ) -> Result<(), ServiceFailureKind> {
-        self.pending.remove(name);
-        self.known.insert(name.to_owned(), config.clone());
-        snapshots.record_launch(name, config, staged)?;
-        Ok(())
-    }
-}
-
-async fn status(service: &RuntimeService) -> Result<Response, ServiceFailureKind> {
-    let request = Request {
-        operation: Operation::Status,
-        service: service.name.clone(),
-        expected_supervisor: None,
-        expected_generation: GenerationMatch::Any,
-        scope: SignalScope::Main,
-        signal: None,
-    };
-    let response = exchange(&service.socket, &request).await?;
-    require_success(response)
-}
-
-async fn mutate(
-    service: &RuntimeService,
-    operation: Operation,
-) -> Result<Response, ServiceFailureKind> {
-    let current = status(service).await?;
-    let request = Request {
-        operation,
-        service: service.name.clone(),
-        expected_supervisor: current
-            .status
-            .as_ref()
-            .and_then(|status| status.supervisor_pid),
-        expected_generation: current
-            .generation
-            .map_or(GenerationMatch::NoChild, GenerationMatch::Exact),
-        scope: SignalScope::Group,
-        signal: None,
-    };
-    // A descriptor-tracked service answers only after its hook and lifetime
-    // wait, so the reply is awaited for the lifecycle budget.
-    let response =
-        exchange_with_response_timeout(&service.socket, &request, LIFECYCLE_TIMEOUT).await?;
-    require_success(response)
-}
-
-fn require_success(response: Response) -> Result<Response, ServiceFailureKind> {
-    if response.code.is_success() {
-        Ok(response)
-    } else {
-        Err(ServiceFailureKind::Remote(response.code))
-    }
 }
 
 /// Name at most this many definitions beyond the limit; the rest are counted.

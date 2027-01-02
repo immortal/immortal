@@ -19,8 +19,11 @@ use immortal_core::{
 
 use super::{
     ActionError, DesiredPlan, DirectoryAction, OperationalState, PlanPreview, ServiceFailure,
-    ServiceFailureKind, desired_plan, errors::StartBlocker, execute_with_endpoint,
-    preview::write_plan, scan_and_print, write_problems,
+    desired_plan,
+    errors::{ServiceFailureKind, StartBlocker},
+    execute_with_endpoint,
+    preview::write_plan,
+    scan_and_print, write_problems,
 };
 use crate::test_directory::TestDirectory;
 

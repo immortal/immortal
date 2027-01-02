@@ -36,8 +36,8 @@ use tokio::time::Instant;
 use super::{
     ActionError, DirectoryAction, LIFECYCLE_TIMEOUT, OperationalState, ServiceFailure,
     errors::{MutationError, ServiceFailureKind},
-    mutate,
     planning::launch_form,
+    requests::mutate,
     waits::{confirm_started, unmet_requirement, wait_for_absence},
 };
 
