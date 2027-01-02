@@ -7,6 +7,7 @@ mod test_directory;
 
 use std::{
     error::Error, ffi::OsStr, fs::DirBuilder, io, os::unix::fs::DirBuilderExt, path::Path, thread,
+    time::Duration,
 };
 
 use immortal_core::{
@@ -21,6 +22,8 @@ use tokio::{runtime::Builder, sync::oneshot};
 
 use crate::command::{require_status, run};
 use crate::test_directory::TestDirectory;
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let binary = Path::new(env!("CARGO_BIN_EXE_immortalctl"));

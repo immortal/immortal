@@ -5,12 +5,14 @@ mod command;
 #[path = "../../immortal-core/tests/support/test_directory.rs"]
 mod test_directory;
 
-use std::{error::Error, ffi::OsStr, fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{error::Error, ffi::OsStr, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
 use immortal_core::exit::ExitClass;
 
 use crate::command::{require_status, run};
 use crate::test_directory::TestDirectory;
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let binary = Path::new(env!("CARGO_BIN_EXE_immortaldir"));

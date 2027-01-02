@@ -1,4 +1,5 @@
-//! Run one command of an installed binary to its end, within a deadline.
+//! Run one command of an installed binary to its end, within the
+//! `COMMAND_TIMEOUT` of the test that includes this file.
 
 use std::{
     error::Error,
@@ -12,8 +13,9 @@ use std::{
 
 use immortal_core::exit::ExitClass;
 
+use super::COMMAND_TIMEOUT;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
-const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Run `binary` without input and return its status and both outputs.
 ///
@@ -63,7 +65,7 @@ struct ChildGuard {
 
 impl ChildGuard {
     fn wait_with_output(mut self) -> io::Result<Output> {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + COMMAND_TIMEOUT;
         let status = loop {
             if let Some(status) = self.child.try_wait()? {
                 self.reaped = true;

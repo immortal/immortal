@@ -1,11 +1,12 @@
-//! Read a broker's events one by one, each within a deadline.
+//! Read a broker's events one by one, each within the
+//! `EVENT_TIMEOUT` of the test that includes this file.
 
-use std::{error::Error, io, time::Duration};
+use std::{error::Error, io};
 
 use immortal_core::process::{ProcessBrokerClient, ProcessBrokerEvent};
 use tokio::time;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+use super::EVENT_TIMEOUT;
 
 /// Return the next event, which the test awaits as `description`.
 ///
@@ -16,7 +17,7 @@ pub async fn receive(
     client: &mut ProcessBrokerClient,
     description: &str,
 ) -> Result<ProcessBrokerEvent, Box<dyn Error>> {
-    time::timeout(TIMEOUT, client.next_event())
+    time::timeout(EVENT_TIMEOUT, client.next_event())
         .await
         .map_err(|_| {
             io::Error::new(
