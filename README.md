@@ -48,15 +48,15 @@ scripts/dev-ssh examples/run-immortalctl.sh
 scripts/dev-ssh examples/run-immortalctl.sh halt sleep
 ```
 
-See [INSTALL.md](INSTALL.md) for source installation, init-system integration,
-definition migration, and rollback.
+See [INSTALL.md](INSTALL.md) for installation, verification, upgrade,
+removal, init-system integration, definition migration, and rollback.
 
 ## Documentation map
 
 | Document | Purpose |
 |---|---|
 | [README.md](README.md) | Operator overview, configuration, logging, runtime, and CLI contracts |
-| [INSTALL.md](INSTALL.md) | Installation, init integration, migration, and rollback |
+| [INSTALL.md](INSTALL.md) | Installation, verification, upgrade, removal, init integration, migration, and rollback |
 | [DESIGN.md](DESIGN.md) | Architecture, ownership boundaries, and process-safety rationale |
 | [TRACEABILITY.md](TRACEABILITY.md) | Public contract to automated test mapping |
 | [VALIDATION.md](VALIDATION.md) | Correctness, resilience, performance, and platform evidence |

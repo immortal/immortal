@@ -1,0 +1,206 @@
+# step: 17-rollback
+# host: Linux 6.12.118+deb13-amd64 x86_64
+# start: 2026-12-26T14:23:30Z
++ . /home/user/drills/lib.sh
++ PREV=912d90e482cd280f76e520e17f31595b0c19df6b
++ CAND=208a99f7332d734d12f189c5f5af7fe945360fd8
++ KIT=/home/user/drills
++ uname -s
++ OS=Linux
++ STATE=/var/db/drill-app
++ APPLOG=/var/log/drill-app
++ ROLLBACK=/usr/local/lib/drill-rollback
++ PREV_DIR=/home/user/drills/previous
++ BINS=/usr/local/sbin/immortal /usr/local/sbin/immortaldir /usr/local/bin/immortalctl /usr/local/sbin/immortallog
++ DEFS=/etc/immortal RUN=/run/immortal TARGET=x86_64-unknown-linux-gnu
++ CAND_DIR=/home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu
++ manager stop
++ sudo systemctl stop immortaldir
++ ctl halt --all
++ sudo /usr/local/bin/immortalctl halt --all
+SCOPE	SERVICE	RESULT	SUPERVISOR	MAIN	GENERATION	DESIRED	STATE	READINESS	UP	DOWN	STARTS	FAILURES	LAST	BACKOFF	LOGGER	LOGGER_LAST	COMMAND	MESSAGE
+system	api	ok	-	-	1	-	-	-	-	-	-	-	-	-	-	-	-	accepted; awaiting lifecycle completion
+system	worker	ok	-	-	1	-	-	-	-	-	-	-	-	-	-	-	-	accepted; awaiting lifecycle completion
++ nothing_running
++ sleep 1
++ pgrep -x immortal
++ pgrep -x immortaldir
++ pgrep -x immortallog
++ pgrep -f libexec/drill-app/heartbeat
++ sudo find /run/immortal -type s
++ grep .
++ echo no supervisor, manager, service, log adapter, or socket remains
+no supervisor, manager, service, log adapter, or socket remains
++ sha256sum /etc/immortal/api.yml /etc/immortal/worker.yml /home/user/drills/defs/v2/api.yml /home/user/drills/defs/v2/worker.yml
+6b51470c59e60d5194b7e84cdaebbda14a32819cfe4adc2c864b44c446153fa1  /etc/immortal/api.yml
+b98aecdba06ddc22a1d1662f6be9286c16af819d8f4506c9a141e230e3e54f6f  /etc/immortal/worker.yml
+6b51470c59e60d5194b7e84cdaebbda14a32819cfe4adc2c864b44c446153fa1  /home/user/drills/defs/v2/api.yml
+b98aecdba06ddc22a1d1662f6be9286c16af819d8f4506c9a141e230e3e54f6f  /home/user/drills/defs/v2/worker.yml
++ remove_inactive_runtime
++ sudo find /run/immortal -mindepth 1
++ sort
+/run/immortal/api
+/run/immortal/api/supervisor.lock
+/run/immortal/.definitions
+/run/immortal/.definitions/api.applied.yml
+/run/immortal/.definitions/api.launch.yml
+/run/immortal/.definitions/tracker.state
+/run/immortal/.definitions/worker.applied.yml
+/run/immortal/.definitions/worker.launch.yml
+/run/immortal/worker
+/run/immortal/worker/supervisor.lock
++ sudo find /run/immortal/api -type s
++ [ -z  ]
++ sudo flock -n /run/immortal/api/supervisor.lock true
++ echo /run/immortal/api: no socket, lock free
+/run/immortal/api: no socket, lock free
++ sudo rm /run/immortal/api/supervisor.lock
++ sudo rmdir /run/immortal/api
++ sudo find /run/immortal/worker -type s
++ [ -z  ]
++ sudo flock -n /run/immortal/worker/supervisor.lock true
++ echo /run/immortal/worker: no socket, lock free
+/run/immortal/worker: no socket, lock free
++ sudo rm /run/immortal/worker/supervisor.lock
++ sudo rmdir /run/immortal/worker
++ sudo find /run/immortal/.definitions -mindepth 1 -maxdepth 1 -type f -delete
++ sudo rmdir /run/immortal/.definitions
++ install_release /usr/local/lib/drill-rollback 912d90e482cd280f76e520e17f31595b0c19df6b
++ sudo install -m 0755 /usr/local/lib/drill-rollback/immortal /usr/local/sbin/immortal
++ sudo install -m 0755 /usr/local/lib/drill-rollback/immortaldir /usr/local/sbin/immortaldir
++ sudo install -m 0755 /usr/local/lib/drill-rollback/immortallog /usr/local/sbin/immortallog
++ sudo install -m 0755 /usr/local/lib/drill-rollback/immortalctl /usr/local/bin/immortalctl
++ /usr/local/sbin/immortal --version
+immortal 0.1.0 - 912d90e482cd280f76e520e17f31595b0c19df6b
++ /usr/local/sbin/immortal --version
++ sed s/.* - //
++ [ 912d90e482cd280f76e520e17f31595b0c19df6b = 912d90e482cd280f76e520e17f31595b0c19df6b ]
++ /usr/local/sbin/immortaldir --version
+immortaldir 0.1.0 - 912d90e482cd280f76e520e17f31595b0c19df6b
++ /usr/local/sbin/immortaldir --version
++ sed s/.* - //
++ [ 912d90e482cd280f76e520e17f31595b0c19df6b = 912d90e482cd280f76e520e17f31595b0c19df6b ]
++ /usr/local/bin/immortalctl --version
+immortalctl 0.1.0 - 912d90e482cd280f76e520e17f31595b0c19df6b
++ /usr/local/bin/immortalctl --version
++ sed s/.* - //
++ [ 912d90e482cd280f76e520e17f31595b0c19df6b = 912d90e482cd280f76e520e17f31595b0c19df6b ]
++ /usr/local/sbin/immortallog --version
+immortallog 0.1.0 - 912d90e482cd280f76e520e17f31595b0c19df6b
++ /usr/local/sbin/immortallog --version
++ sed s/.* - //
++ [ 912d90e482cd280f76e520e17f31595b0c19df6b = 912d90e482cd280f76e520e17f31595b0c19df6b ]
++ install_init /usr/local/lib/drill-rollback
++ sudo install -m 0644 /usr/local/lib/drill-rollback/contrib/systemd/immortaldir.service /usr/local/lib/drill-rollback/contrib/systemd/immortal-halt.service /etc/systemd/system/
++ sudo systemctl daemon-reload
++ manager start
++ sudo systemctl start immortaldir
++ both_ready 60
++ wait_state api ready 60
++ waited=0
++ state_of api
++ ctl status --no-header
++ awk -v s=api $2 == s { print $8 }
++ [  != ready ]
++ waited=1
++ [ 1 -le 60 ]
++ sleep 1
++ state_of api
++ ctl status --no-header
++ awk -v s=api $2 == s { print $8 }
++ [ waiting-condition != ready ]
++ waited=2
++ [ 2 -le 60 ]
++ sleep 1
++ state_of api
++ ctl status --no-header
++ awk -v s=api $2 == s { print $8 }
++ [ ready != ready ]
++ echo api is ready after 2s
+api is ready after 2s
++ wait_state worker ready 60
++ waited=0
++ state_of worker
++ ctl status --no-header
++ awk -v s=worker $2 == s { print $8 }
++ [ ready != ready ]
++ echo worker is ready after 0s
+worker is ready after 0s
++ sleep 4
++ supervisors_run /usr/local/lib/drill-rollback
++ hash_of /usr/local/lib/drill-rollback/immortal
++ sudo sha256sum /usr/local/lib/drill-rollback/immortal
++ cut -d   -f 1
++ want=4d0a2d48001eccb6f28b27f5cdc145963bc2aade330750990ce10c97a7679eeb
++ seen=0
++ ctl status --no-header
++ sudo /usr/local/bin/immortalctl status --no-header
++ awk { print $4 }
++ exe_hash 1765
++ hash_of /proc/1765/exe
++ sudo sha256sum /proc/1765/exe
++ cut -d   -f 1
++ [ 4d0a2d48001eccb6f28b27f5cdc145963bc2aade330750990ce10c97a7679eeb = 4d0a2d48001eccb6f28b27f5cdc145963bc2aade330750990ce10c97a7679eeb ]
++ seen=1
++ exe_hash 1795
++ hash_of /proc/1795/exe
++ sudo sha256sum /proc/1795/exe
++ cut -d   -f 1
++ [ 4d0a2d48001eccb6f28b27f5cdc145963bc2aade330750990ce10c97a7679eeb = 4d0a2d48001eccb6f28b27f5cdc145963bc2aade330750990ce10c97a7679eeb ]
++ seen=2
++ [ 2 -eq 2 ]
++ echo both supervisors run 4d0a2d48001eccb6f28b27f5cdc145963bc2aade330750990ce10c97a7679eeb
+both supervisors run 4d0a2d48001eccb6f28b27f5cdc145963bc2aade330750990ce10c97a7679eeb
++ snapshot
++ echo -- processes
+-- processes
++ ps -axo pid,ppid,pgid,user,etime,args
++ awk NR == 1 || /sbin\/immortal|drill-app\/heartbeat/
++ grep -v awk
+    PID    PPID    PGID USER         ELAPSED COMMAND
+   1750       1    1750 root           00:06 /usr/local/sbin/immortaldir --runtime-dir /run/immortal --supervisor-binary /usr/local/sbin/immortal /etc/immortal
+   1758    1750    1758 root           00:06 /usr/local/sbin/immortaldir --runtime-dir /run/immortal --supervisor-binary /usr/local/sbin/immortal /etc/immortal
+   1765    1758    1764 root           00:06 /usr/local/sbin/immortal --config /run/immortal/.definitions/api.launch.yml --control-dir /run/immortal/api
+   1766    1765    1766 root           00:06 /usr/local/sbin/immortal --config /run/immortal/.definitions/api.launch.yml --control-dir /run/immortal/api
+   1767    1766    1766 root           00:06 /usr/local/sbin/immortal --config /run/immortal/.definitions/api.launch.yml --control-dir /run/immortal/api
+   1769    1766    1768 root           00:06 /usr/local/sbin/immortallog --max-age 86400 --keep 7 --max-bytes 1048576 /var/log/drill-app/api.log
+   1777    1766    1766 root           00:04 /usr/local/sbin/immortal --config /run/immortal/.definitions/api.launch.yml --control-dir /run/immortal/api
+   1782    1766    1779 root           00:04 /bin/sh /usr/local/libexec/drill-app/heartbeat api
+   1795    1758    1794 root           00:04 /usr/local/sbin/immortal --config /run/immortal/.definitions/worker.launch.yml --control-dir /run/immortal/worker
+   1797    1795    1797 root           00:04 /usr/local/sbin/immortal --config /run/immortal/.definitions/worker.launch.yml --control-dir /run/immortal/worker
+   1799    1797    1797 root           00:04 /usr/local/sbin/immortal --config /run/immortal/.definitions/worker.launch.yml --control-dir /run/immortal/worker
+   1801    1797    1800 root           00:04 /usr/local/sbin/immortallog /var/log/drill-app/worker.log
+   1803    1797    1797 root           00:04 /usr/local/sbin/immortal --config /run/immortal/.definitions/worker.launch.yml --control-dir /run/immortal/worker
+   1805    1797    1804 root           00:04 /bin/sh /usr/local/libexec/drill-app/heartbeat worker
++ echo -- runtime root
+-- runtime root
++ sudo find /run/immortal -mindepth 1 -maxdepth 2
++ sort
+/run/immortal/api
+/run/immortal/api/immortal.sock
+/run/immortal/api/supervisor.lock
+/run/immortal/.definitions
+/run/immortal/.definitions/api.applied.yml
+/run/immortal/.definitions/api.launch.yml
+/run/immortal/.definitions/tracker.state
+/run/immortal/.definitions/worker.applied.yml
+/run/immortal/.definitions/worker.launch.yml
+/run/immortal/worker
+/run/immortal/worker/immortal.sock
+/run/immortal/worker/supervisor.lock
++ echo -- status
+-- status
++ ctl status
++ sudo /usr/local/bin/immortalctl status
+SCOPE	SERVICE	RESULT	SUPERVISOR	MAIN	GENERATION	DESIRED	STATE	READINESS	UP	DOWN	STARTS	FAILURES	LAST	BACKOFF	LOGGER	LOGGER_LAST	COMMAND	MESSAGE
+system	api	ok	1765	1782	1	up	ready	ready	4	-	1	0	-	-	ready	-	"/usr/local/libexec/drill-app/heartbeat" "api"	desired=up state=ready
+system	worker	ok	1795	1805	1	up	ready	ready	4	-	1	0	-	-	ready	-	"/usr/local/libexec/drill-app/heartbeat" "worker"	desired=up state=ready
++ echo -- last lines
+-- last lines
++ sudo tail -n 1 /var/log/drill-app/api.log /var/log/drill-app/worker.log
+==> /var/log/drill-app/api.log <==
+api 2026-12-26T14:23:38Z beat pid=1782 env=drill
+
+==> /var/log/drill-app/worker.log <==
+worker 2026-12-26T14:23:38Z beat pid=1805 env=unset
+# exit: 0 2026-12-26T14:23:38Z

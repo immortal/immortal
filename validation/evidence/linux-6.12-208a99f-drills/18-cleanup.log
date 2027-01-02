@@ -1,0 +1,90 @@
+# step: 18-cleanup
+# host: Linux 6.12.118+deb13-amd64 x86_64
+# start: 2026-12-26T14:23:38Z
++ . /home/user/drills/lib.sh
++ PREV=912d90e482cd280f76e520e17f31595b0c19df6b
++ CAND=208a99f7332d734d12f189c5f5af7fe945360fd8
++ KIT=/home/user/drills
++ uname -s
++ OS=Linux
++ STATE=/var/db/drill-app
++ APPLOG=/var/log/drill-app
++ ROLLBACK=/usr/local/lib/drill-rollback
++ PREV_DIR=/home/user/drills/previous
++ BINS=/usr/local/sbin/immortal /usr/local/sbin/immortaldir /usr/local/bin/immortalctl /usr/local/sbin/immortallog
++ DEFS=/etc/immortal RUN=/run/immortal TARGET=x86_64-unknown-linux-gnu
++ CAND_DIR=/home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu
++ E=/home/user/immortal-evidence/drills-208a99f/service-logs
++ mkdir -p /home/user/immortal-evidence/drills-208a99f/service-logs
++ manager stop
++ sudo systemctl stop immortaldir
++ sudo systemctl stop immortal-halt
++ sudo systemctl disable immortaldir immortal-halt
+Removed '/etc/systemd/system/multi-user.target.wants/immortal-halt.service'.
+Removed '/etc/systemd/system/multi-user.target.wants/immortaldir.service'.
++ nothing_running
++ sleep 1
++ pgrep -x immortal
++ pgrep -x immortaldir
++ pgrep -x immortallog
++ pgrep -f libexec/drill-app/heartbeat
++ sudo find /run/immortal -type s
++ grep .
++ echo no supervisor, manager, service, log adapter, or socket remains
+no supervisor, manager, service, log adapter, or socket remains
++ sudo cat /var/log/drill-app/api.log
++ sudo cat /var/log/drill-app/worker.log
++ sudo rm /etc/systemd/system/immortaldir.service /etc/systemd/system/immortal-halt.service
++ sudo systemctl daemon-reload
++ remove_inactive_runtime
++ sudo find /run/immortal -mindepth 1
++ sort
+/run/immortal/api
+/run/immortal/api/supervisor.lock
+/run/immortal/.definitions
+/run/immortal/.definitions/api.applied.yml
+/run/immortal/.definitions/api.launch.yml
+/run/immortal/.definitions/tracker.state
+/run/immortal/.definitions/worker.applied.yml
+/run/immortal/.definitions/worker.launch.yml
+/run/immortal/worker
+/run/immortal/worker/supervisor.lock
++ sudo find /run/immortal/api -type s
++ [ -z  ]
++ sudo flock -n /run/immortal/api/supervisor.lock true
++ echo /run/immortal/api: no socket, lock free
+/run/immortal/api: no socket, lock free
++ sudo rm /run/immortal/api/supervisor.lock
++ sudo rmdir /run/immortal/api
++ sudo find /run/immortal/worker -type s
++ [ -z  ]
++ sudo flock -n /run/immortal/worker/supervisor.lock true
++ echo /run/immortal/worker: no socket, lock free
+/run/immortal/worker: no socket, lock free
++ sudo rm /run/immortal/worker/supervisor.lock
++ sudo rmdir /run/immortal/worker
++ sudo find /run/immortal/.definitions -mindepth 1 -maxdepth 1 -type f -delete
++ sudo rmdir /run/immortal/.definitions
++ sudo rmdir /run/immortal
++ sudo rm /etc/immortal/api.yml /etc/immortal/worker.yml
++ sudo rmdir /etc/immortal
++ sudo rm /usr/local/sbin/immortal /usr/local/sbin/immortaldir /usr/local/sbin/immortallog /usr/local/bin/immortalctl
++ sudo rm -r /usr/local/lib/drill-rollback /usr/local/libexec/drill-app /var/db/drill-app /var/log/drill-app
++ test ! -e /etc/immortal
++ test ! -e /run/immortal
++ test ! -e /usr/local/sbin/immortal
++ test ! -e /usr/local/sbin/immortaldir
++ test ! -e /usr/local/bin/immortalctl
++ test ! -e /usr/local/sbin/immortallog
++ test ! -e /usr/local/lib/drill-rollback
++ test ! -e /var/db/drill-app
++ test ! -e /var/log/drill-app
++ test ! -e /usr/local/libexec/drill-app
++ test ! -e /etc/systemd/system/immortaldir.service
++ test ! -e /etc/systemd/system/immortal-halt.service
++ test ! -e /usr/local/etc/rc.d/immortaldir
++ test ! -e /usr/local/etc/rc.d/immortal_halt
++ [ Linux = FreeBSD ]
++ echo host restored: nothing of Immortal's or the drills' is left
+host restored: nothing of Immortal's or the drills' is left
+# exit: 0 2026-12-26T14:23:40Z

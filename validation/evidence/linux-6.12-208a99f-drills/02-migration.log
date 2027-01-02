@@ -1,0 +1,209 @@
+# step: 02-migration
+# host: Linux 6.12.118+deb13-amd64 x86_64
+# start: 2026-12-26T14:21:47Z
++ . /home/user/drills/lib.sh
++ PREV=912d90e482cd280f76e520e17f31595b0c19df6b
++ CAND=208a99f7332d734d12f189c5f5af7fe945360fd8
++ KIT=/home/user/drills
++ uname -s
++ OS=Linux
++ STATE=/var/db/drill-app
++ APPLOG=/var/log/drill-app
++ ROLLBACK=/usr/local/lib/drill-rollback
++ PREV_DIR=/home/user/drills/previous
++ BINS=/usr/local/sbin/immortal /usr/local/sbin/immortaldir /usr/local/bin/immortalctl /usr/local/sbin/immortallog
++ DEFS=/etc/immortal RUN=/run/immortal TARGET=x86_64-unknown-linux-gnu
++ CAND_DIR=/home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu
++ chmod 0755 /home/user/drills/defs /home/user/drills/defs/alias /home/user/drills/defs/legacy /home/user/drills/defs/v2
++ chmod 0644 /home/user/drills/defs/alias/api.yml /home/user/drills/defs/legacy/api.yml /home/user/drills/defs/legacy/worker.yml /home/user/drills/defs/v2/api.yml /home/user/drills/defs/v2/worker.yml
++ cat /home/user/drills/defs/legacy/api.yml
+---
+cmd: /usr/local/libexec/drill-app/heartbeat api
+cwd: /var/db/drill-app/api
+env:
+  APP_ENV: drill
+wait: 2
+retries: 3
+log:
+  file: /var/log/drill-app/api.log
+  age: 86400
+  num: 7
+  size: 1
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal --config /home/user/drills/defs/legacy/api.yml --check-config
+immortal: configuration must declare `version: 2`; unversioned Go configuration is intentionally unsupported; see INSTALL.md#definition-migration
++ cat /home/user/drills/defs/legacy/worker.yml
+---
+cmd: /usr/local/libexec/drill-app/heartbeat worker
+require:
+  - api
+log:
+  file: /var/log/drill-app/worker.log
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal --config /home/user/drills/defs/legacy/worker.yml --check-config
+immortal: configuration must declare `version: 2`; unversioned Go configuration is intentionally unsupported; see INSTALL.md#definition-migration
++ cat /home/user/drills/defs/v2/api.yml
+---
+version: 2
+command: [/usr/local/libexec/drill-app/heartbeat, api]
+working_directory: /var/db/drill-app/api
+environment:
+  APP_ENV: drill
+environment_mode: inherit
+start_delay_seconds: 2
+restart:
+  policy: always
+  limits:
+    max_retries: 3
+log:
+  file: /var/log/drill-app/api.log
+  age: 1d
+  keep: 7
+  size: 1MiB
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal --config /home/user/drills/defs/v2/api.yml --check-config
+version: 2
+enabled: true
+command:
+- /usr/local/libexec/drill-app/heartbeat
+- api
+working_directory: /var/db/drill-app/api
+environment:
+  APP_ENV: drill
+environment_mode: inherit
+user: null
+start_delay_seconds: 2
+restart:
+  policy: always
+  success_exit_codes:
+  - 0
+  exit_when_done: false
+  limits:
+    max_retries: 3
+    max_elapsed_seconds: null
+    burst: null
+  backoff:
+    initial_seconds: 1
+    max_seconds: 60
+    multiplier: 2
+    jitter_percent: 20
+    reset_after_seconds: 60
+readiness:
+  mode: immediate
+  timeout_seconds: 30
+requires: []
+start_condition: null
+post_exit: null
+log:
+  file: /var/log/drill-app/api.log
+  age: 1d
+  keep: 7
+  size: 1MiB
+pid_files:
+  supervisor: null
+  main: null
+process_mode: foreground
+descriptor_tracking: null
++ cat /home/user/drills/defs/v2/worker.yml
+---
+version: 2
+command: [/usr/local/libexec/drill-app/heartbeat, worker]
+requires: [api]
+log:
+  file: /var/log/drill-app/worker.log
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal --config /home/user/drills/defs/v2/worker.yml --check-config
+version: 2
+enabled: true
+command:
+- /usr/local/libexec/drill-app/heartbeat
+- worker
+working_directory: null
+environment: {}
+environment_mode: inherit
+user: null
+start_delay_seconds: 0
+restart:
+  policy: always
+  success_exit_codes:
+  - 0
+  exit_when_done: false
+  limits:
+    max_retries: null
+    max_elapsed_seconds: null
+    burst: null
+  backoff:
+    initial_seconds: 1
+    max_seconds: 60
+    multiplier: 2
+    jitter_percent: 20
+    reset_after_seconds: 60
+readiness:
+  mode: immediate
+  timeout_seconds: 30
+requires:
+- api
+start_condition: null
+post_exit: null
+log:
+  file: /var/log/drill-app/worker.log
+pid_files:
+  supervisor: null
+  main: null
+process_mode: foreground
+descriptor_tracking: null
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortaldir --once --dry-run /home/user/drills/defs/v2
++ plan=START	api
+START	worker
++ printf START\tapi\nSTART\tworker
++ test START	api
+START	worker = START	api
+START	worker
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal --config /home/user/drills/defs/alias/api.yml --check-config
++ awk /^log:/ { on = 1; print; next } on && /^[^ ]/ { exit } on { print }
++ got=log:
+  stdout:
+    file: /var/log/api.log
+    age: 1d
+    keep: 7
+    size: 1MiB
+  stderr:
+    file: /var/log/api.err
++ printf %s\n log:   stdout:     file: /var/log/api.log     age: 1d     keep: 7     size: 1MiB   stderr:     file: /var/log/api.err
++ want=log:
+  stdout:
+    file: /var/log/api.log
+    age: 1d
+    keep: 7
+    size: 1MiB
+  stderr:
+    file: /var/log/api.err
++ printf %s\n log:
+  stdout:
+    file: /var/log/api.log
+    age: 1d
+    keep: 7
+    size: 1MiB
+  stderr:
+    file: /var/log/api.err
+log:
+  stdout:
+    file: /var/log/api.log
+    age: 1d
+    keep: 7
+    size: 1MiB
+  stderr:
+    file: /var/log/api.err
++ test log:
+  stdout:
+    file: /var/log/api.log
+    age: 1d
+    keep: 7
+    size: 1MiB
+  stderr:
+    file: /var/log/api.err = log:
+  stdout:
+    file: /var/log/api.log
+    age: 1d
+    keep: 7
+    size: 1MiB
+  stderr:
+    file: /var/log/api.err
++ test ! -e /home/user/.immortal
+# exit: 0 2026-12-26T14:21:47Z

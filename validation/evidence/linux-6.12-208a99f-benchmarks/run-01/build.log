@@ -1,0 +1,12 @@
+   Compiling log v0.4.35
+   Compiling anstyle v1.0.15
+   Compiling mio v1.2.6
+   Compiling annotate-snippets v0.12.18
+   Compiling tracing-core v0.1.37
+   Compiling tokio v1.55.0
+   Compiling tracing v0.1.45
+   Compiling serde-saphyr v3.2.0
+   Compiling notify v9.0.1
+   Compiling immortal-core v0.25.0 (/home/user/immortal-208a99f-r/crates/immortal-core)
+    Finished `bench` profile [optimized] target(s) in 42.60s
+     Running benches/lifecycle_contracts.rs (target/release/deps/lifecycle_contracts-d58b9c55d4fc2c39)

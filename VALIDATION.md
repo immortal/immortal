@@ -397,6 +397,56 @@ exact revisions:
   The records are retained in
   [`linux-6.12-8001796-checks`](validation/evidence/linux-6.12-8001796-checks).
   The campaigns, canary, benchmarks, and drills were not run at this commit.
+- The 0.25.0 candidate, recorded in [`validation/CANDIDATE`](validation/CANDIDATE),
+  is Immortal commit `208a99f7332d734d12f189c5f5af7fe945360fd8`. It has the same
+  program sources as `8001796` and stricter release checks. The native lifecycle
+  jobs, lint, FreeBSD compile check, audit, dependency policy, and both bounded
+  parser fuzz targets passed in
+  [Rust CI run 51952874073](https://github.com/immortal/immortal/actions/runs/51952874073).
+  In
+  [release rehearsal 51952872994](https://github.com/immortal/immortal/actions/runs/51952872994)
+  all five archives were built, verified, installed under the platform's init
+  system, upgraded in place to the same version, and removed, now also with proof
+  that FreeBSD keeps no manager PID file. On a Linux host, the locked release
+  build, the version output of all four programs, `just ci` (478 tests), the
+  FreeBSD cross-check, `scripts/rehearse-upgrade`, and ten consecutive runs of the
+  workspace suite (469 tests each) all passed with no failure, although another
+  project's tests ran beside some of them. No process, socket, or file of
+  Immortal's was left after any of them. The records are retained in
+  [`linux-6.12-208a99f-checks`](validation/evidence/linux-6.12-208a99f-checks).
+  The release drills, install, boot, shutdown, strict-v2 migration, upgrade from
+  `912d90e`, and rollback to it, passed with the release archives on Linux under
+  the shipped systemd units and on FreeBSD under the shipped `rc.d` scripts. On
+  both, a restart now stops every service in order before the system goes down.
+  The records are retained in
+  [`linux-6.12-208a99f-drills`](validation/evidence/linux-6.12-208a99f-drills) and
+  [`freebsd-15.1-208a99f-drills`](validation/evidence/freebsd-15.1-208a99f-drills).
+- The same candidate completed the 24-hour campaigns and the lifecycle benchmarks
+  on two hosts, building with rustc 1.97.0: a Debian 13 virtual machine with Linux
+  6.12.118 on x86_64, and an Apple M1 Mac mini running macOS 27.2.1 that other
+  applications used at the same time. The contract soak recorded 561 clean samples
+  on Linux and 526 on macOS. In the resource campaign, 65 broker samples and
+  168,305 supervisor samples on Linux, and 65 and 168,173 on macOS, were all
+  clean. The broker never retained a child and held a constant 10 descriptors on
+  Linux and 13 on macOS, with resident memory between 3,060 and 3,072 KiB on
+  Linux and between 3,024 and 3,328 KiB on macOS. The supervisor held exactly its
+  one service child and a constant 12 descriptors on Linux and 15 on macOS, with
+  a constant resident memory of 11,736 KiB on Linux and between 11,104 and
+  12,352 KiB on macOS. On macOS the broker's memory ended at its maximum, inside
+  the tolerance and in the range `912d90e` showed, but it is worth watching. The
+  first macOS resource campaign was cut after its clean broker half, when the
+  host was powered off, and was repeated in full. The benchmarks are described
+  under [Comparative reference set](#comparative-reference-set). The records are
+  retained in
+  [`linux-6.12-208a99f-validation`](validation/evidence/linux-6.12-208a99f-validation),
+  [`linux-6.12-208a99f-resource`](validation/evidence/linux-6.12-208a99f-resource),
+  [`macos-27.2-208a99f-validation`](validation/evidence/macos-27.2-208a99f-validation),
+  [`macos-27.2-208a99f-resource`](validation/evidence/macos-27.2-208a99f-resource),
+  and
+  [`macos-27.2-208a99f-resource-interrupted`](validation/evidence/macos-27.2-208a99f-resource-interrupted),
+  with host and user names replaced before their manifests were written, and the
+  supervisor-boundary records xz-compressed as before. The FreeBSD records follow
+  with its seven-day canary, which is still running.
 
 Apart from the campaigns, the canary, and the benchmarks recorded above, this
 evidence proves the repository contracts. It does not replace the comparative
@@ -481,6 +531,21 @@ maximum of 2,807,991 ns, and `fork-spawn-signal-wait` at 1,818,879 ns and
 1,980,770 ns. The accepted macOS ceilings are 3,509,989 ns and 2,475,963 ns,
 125% of each maximum, retained in
 [`macos-27.2-912d90e-benchmarks`](validation/evidence/macos-27.2-912d90e-benchmarks).
+
+At the candidate `208a99f` twelve retained runs per host, spread over three days,
+stayed inside the ceilings on macOS, with maxima of 2,830,397 ns for
+`fork-spawn-wait` and 2,214,400 ns for `fork-spawn-signal-wait`. On Linux they
+exceeded them: medians of 1,032,806 ns and 898,125 ns, and maxima of 1,144,443 ns
+and 1,135,451 ns. The Linux host is not the one the ceilings were measured on. To
+separate the host from the code, `912d90e` and `208a99f` ran alternately on it,
+twelve times each: the medians were 1,034,973 ns and 1,037,336 ns for
+`fork-spawn-wait`, and 924,128 ns and 924,260 ns for `fork-spawn-signal-wait`, so
+the code did not become slower. The accepted ceilings for this Linux host are
+1,430,554 ns and 1,419,314 ns, 125% of each maximum. They replace the Linux
+ceilings from `3befcfc`, which described a faster host. The runs are retained in
+[`linux-6.12-208a99f-benchmarks`](validation/evidence/linux-6.12-208a99f-benchmarks),
+with the comparison in `same-host-912d90e-208a99f.tsv`, and
+[`macos-27.2-208a99f-benchmarks`](validation/evidence/macos-27.2-208a99f-benchmarks).
 
 Machine-readable result records are UTF-8 tab-separated rows with this header:
 

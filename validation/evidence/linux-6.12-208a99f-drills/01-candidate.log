@@ -1,0 +1,82 @@
+# step: 01-candidate
+# host: Linux 6.12.118+deb13-amd64 x86_64
+# start: 2026-12-26T14:21:45Z
++ . /home/user/drills/lib.sh
++ PREV=912d90e482cd280f76e520e17f31595b0c19df6b
++ CAND=208a99f7332d734d12f189c5f5af7fe945360fd8
++ KIT=/home/user/drills
++ uname -s
++ OS=Linux
++ STATE=/var/db/drill-app
++ APPLOG=/var/log/drill-app
++ ROLLBACK=/usr/local/lib/drill-rollback
++ PREV_DIR=/home/user/drills/previous
++ BINS=/usr/local/sbin/immortal /usr/local/sbin/immortaldir /usr/local/bin/immortalctl /usr/local/sbin/immortallog
++ DEFS=/etc/immortal RUN=/run/immortal TARGET=x86_64-unknown-linux-gnu
++ CAND_DIR=/home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu
++ cd /home/user/drills
++ grep immortal-0.25.0-x86_64-unknown-linux-gnu.tar.gz$ SHA256SUMS
++ sha256sum -c one.sum
+immortal-0.25.0-x86_64-unknown-linux-gnu.tar.gz: OK
++ mkdir -p unpacked
++ tar -C unpacked -xzf immortal-0.25.0-x86_64-unknown-linux-gnu.tar.gz
++ ls -l /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu
+total 10784
+-rw-r--r-- 1 user user     795 Dec 26 13:16 CHANGELOG.md
+drwxr-xr-x 5 user user      51 Dec 26 13:16 contrib
+-rwxr-xr-x 1 user user 4076456 Dec 26 13:16 immortal
+-rwxr-xr-x 1 user user 1630696 Dec 26 13:16 immortalctl
+-rwxr-xr-x 1 user user 4458664 Dec 26 13:16 immortaldir
+-rwxr-xr-x 1 user user  833416 Dec 26 13:16 immortallog
+-rw-r--r-- 1 user user   19867 Dec 26 13:16 INSTALL.md
+-rw-r--r-- 1 user user    1534 Dec 26 13:16 LICENSE
+-rw-r--r-- 1 user user     196 Dec 26 13:16 RUSTC
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal -V
++ test immortal 0.25.0 = immortal 0.25.0
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal --version
++ test immortal 0.25.0 - 208a99f7332d734d12f189c5f5af7fe945360fd8 = immortal 0.25.0 - 208a99f7332d734d12f189c5f5af7fe945360fd8
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortaldir -V
++ test immortaldir 0.25.0 = immortaldir 0.25.0
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortaldir --version
++ test immortaldir 0.25.0 - 208a99f7332d734d12f189c5f5af7fe945360fd8 = immortaldir 0.25.0 - 208a99f7332d734d12f189c5f5af7fe945360fd8
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortalctl -V
++ test immortalctl 0.25.0 = immortalctl 0.25.0
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortalctl --version
++ test immortalctl 0.25.0 - 208a99f7332d734d12f189c5f5af7fe945360fd8 = immortalctl 0.25.0 - 208a99f7332d734d12f189c5f5af7fe945360fd8
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortallog -V
++ test immortallog 0.25.0 = immortallog 0.25.0
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortallog --version
++ test immortallog 0.25.0 - 208a99f7332d734d12f189c5f5af7fe945360fd8 = immortallog 0.25.0 - 208a99f7332d734d12f189c5f5af7fe945360fd8
++ mkdir -p /home/user/drills/previous
++ install -m 0755 /home/user/immortal-912d90e-r/target/release/immortal /home/user/drills/previous/immortal
++ /home/user/drills/previous/immortal --version
+immortal 0.1.0 - 912d90e482cd280f76e520e17f31595b0c19df6b
++ install -m 0755 /home/user/immortal-912d90e-r/target/release/immortaldir /home/user/drills/previous/immortaldir
++ /home/user/drills/previous/immortaldir --version
+immortaldir 0.1.0 - 912d90e482cd280f76e520e17f31595b0c19df6b
++ install -m 0755 /home/user/immortal-912d90e-r/target/release/immortalctl /home/user/drills/previous/immortalctl
++ /home/user/drills/previous/immortalctl --version
+immortalctl 0.1.0 - 912d90e482cd280f76e520e17f31595b0c19df6b
++ install -m 0755 /home/user/immortal-912d90e-r/target/release/immortallog /home/user/drills/previous/immortallog
++ /home/user/drills/previous/immortallog --version
+immortallog 0.1.0 - 912d90e482cd280f76e520e17f31595b0c19df6b
++ cp -R /home/user/immortal-912d90e-r/contrib /home/user/drills/previous/
++ test ! -e /etc/immortal
++ test ! -e /run/immortal
++ test ! -e /usr/local/sbin/immortal
++ test ! -e /usr/local/sbin/immortaldir
++ test ! -e /usr/local/bin/immortalctl
++ test ! -e /usr/local/sbin/immortallog
++ nothing_running
++ sleep 1
++ pgrep -x immortal
++ pgrep -x immortaldir
++ pgrep -x immortallog
++ pgrep -f libexec/drill-app/heartbeat
++ sudo find /run/immortal -type s
++ grep .
++ echo no supervisor, manager, service, log adapter, or socket remains
+no supervisor, manager, service, log adapter, or socket remains
++ sudo install -d -m 0755 /usr/local/libexec /usr/local/libexec/drill-app /var/db/drill-app /var/db/drill-app/api /var/log/drill-app
++ sudo install -m 0755 /home/user/drills/defs/heartbeat /usr/local/libexec/drill-app/heartbeat
+# exit: 0 2026-12-26T14:21:47Z

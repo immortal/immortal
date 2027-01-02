@@ -1,0 +1,2 @@
+fork-spawn-wait	2694602 ns/op	median of 7 samples
+fork-spawn-signal-wait	2128000 ns/op	median of 7 samples

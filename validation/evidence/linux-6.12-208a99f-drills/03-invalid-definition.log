@@ -1,0 +1,48 @@
+# step: 03-invalid-definition
+# host: Linux 6.12.118+deb13-amd64 x86_64
+# start: 2026-12-26T14:21:47Z
++ . /home/user/drills/lib.sh
++ PREV=912d90e482cd280f76e520e17f31595b0c19df6b
++ CAND=208a99f7332d734d12f189c5f5af7fe945360fd8
++ KIT=/home/user/drills
++ uname -s
++ OS=Linux
++ STATE=/var/db/drill-app
++ APPLOG=/var/log/drill-app
++ ROLLBACK=/usr/local/lib/drill-rollback
++ PREV_DIR=/home/user/drills/previous
++ BINS=/usr/local/sbin/immortal /usr/local/sbin/immortaldir /usr/local/bin/immortalctl /usr/local/sbin/immortallog
++ DEFS=/etc/immortal RUN=/run/immortal TARGET=x86_64-unknown-linux-gnu
++ CAND_DIR=/home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu
++ mktemp -d /home/user/drills/inv.XXXXXX
++ work=/home/user/drills/inv.qgxrGl
++ mkdir -m 0755 /home/user/drills/inv.qgxrGl/defs
++ mkdir -m 0700 /home/user/drills/inv.qgxrGl/run
++ sed s#/var/db/drill-app/api#/var/db/drill-app/missing# /home/user/drills/defs/v2/api.yml
++ sed s#/var/log/drill-app/worker.log#/home/user/drills/inv.qgxrGl/worker.log# /home/user/drills/defs/v2/worker.yml
++ chmod 0644 /home/user/drills/inv.qgxrGl/defs/api.yml /home/user/drills/inv.qgxrGl/defs/worker.yml
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortaldir --once --dry-run /home/user/drills/inv.qgxrGl/defs
+/home/user/drills/inv.qgxrGl/defs/api.yml: Config(Validation(["working_directory `/var/db/drill-app/missing` is unavailable: No such file or directory (os error 2)"]))
+immortaldir: 1 service mutation(s) failed; service `worker`: requires unavailable service `api`
++ dry=79
++ /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortaldir --once --runtime-dir /home/user/drills/inv.qgxrGl/run --supervisor-binary /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal /home/user/drills/inv.qgxrGl/defs
+/home/user/drills/inv.qgxrGl/defs/api.yml: Config(Validation(["working_directory `/var/db/drill-app/missing` is unavailable: No such file or directory (os error 2)"]))
+immortaldir: 1 service mutation(s) failed; service `worker`: requires unavailable service `api`
++ real=79
++ echo dry-run exit=79, one-shot exit=79
+dry-run exit=79, one-shot exit=79
++ test 79 -ne 0
++ test 79 -ne 0
++ find /home/user/drills/inv.qgxrGl/run -type s
++ test -z 
++ nothing_running
++ sleep 1
++ pgrep -x immortal
++ pgrep -x immortaldir
++ pgrep -x immortallog
++ pgrep -f libexec/drill-app/heartbeat
++ + sudo find /run/immortal -type s
+grep .
++ echo no supervisor, manager, service, log adapter, or socket remains
+no supervisor, manager, service, log adapter, or socket remains
+# exit: 0 2026-12-26T14:21:48Z

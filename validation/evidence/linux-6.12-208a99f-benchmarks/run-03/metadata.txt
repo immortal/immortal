@@ -1,0 +1,12 @@
+commit	208a99f7332d734d12f189c5f5af7fe945360fd8
+run	03
+taken	2026-12-26T14:57:30Z
+runner	Debian 13 VM, 2 vCPU, 2 GB
+Linux test-host 6.12.118+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.118-1 (2026-11-20) x86_64 GNU/Linux
+rustc 1.97.0 (2d8144b78 2026-07-07)
+binary: rustc
+commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3
+commit-date: 2026-07-07
+host: x86_64-unknown-linux-gnu
+release: 1.97.0
+LLVM version: 22.1.6

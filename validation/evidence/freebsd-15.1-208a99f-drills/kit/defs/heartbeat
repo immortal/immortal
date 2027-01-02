@@ -1,0 +1,12 @@
+#!/bin/sh
+# Drill service: one line every second, and a last line when it is asked to stop,
+# so the log shows whether a shutdown let it finish or just killed it.
+name=${1:-service}
+say() { echo "$name $(date -u +%Y-%m-%dT%H:%M:%SZ) $* pid=$$ env=${APP_ENV:-unset}"; }
+trap 'say stopped-cleanly; exit 0' TERM
+say started
+while :; do
+    sleep 1 &
+    wait $!
+    say beat
+done

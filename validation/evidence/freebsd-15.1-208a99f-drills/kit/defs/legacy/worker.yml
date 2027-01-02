@@ -1,0 +1,6 @@
+---
+cmd: /usr/local/libexec/drill-app/heartbeat worker
+require:
+  - api
+log:
+  file: /var/log/drill-app/worker.log

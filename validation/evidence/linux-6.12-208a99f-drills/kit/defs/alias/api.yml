@@ -1,0 +1,10 @@
+---
+version: 2
+command: [/usr/local/bin/api, --foreground]
+log:
+  file: /var/log/api.log
+  age: 86400
+  num: 7
+  size: 1
+stderr:
+  file: /var/log/api.err

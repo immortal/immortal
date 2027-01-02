@@ -1,0 +1,133 @@
+# step: 15-after-boot
+# host: Linux 6.12.118+deb13-amd64 x86_64
+# start: 2026-12-26T14:22:49Z
++ . /home/user/drills/lib.sh
++ PREV=912d90e482cd280f76e520e17f31595b0c19df6b
++ CAND=208a99f7332d734d12f189c5f5af7fe945360fd8
++ KIT=/home/user/drills
++ uname -s
++ OS=Linux
++ STATE=/var/db/drill-app
++ APPLOG=/var/log/drill-app
++ ROLLBACK=/usr/local/lib/drill-rollback
++ PREV_DIR=/home/user/drills/previous
++ BINS=/usr/local/sbin/immortal /usr/local/sbin/immortaldir /usr/local/bin/immortalctl /usr/local/sbin/immortallog
++ DEFS=/etc/immortal RUN=/run/immortal TARGET=x86_64-unknown-linux-gnu
++ CAND_DIR=/home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu
++ [ Linux = Linux ]
++ cat /proc/sys/kernel/random/boot_id
++ id=d368cb3d-eb27-4c17-9d57-d9348943a5f8
++ sudo cat /var/db/drill-app/boot.before
++ test d368cb3d-eb27-4c17-9d57-d9348943a5f8 != 5a0bdf8c-2abc-4b65-a23a-5349827e52ad
++ uptime
+ 14:22:49 up 0 min,  1 user,  load average: 0.13, 0.03, 0.01
++ both_ready 120
++ wait_state api ready 120
++ waited=0
++ state_of api
++ ctl status --no-header
++ awk -v s=api $2 == s { print $8 }
++ [ ready != ready ]
++ echo api is ready after 0s
+api is ready after 0s
++ wait_state worker ready 120
++ waited=0
++ state_of worker
++ ctl status --no-header
++ awk -v s=worker $2 == s { print $8 }
++ [ ready != ready ]
++ echo worker is ready after 0s
+worker is ready after 0s
++ manager_running
++ pgrep -x immortaldir
++ sleep 3
++ supervisors_run /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu
++ hash_of /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal
++ sudo sha256sum /home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-linux-gnu/immortal
++ cut -d   -f 1
++ want=975585a32716d40166b11a017463ec2c1f6383864c83372a24999a8d1604d282
++ seen=0
++ ctl status --no-header
++ sudo /usr/local/bin/immortalctl status --no-header
++ awk { print $4 }
++ exe_hash 782
++ hash_of /proc/782/exe
++ sudo sha256sum /proc/782/exe
++ cut -d   -f 1
++ [ 975585a32716d40166b11a017463ec2c1f6383864c83372a24999a8d1604d282 = 975585a32716d40166b11a017463ec2c1f6383864c83372a24999a8d1604d282 ]
++ seen=1
++ exe_hash 1023
++ hash_of /proc/1023/exe
++ sudo sha256sum /proc/1023/exe
++ cut -d   -f 1
++ [ 975585a32716d40166b11a017463ec2c1f6383864c83372a24999a8d1604d282 = 975585a32716d40166b11a017463ec2c1f6383864c83372a24999a8d1604d282 ]
++ seen=2
++ [ 2 -eq 2 ]
++ echo both supervisors run 975585a32716d40166b11a017463ec2c1f6383864c83372a24999a8d1604d282
+both supervisors run 975585a32716d40166b11a017463ec2c1f6383864c83372a24999a8d1604d282
++ snapshot
++ echo -- processes
+-- processes
++ ps -axo pid,ppid,pgid,user,etime,args
++ awk NR == 1 || /sbin\/immortal|drill-app\/heartbeat/
++ grep -v awk
+    PID    PPID    PGID USER         ELAPSED COMMAND
+    762       1     762 root           00:17 /usr/local/sbin/immortaldir --runtime-dir /run/immortal --supervisor-binary /usr/local/sbin/immortal /etc/immortal
+    776     762     776 root           00:17 /usr/local/sbin/immortaldir --runtime-dir /run/immortal --supervisor-binary /usr/local/sbin/immortal /etc/immortal
+    782     776     781 root           00:17 /usr/local/sbin/immortal --config /run/immortal/.definitions/api.launch.yml --control-dir /run/immortal/api
+    783     782     783 root           00:17 /usr/local/sbin/immortal --config /run/immortal/.definitions/api.launch.yml --control-dir /run/immortal/api
+    785     783     783 root           00:17 /usr/local/sbin/immortal --config /run/immortal/.definitions/api.launch.yml --control-dir /run/immortal/api
+    788     783     786 root           00:17 /usr/local/sbin/immortallog --max-age 86400 --keep 7 --max-bytes 1048576 /var/log/drill-app/api.log
+   1014     783     783 root           00:15 /usr/local/sbin/immortal --config /run/immortal/.definitions/api.launch.yml --control-dir /run/immortal/api
+   1016     783    1015 root           00:15 /bin/sh /usr/local/libexec/drill-app/heartbeat api
+   1023     776    1022 root           00:15 /usr/local/sbin/immortal --config /run/immortal/.definitions/worker.launch.yml --control-dir /run/immortal/worker
+   1024    1023    1024 root           00:15 /usr/local/sbin/immortal --config /run/immortal/.definitions/worker.launch.yml --control-dir /run/immortal/worker
+   1025    1024    1024 root           00:15 /usr/local/sbin/immortal --config /run/immortal/.definitions/worker.launch.yml --control-dir /run/immortal/worker
+   1027    1024    1026 root           00:15 /usr/local/sbin/immortallog /var/log/drill-app/worker.log
+   1028    1024    1024 root           00:15 /usr/local/sbin/immortal --config /run/immortal/.definitions/worker.launch.yml --control-dir /run/immortal/worker
+   1030    1024    1029 root           00:15 /bin/sh /usr/local/libexec/drill-app/heartbeat worker
++ echo -- runtime root
+-- runtime root
++ sudo find /run/immortal -mindepth 1 -maxdepth 2
++ sort
+/run/immortal/api
+/run/immortal/api/immortal.sock
+/run/immortal/api/supervisor.lock
+/run/immortal/.definitions
+/run/immortal/.definitions/api.applied.yml
+/run/immortal/.definitions/api.launch.yml
+/run/immortal/.definitions/tracker.state
+/run/immortal/.definitions/worker.applied.yml
+/run/immortal/.definitions/worker.launch.yml
+/run/immortal/worker
+/run/immortal/worker/immortal.sock
+/run/immortal/worker/supervisor.lock
++ echo -- status
+-- status
++ ctl status
++ sudo /usr/local/bin/immortalctl status
+SCOPE	SERVICE	RESULT	SUPERVISOR	MAIN	GENERATION	DESIRED	STATE	READINESS	UP	DOWN	STARTS	FAILURES	LAST	BACKOFF	LOGGER	LOGGER_LAST	COMMAND	MESSAGE
+system	api	ok	782	1016	1	up	ready	ready	15	-	1	0	-	-	ready	-	"/usr/local/libexec/drill-app/heartbeat" "api"	desired=up state=ready
+system	worker	ok	1023	1030	1	up	ready	ready	15	-	1	0	-	-	ready	-	"/usr/local/libexec/drill-app/heartbeat" "worker"	desired=up state=ready
++ echo -- last lines
+-- last lines
++ sudo tail -n 1 /var/log/drill-app/api.log /var/log/drill-app/worker.log
+==> /var/log/drill-app/api.log <==
+api 2026-12-26T14:22:51Z beat pid=1016 env=drill
+
+==> /var/log/drill-app/worker.log <==
+worker 2026-12-26T14:22:51Z beat pid=1030 env=unset
++ sudo cat /var/db/drill-app/reboot.requested
++ asked=2026-12-26T14:22:18Z
++ echo -- api from the restart request on, repeated beats left out
+-- api from the restart request on, repeated beats left out
++ sudo awk -v t=2026-12-26T14:22:18Z $2 >= t { if ($3 != "beat" || last != "beat") print; last = $3 } /var/log/drill-app/api.log
+api 2026-12-26T14:22:18Z started pid=285149 env=drill
+api 2026-12-26T14:22:19Z beat pid=285149 env=drill
+api 2026-12-26T14:22:22Z stopped-cleanly pid=285149 env=drill
+api 2026-12-26T14:22:36Z started pid=1016 env=drill
+api 2026-12-26T14:22:37Z beat pid=1016 env=drill
++ sudo awk -v t=2026-12-26T14:22:18Z $2 >= t && $3 != "beat" { print $3; exit } /var/log/drill-app/api.log
++ first=started
++ test started = stopped-cleanly
+# exit: 1 2026-12-26T14:22:52Z

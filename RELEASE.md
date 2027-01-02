@@ -38,9 +38,9 @@ this summary only says what it covers.
 
 | Gate | Last evidence | Release commit |
 |---|---|---|
-| Lifecycle benchmarks and ceilings | Met at `912d90e` on Linux, macOS, and FreeBSD | Open |
-| Install, boot, shutdown, upgrade, and rollback drills | Passed at `3befcfc` on Linux and FreeBSD; the FreeBSD ordered-shutdown script was added afterward | Open |
-| 24-hour campaigns | Met at `912d90e` on Linux, macOS, and FreeBSD | Open |
+| Lifecycle benchmarks and ceilings | Met at `208a99f` on Linux, with ceilings accepted for its current host, and macOS | Open: FreeBSD |
+| Install, boot, shutdown, upgrade, and rollback drills | Passed at `208a99f` on Linux and FreeBSD, including the ordered shutdown | Met at the candidate |
+| 24-hour campaigns | Met at `208a99f` on Linux and macOS | Open: FreeBSD record |
 | Seven-day FreeBSD canary | Met at `912d90e` | Open |
 | Process library | Met with `fork` 0.12.1 at `ee8aa20` | Recheck in CI |
 

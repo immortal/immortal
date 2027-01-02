@@ -1,0 +1,103 @@
+# step: 14-before-reboot
+# host: FreeBSD 15.1-RELEASE-p6 amd64
+# start: 2026-12-26T14:23:45Z
++ . /home/user/drills/lib.sh
++ PREV=912d90e482cd280f76e520e17f31595b0c19df6b
++ CAND=208a99f7332d734d12f189c5f5af7fe945360fd8
++ KIT=/home/user/drills
++ uname -s
++ OS=FreeBSD
++ STATE=/var/db/drill-app
++ APPLOG=/var/log/drill-app
++ ROLLBACK=/usr/local/lib/drill-rollback
++ PREV_DIR=/home/user/drills/previous
++ BINS='/usr/local/sbin/immortal /usr/local/sbin/immortaldir /usr/local/bin/immortalctl /usr/local/sbin/immortallog'
++ DEFS=/usr/local/etc/immortal RUN=/var/run/immortal TARGET=x86_64-unknown-freebsd
++ CAND_DIR=/home/user/drills/unpacked/immortal-0.25.0-x86_64-unknown-freebsd
++ manager_running
++ pgrep -x immortaldir
++ both_ready 10
++ wait_state api ready 10
++ waited=0
++ state_of api
++ ctl status --no-header
++ awk -v 's=api' '$2 == s { print $8 }'
++ [ ready '!=' ready ]
++ echo 'api is ready after 0s'
+api is ready after 0s
++ wait_state worker ready 10
++ waited=0
++ state_of worker
++ ctl status --no-header
++ awk -v 's=worker' '$2 == s { print $8 }'
++ [ ready '!=' ready ]
++ echo 'worker is ready after 0s'
+worker is ready after 0s
++ snapshot
++ echo '-- processes'
+-- processes
++ ps -axo pid,ppid,pgid,user,etime,args
++ awk 'NR == 1 || /sbin\/immortal|drill-app\/heartbeat/'
++ grep -v awk
+  PID  PPID  PGID USER         ELAPSED COMMAND
+20161     1 20161 root           00:03 daemon: /usr/local/sbin/immortaldir[20162] (daemon)
+20162 20161 20161 root           00:03 /usr/local/sbin/immortaldir --runtime-dir /var/run/immortal --supervisor-binary /usr/local/sbin/immortal /usr/local/etc/immortal
+20166 20162 20166 root           00:03 /usr/local/sbin/immortaldir --runtime-dir /var/run/immortal --supervisor-binary /usr/local/sbin/immortal /usr/local/etc/immortal
+20173 20166 20172 root           00:03 /usr/local/sbin/immortal --config /var/run/immortal/.definitions/api.launch.yml --control-dir /var/run/immortal/api
+20174 20173 20174 root           00:03 /usr/local/sbin/immortal --config /var/run/immortal/.definitions/api.launch.yml --control-dir /var/run/immortal/api
+20175 20174 20174 root           00:03 /usr/local/sbin/immortal --config /var/run/immortal/.definitions/api.launch.yml --control-dir /var/run/immortal/api
+20177 20174 20176 root           00:03 /usr/local/sbin/immortallog --max-age 86400 --keep 7 --max-bytes 1048576 /var/log/drill-app/api.log
+20188 20174 20174 root           00:01 /usr/local/sbin/immortal --config /var/run/immortal/.definitions/api.launch.yml --control-dir /var/run/immortal/api
+20190 20174 20189 root           00:01 /bin/sh /usr/local/libexec/drill-app/heartbeat api
+20202 20166 20201 root           00:01 /usr/local/sbin/immortal --config /var/run/immortal/.definitions/worker.launch.yml --control-dir /var/run/immortal/worker
+20203 20202 20203 root           00:01 /usr/local/sbin/immortal --config /var/run/immortal/.definitions/worker.launch.yml --control-dir /var/run/immortal/worker
+20204 20203 20203 root           00:01 /usr/local/sbin/immortal --config /var/run/immortal/.definitions/worker.launch.yml --control-dir /var/run/immortal/worker
+20206 20203 20205 root           00:01 /usr/local/sbin/immortallog /var/log/drill-app/worker.log
+20207 20203 20203 root           00:01 /usr/local/sbin/immortal --config /var/run/immortal/.definitions/worker.launch.yml --control-dir /var/run/immortal/worker
+20209 20203 20208 root           00:01 /bin/sh /usr/local/libexec/drill-app/heartbeat worker
++ echo '-- runtime root'
+-- runtime root
++ sudo find /var/run/immortal -mindepth 1 -maxdepth 2
++ sort
+/var/run/immortal/.definitions
+/var/run/immortal/.definitions/api.applied.yml
+/var/run/immortal/.definitions/api.launch.yml
+/var/run/immortal/.definitions/tracker.state
+/var/run/immortal/.definitions/worker.applied.yml
+/var/run/immortal/.definitions/worker.launch.yml
+/var/run/immortal/api
+/var/run/immortal/api/immortal.sock
+/var/run/immortal/api/supervisor.lock
+/var/run/immortal/worker
+/var/run/immortal/worker/immortal.sock
+/var/run/immortal/worker/supervisor.lock
++ echo '-- status'
+-- status
++ ctl status
++ sudo /usr/local/bin/immortalctl status
+SCOPE	SERVICE	RESULT	SUPERVISOR	MAIN	GENERATION	DESIRED	STATE	READINESS	UP	DOWN	STARTS	FAILURES	LAST	BACKOFF	LOGGER	LOGGER_LAST	COMMAND	MESSAGE
+system	api	ok	20173	20190	1	up	ready	ready	1	-	1	0	-	-	ready	-	"/usr/local/libexec/drill-app/heartbeat" "api"	desired=up state=ready
+system	worker	ok	20202	20209	1	up	ready	ready	1	-	1	0	-	-	ready	-	"/usr/local/libexec/drill-app/heartbeat" "worker"	desired=up state=ready
++ echo '-- last lines'
+-- last lines
++ sudo tail -n 1 /var/log/drill-app/api.log /var/log/drill-app/worker.log
+==> /var/log/drill-app/api.log <==
+api 2026-12-26T14:23:45Z beat pid=20190 env=drill
+
+==> /var/log/drill-app/worker.log <==
+worker 2026-12-26T14:23:45Z beat pid=20209 env=unset
++ sleep 3
++ [ FreeBSD '=' Linux ]
++ sysctl -n kern.boottime
++ id='{ sec = 1797675426, usec = 979209 } Sat Dec 19 10:17:06 2026'
++ again='shutdown -r now'
++ echo '{ sec = 1797675426, usec = 979209 } Sat Dec 19 10:17:06 2026'
++ sudo tee /var/db/drill-app/boot.before
+{ sec = 1797675426, usec = 979209 } Sat Dec 19 10:17:06 2026
++ date -u +%FT%TZ
++ sudo tee /var/db/drill-app/reboot.requested
+2026-12-26T14:23:48Z
++ echo 'restart scheduled'
+restart scheduled
++ nohup sh -c 'sleep 4; sudo shutdown -r now'
+# exit: 0 2026-12-26T14:23:49Z

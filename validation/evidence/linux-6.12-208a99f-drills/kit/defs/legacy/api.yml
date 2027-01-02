@@ -1,0 +1,12 @@
+---
+cmd: /usr/local/libexec/drill-app/heartbeat api
+cwd: /var/db/drill-app/api
+env:
+  APP_ENV: drill
+wait: 2
+retries: 3
+log:
+  file: /var/log/drill-app/api.log
+  age: 86400
+  num: 7
+  size: 1

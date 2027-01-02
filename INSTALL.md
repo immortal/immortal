@@ -1,10 +1,80 @@
-# Installing an Immortal release candidate
+# Installing Immortal
 
-Immortal is not yet a production release. These instructions install a reviewed
-candidate for native testing on Linux, macOS, or FreeBSD; they do not bypass the
-release gates in [RELEASE.md](RELEASE.md).
+This guide installs, upgrades, and removes Immortal on Linux, FreeBSD, and macOS.
+[RELEASE.md](RELEASE.md) says which release gates are met.
 
-## Build and install
+1. [Get a release archive](#get-a-release-archive) and verify it, or
+   [build from source](#build-from-source).
+2. Coming from the Go release, [convert the definitions](#definition-migration)
+   first.
+3. Follow the section for your platform: [Linux](#linux-systemd),
+   [FreeBSD](#freebsd-rcd), or [macOS](#macos-launchd).
+
+Run the commands in the platform sections as root, from the unpacked archive or
+the source checkout.
+
+Become root with `sudo -i`, then change to that directory again. Plain `sudo` on
+macOS keeps the home directory of the calling user. `immortalctl` refuses to search
+it as root, so it still controls the system services but reports a partial failure
+and exits `79`. `sudo -H immortalctl status` avoids that for a single command.
+
+## Get a release archive
+
+Archives are published on the
+[releases page](https://github.com/immortal/immortal/releases) from version 0.25.0
+on. Until that release is out, build from source. Pick the target for the host:
+
+| Host | Target |
+|---|---|
+| Linux, glibc 2.28 or later | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
+| FreeBSD 14.5 or later | `x86_64-unknown-freebsd`, `aarch64-unknown-freebsd` |
+| macOS, Apple silicon | `aarch64-apple-darwin` |
+
+Download the archive and the checksums into an empty directory. On FreeBSD, use
+`fetch` in place of `curl -fLO`:
+
+```sh
+version=0.25.0
+target=x86_64-unknown-linux-gnu
+url=https://github.com/immortal/immortal/releases/download/$version
+curl -fLO "$url/immortal-$version-$target.tar.gz"
+curl -fLO "$url/SHA256SUMS"
+```
+
+### Verify the archive
+
+The checksum shows that the download is complete and unchanged. The command must
+print `OK` for the archive. On macOS, use `shasum -a 256` in place of `sha256sum`:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The checksums come from the same place as the archive, so they do not prove who
+built it. The build provenance attestation does: it ties the archive to this
+repository's release workflow. Check it with the
+[GitHub CLI](https://cli.github.com), which needs a login:
+
+```sh
+gh attestation verify "immortal-$version-$target.tar.gz" \
+  --repo immortal/immortal \
+  --signer-workflow immortal/immortal/.github/workflows/release.yml
+```
+
+The archive can be verified on another machine and then copied to the host. Do
+not install it if either check fails, and report it as [SECURITY.md](SECURITY.md)
+describes. Then unpack it:
+
+```sh
+tar -xzf "immortal-$version-$target.tar.gz"
+cd "immortal-$version-$target"
+```
+
+The macOS executables are not signed with an Apple developer certificate. macOS
+may refuse to run them when a browser downloaded the archive; `curl` does not add
+the mark which causes that.
+
+## Build from source
 
 Validate and build the complete version-locked workspace natively, on the target
 host or on a dedicated VM of the same platform, as described in
@@ -18,9 +88,18 @@ cargo build --workspace --release --locked
 On FreeBSD, build on the oldest release you deploy to. A native build on 14.5 or
 later watches definitions through inotify, which older releases do not have.
 
-The install commands below read `target/release`. A development-container build keeps its
-artifacts in the container's `CARGO_TARGET_DIR` volume instead, so it does not
-produce them on the host.
+The install commands below expect the four executables in the current directory,
+as in an archive. After a source build, copy them out of `target/release` first:
+
+```sh
+cp target/release/immortal target/release/immortaldir \
+  target/release/immortallog target/release/immortalctl .
+```
+
+A development-container build keeps its artifacts in the container's
+`CARGO_TARGET_DIR` volume instead, so it does not produce them on the host.
+
+## Install the executables
 
 Before upgrading, record the path and full version output of each installed
 executable, including the source revision when available. Keep the previous
@@ -37,14 +116,34 @@ beside `immortal` unless every definition names a `log_adapter`; otherwise a
 service with a local `log` file never starts while its logger retries.
 
 ```sh
-install -m 0755 target/release/immortal /usr/local/sbin/immortal
-install -m 0755 target/release/immortaldir /usr/local/sbin/immortaldir
-install -m 0755 target/release/immortallog /usr/local/sbin/immortallog
-install -m 0755 target/release/immortalctl /usr/local/bin/immortalctl
+install -d -m 0755 /usr/local/sbin /usr/local/bin
+install -m 0755 immortal /usr/local/sbin/immortal
+install -m 0755 immortaldir /usr/local/sbin/immortaldir
+install -m 0755 immortallog /usr/local/sbin/immortallog
+install -m 0755 immortalctl /usr/local/bin/immortalctl
 ```
 
 Confirm that every long version reports the same package version and source
-revision before starting services.
+revision before starting services:
+
+```sh
+/usr/local/sbin/immortal --version
+/usr/local/sbin/immortaldir --version
+/usr/local/sbin/immortallog --version
+/usr/local/bin/immortalctl --version
+```
+
+## How an upgrade works
+
+Supervisors run independently of the directory manager. Replacing the executables
+and restarting the manager therefore interrupts no service: each running
+supervisor keeps the program it was started with, and the new `immortalctl`
+controls it. To move the services to the new version too, stop the manager, halt
+every service, and start the manager again. Each platform section gives both
+steps. Read the [changelog](CHANGELOG.md) before every upgrade.
+
+This applies between Rust releases. The Go release needs the
+[definition migration](#definition-migration), which stops the old installation.
 
 ## Definition migration
 
@@ -281,30 +380,92 @@ first, or run `scripts/rehearse-upgrade`, which plans a private copy.
 
 Treat runtime directories as disposable observation state, not configuration.
 For `immortaldir`, use `/run/immortal` on Linux and `/var/run/immortal` on
-FreeBSD or macOS; the service manager recreates these ephemeral roots after
-boot. Do not use the symlinked `/var/run` spelling on Linux because runtime
-roots must be canonical. Never copy sockets, locks, PID files, or
+FreeBSD; the service manager recreates these ephemeral roots after boot. macOS
+uses the persistent `/private/var/db/immortal/run`. Do not use the symlinked
+`/var/run` spelling on Linux because runtime roots must be canonical. Never copy sockets, locks, PID files, or
 `.definitions` snapshots from the Go installation. Do not run old and new
 directory managers against the same definitions or runtime root.
 
 ## FreeBSD rc.d
 
-Install [the example rc.d script](contrib/freebsd/immortaldir) as
-`/usr/local/etc/rc.d/immortaldir`, owned by root and executable. It uses
-FreeBSD `daemon(8)` with a supervisor PID file and restart delay so `rc.subr`
-can stop the manager rather than its child. TERM is forwarded to `immortaldir`,
+### Install on FreeBSD
+
+[Install the executables](#install-the-executables), then the two `rc.d` scripts
+and a definitions directory:
+
+```sh
+install -d -m 0755 /usr/local/etc/rc.d /usr/local/etc/immortal
+install -m 0555 contrib/freebsd/immortaldir contrib/freebsd/immortal_halt \
+  /usr/local/etc/rc.d/
+```
+
+Put the definitions into `/usr/local/etc/immortal`, check them as described under
+[Definition migration](#definition-migration), and start the manager:
+
+```sh
+sysrc immortaldir_enable=YES immortal_halt_enable=YES
+service immortal_halt start
+service immortaldir start
+immortalctl status
+```
+
+### Upgrade on FreeBSD
+
+[Install the new executables](#install-the-executables) and `rc.d` scripts over
+the old ones, then restart the manager. Services keep running:
+
+```sh
+install -m 0555 contrib/freebsd/immortaldir contrib/freebsd/immortal_halt \
+  /usr/local/etc/rc.d/
+service immortaldir restart
+```
+
+To move the services to the new version, which stops and starts each of them:
+
+```sh
+service immortaldir stop
+service immortal_halt stop
+service immortaldir start
+```
+
+### Remove from FreeBSD
+
+Stop the manager before the services, and continue only when `status` lists none:
+
+```sh
+service immortaldir stop
+service immortal_halt stop
+immortalctl status
+```
+
+```sh
+sysrc -x immortaldir_enable immortal_halt_enable
+rm /usr/local/etc/rc.d/immortaldir /usr/local/etc/rc.d/immortal_halt
+rm /usr/local/sbin/immortal /usr/local/sbin/immortaldir \
+  /usr/local/sbin/immortallog /usr/local/bin/immortalctl
+rm -r /var/run/immortal
+```
+
+Remove any other `immortaldir_` or `immortal_halt_` setting you added to
+`rc.conf`. The definitions in `/usr/local/etc/immortal` and the service logs are
+yours to keep or delete.
+
+### How the FreeBSD scripts work
+
+[The example rc.d script](contrib/freebsd/immortaldir) uses FreeBSD
+`daemon(8)` with a supervisor PID file and restart delay so `rc.subr` can stop the
+manager rather than its child. TERM is forwarded to `immortaldir`,
 which shuts down and reaps only its launcher broker; independently daemonized
 service supervisors continue running.
 
-Enable and configure it in `rc.conf`:
+These are its settings in `rc.conf` with their defaults, except that the manager
+is disabled by default:
 
 ```sh
 sysrc immortaldir_enable=YES
 sysrc immortaldir_definitions=/usr/local/etc/immortal
 sysrc immortaldir_runtime_dir=/var/run/immortal
 sysrc immortaldir_supervisor=/usr/local/sbin/immortal
-service immortaldir start
-service immortaldir status
 ```
 
 The pre-start hook recreates the runtime root with mode `0755` after boot. The
@@ -317,16 +478,9 @@ the definitions filesystem has additional mount ordering requirements.
 
 Because `rc.shutdown` stops only the manager, a system shutdown would leave
 the supervisors and their services running until the final step, which
-signals every remaining process and allows only a short fixed time. Install
-[the companion script](contrib/freebsd/immortal_halt) as
-`/usr/local/etc/rc.d/immortal_halt` as well, owned by root and executable,
-and enable it:
-
-```sh
-sysrc immortal_halt_enable=YES
-```
-
-It does nothing at start. `rc.shutdown` stops scripts in the reverse of their
+signals every remaining process and allows only a short fixed time.
+[The companion script](contrib/freebsd/immortal_halt) prevents that. It does
+nothing at start. `rc.shutdown` stops scripts in the reverse of their
 start order, and this one starts before the manager and after the network and
 the file systems, so at shutdown it runs after the manager is gone and while
 both are still available. It runs `immortalctl halt --all`, so every service
@@ -346,8 +500,75 @@ opts out.
 
 ## Linux systemd
 
-Install [the example unit](contrib/systemd/immortaldir.service), then review all
-paths before enabling it. `KillMode=process` is deliberate: restarting the
+### Install on Linux
+
+[Install the executables](#install-the-executables), then the two units and a
+definitions directory. Review the paths in the units if yours differ:
+
+```sh
+install -m 0644 contrib/systemd/immortaldir.service \
+  contrib/systemd/immortal-halt.service /etc/systemd/system/
+install -d -m 0755 /etc/immortal
+systemctl daemon-reload
+```
+
+Put the definitions into `/etc/immortal`, check them as described under
+[Definition migration](#definition-migration), and start the manager:
+
+```sh
+systemctl enable --now immortal-halt immortaldir
+immortalctl status
+```
+
+### Upgrade on Linux
+
+[Install the new executables](#install-the-executables) and units over the old
+ones, then restart the manager. Services keep running:
+
+```sh
+install -m 0644 contrib/systemd/immortaldir.service \
+  contrib/systemd/immortal-halt.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl restart immortaldir
+```
+
+To move the services to the new version, which stops and starts each of them:
+
+```sh
+systemctl stop immortaldir
+systemctl stop immortal-halt
+systemctl start immortaldir
+```
+
+Starting `immortaldir` starts the companion again.
+
+### Remove from Linux
+
+Stop the manager before the services, and continue only when `status` lists none:
+
+```sh
+systemctl stop immortaldir
+systemctl stop immortal-halt
+immortalctl status
+```
+
+```sh
+systemctl disable immortaldir immortal-halt
+rm /etc/systemd/system/immortaldir.service \
+  /etc/systemd/system/immortal-halt.service
+systemctl daemon-reload
+rm /usr/local/sbin/immortal /usr/local/sbin/immortaldir \
+  /usr/local/sbin/immortallog /usr/local/bin/immortalctl
+rm -r /run/immortal
+```
+
+The definitions in `/etc/immortal` and the service logs are yours to keep or
+delete.
+
+### How the Linux units work
+
+In [the example unit](contrib/systemd/immortaldir.service),
+`KillMode=process` is deliberate: restarting the
 directory manager must not kill service supervisors in the same cgroup. The
 unit creates `/run/immortal` before startup but does not remove it on manager
 shutdown.
@@ -355,10 +576,9 @@ shutdown.
 Because systemd stops only the manager, a system shutdown would leave the
 supervisors and their services running until its final step, which signals
 every remaining process after the network and other units are already down,
-and allows only a short fixed time. Install
-[the companion unit](contrib/systemd/immortal-halt.service) as well and enable
-it with `systemctl enable --now immortal-halt`. It does nothing at start. At
-shutdown it stops after the manager and before the network, and runs
+and allows only a short fixed time.
+[The companion unit](contrib/systemd/immortal-halt.service) prevents that. It does
+nothing at start. At shutdown it stops after the manager and before the network, and runs
 `immortalctl halt --all`, so every service gets its ordered, graceful stop
 while the system is still up. Restarting or stopping `immortaldir` alone
 leaves it, and the running services, untouched; stopping `immortal-halt` by
@@ -379,17 +599,86 @@ service that needs connectivity still has to handle its absence at boot.
 
 ## macOS launchd
 
-Create `/private/var/db/immortal/run` and `/usr/local/etc/immortal` as
-root-owned, non-group-writable directories before installing
-[the example LaunchDaemon](contrib/launchd/run.immortal.immortaldir.plist).
-Use that exact spelling: `/var` is a symlink on macOS, and runtime roots must be
-canonical. The persistent `/private/var/db` runtime root avoids relying on
-`/var/run` surviving a reboot, which matters because launchd has no pre-start
-hook to recreate one.
-It is also the macOS system root `immortalctl` discovers automatically, so the
-shipped daemon needs no `--runtime-dir` on the client side. `AbandonProcessGroup` is deliberate because service supervisors are
-independent of the directory-manager job. Validate these semantics on the
-target macOS release before using the example outside release-candidate tests.
+### Install on macOS
+
+[Install the executables](#install-the-executables), then the LaunchDaemon, its
+runtime directory, and a definitions directory:
+
+```sh
+install -d -m 0755 /private/var/db/immortal /private/var/db/immortal/run
+install -d -m 0755 /usr/local/etc/immortal
+install -m 0644 contrib/launchd/run.immortal.immortaldir.plist \
+  /Library/LaunchDaemons/
+```
+
+Put the definitions into `/usr/local/etc/immortal`, check them as described under
+[Definition migration](#definition-migration), and start the manager:
+
+```sh
+launchctl bootstrap system /Library/LaunchDaemons/run.immortal.immortaldir.plist
+immortalctl status
+```
+
+### Upgrade on macOS
+
+Stop the manager. `bootout` can return before launchd has removed the job, and
+starting it again would then fail, so wait for it. Services keep running:
+
+```sh
+launchctl bootout system/run.immortal.immortaldir
+while launchctl print system/run.immortal.immortaldir > /dev/null 2>&1; do
+  sleep 1
+done
+```
+
+To move the services to the new version, which stops and starts each of them, halt
+them now with `immortalctl halt --all`. Then
+[install the new executables](#install-the-executables) and start the manager:
+
+```sh
+install -m 0644 contrib/launchd/run.immortal.immortaldir.plist \
+  /Library/LaunchDaemons/
+launchctl bootstrap system /Library/LaunchDaemons/run.immortal.immortaldir.plist
+```
+
+### Remove from macOS
+
+Stop the manager as for an upgrade, then halt the services. Continue only when
+`status` lists none:
+
+```sh
+immortalctl halt --all
+immortalctl status
+```
+
+```sh
+rm /Library/LaunchDaemons/run.immortal.immortaldir.plist
+rm /usr/local/sbin/immortal /usr/local/sbin/immortaldir \
+  /usr/local/sbin/immortallog /usr/local/bin/immortalctl
+rm -r /private/var/db/immortal
+rm /var/log/immortaldir.out.log /var/log/immortaldir.err.log
+```
+
+The definitions in `/usr/local/etc/immortal` and the service logs are yours to
+keep or delete.
+
+### How the LaunchDaemon works
+
+The runtime directories must be owned by root and not writable by the group. Use
+the exact spelling `/private/var/db/immortal/run`: `/var` is a symlink on macOS,
+and runtime roots must be canonical. The persistent `/private/var/db` runtime root
+avoids relying on `/var/run` surviving a reboot, which matters because launchd has
+no pre-start hook to recreate one. It is also the macOS system root `immortalctl`
+discovers automatically, so the shipped daemon needs no `--runtime-dir` on the
+client side.
+
+`AbandonProcessGroup` in
+[the example LaunchDaemon](contrib/launchd/run.immortal.immortaldir.plist) is
+deliberate because service supervisors are independent of the directory-manager
+job. launchd has no counterpart to the shutdown companions on Linux and FreeBSD:
+halt the services by hand before a shutdown when they need an ordered stop. macOS
+is supported as best effort and is not a server target, so validate these
+semantics on the target release before relying on them.
 
 ## Rollback
 
