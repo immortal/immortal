@@ -53,23 +53,7 @@ impl ProcessBrokerEndpoint {
         let stream = StdUnixStream::from(self.socket);
         stream.set_nonblocking(true)?;
         let stream = UnixStream::from_std(stream)?;
-        let (mut reader, writer) = stream.into_split();
-        let (event_sender, events) = mpsc::channel(SUPERVISOR_EVENT_CAPACITY);
-        let reader_task = tokio::spawn(async move {
-            loop {
-                let event = read_event(&mut reader).await;
-                let terminal = event.is_err();
-                if event_sender.send(event).await.is_err() || terminal {
-                    return;
-                }
-            }
-        });
-        Ok(ProcessBrokerClient {
-            process: self.process,
-            writer,
-            events,
-            reader_task,
-        })
+        Ok(ProcessBrokerClient::over(stream, self.process))
     }
 }
 
@@ -83,13 +67,9 @@ pub struct ProcessBrokerClient {
 }
 
 impl ProcessBrokerClient {
-    /// Build a client over an already-connected socket for in-crate tests.
-    ///
-    /// Lets executor dispatch be exercised against a synthetic peer without
-    /// forking a real broker. Test-only, so no production path can create a
-    /// client whose peer is not the broker it reaps.
-    #[cfg(test)]
-    pub(crate) fn for_test(stream: UnixStream, process: ProcessId) -> Self {
+    /// Read the events of the broker at the other end of `stream` in a task of
+    /// its own, until the connection fails or this client is gone.
+    fn over(stream: UnixStream, process: ProcessId) -> Self {
         let (mut reader, writer) = stream.into_split();
         let (event_sender, events) = mpsc::channel(SUPERVISOR_EVENT_CAPACITY);
         let reader_task = tokio::spawn(async move {
@@ -107,6 +87,16 @@ impl ProcessBrokerClient {
             events,
             reader_task,
         }
+    }
+
+    /// Build a client over an already-connected socket for in-crate tests.
+    ///
+    /// Lets executor dispatch be exercised against a synthetic peer without
+    /// forking a real broker. Test-only, so no production path can create a
+    /// client whose peer is not the broker it reaps.
+    #[cfg(test)]
+    pub(crate) fn for_test(stream: UnixStream, process: ProcessId) -> Self {
+        Self::over(stream, process)
     }
 
     /// Write one synthetic broker event to the peer of a [`Self::for_test`] client.
