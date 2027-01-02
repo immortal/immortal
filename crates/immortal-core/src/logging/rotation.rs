@@ -32,7 +32,7 @@ pub use self::policy::{MAX_ROTATED_NAME_BYTES, RotationPolicy};
 use self::{
     age::FileAge,
     archive::{archive_location, archive_path_is_available, prune, unix_nanoseconds},
-    deferred::{Deferred, Step, StepError},
+    deferred::{Deferred, ROTATION_RETRY, Step, StepError},
     live_file::{Progress, open_append, open_replacement, put_back, remaining, sync_parent},
     policy::{validate_rotated_name, validate_rotation_policy},
 };
@@ -51,9 +51,6 @@ mod policy;
 const SPACE_WAIT: Duration = Duration::from_mins(1);
 /// Pause between two attempts to write to a full disk.
 const SPACE_RETRY: Duration = Duration::from_millis(500);
-
-/// Delay before a failed rotation is tried, and reported, again.
-const ROTATION_RETRY: Duration = Duration::from_secs(30);
 
 /// How far one unfinished line may take a file past its size limit before it
 /// is split, so a stream without line ends stays bounded.

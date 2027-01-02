@@ -1,7 +1,13 @@
 //! A step of a rotation that failed while the sink went on writing, and when it
 //! is tried and reported again.
 
-use std::{io, time::Instant};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+/// Delay before a failed rotation is tried, and reported, again.
+pub(super) const ROTATION_RETRY: Duration = Duration::from_secs(30);
 
 /// A step which failed while the sink went on writing.
 pub(super) struct Deferred {
