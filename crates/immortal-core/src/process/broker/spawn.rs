@@ -472,44 +472,4 @@ async fn wait_for_lifetime_close(stream: &mut UnixStream) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::error::Error;
-
-    use crate::supervisor::Generation;
-
-    use super::super::ProcessGroupId;
-    use super::{BrokerGeneration, LifetimeState, RetiringGroups, register_generation};
-
-    /// Registration itself releases a stale retiring entry for the new group's
-    /// ID, so no later failure can leave a kill path skipping the live group.
-    #[test]
-    fn registering_a_generation_releases_a_stale_retiring_entry() -> Result<(), Box<dyn Error>> {
-        let generation = Generation::new(1).ok_or("invalid test generation")?;
-        let reused = ProcessGroupId::try_from(4_242)?;
-        let unrelated = ProcessGroupId::try_from(4_343)?;
-        let mut generations = BTreeMap::new();
-        let mut retiring = RetiringGroups::default();
-        retiring.retire(reused);
-        retiring.retire(unrelated);
-
-        register_generation(
-            &mut generations,
-            &mut retiring,
-            generation,
-            BrokerGeneration {
-                child: None,
-                guard: None,
-                group: reused,
-                lifetime: LifetimeState::Foreground,
-            },
-        );
-        assert!(generations.contains_key(&generation));
-        assert!(!retiring.contains(reused));
-        assert!(
-            retiring.contains(unrelated),
-            "only the reused ID is released"
-        );
-        Ok(())
-    }
-}
+mod tests;
