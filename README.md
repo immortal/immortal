@@ -753,7 +753,9 @@ the service running and reports failed logger health. An accepted `start`,
 at once. A logged service
 currently rejects control `Exit`, because abandoning only the service would
 break ownership of its logging graph; use `Halt` until whole-graph detach is
-implemented.
+implemented. So does a running service that `immortaldir` manages, also while
+`immortaldir` itself is stopped: with its supervisor gone, it would be started a
+second time.
 
 The resilience contracts execute a non-executable logger target, stream 16 MiB
 through a deliberately paused logger, and run a logger which consumes EOF but
@@ -839,6 +841,21 @@ macOS, is not used: the effective user's home then comes from the account
 database. `--control-dir` is exact and does not create or reinterpret its parent
 root.
 
+A running supervisor needs its `ROOT/SERVICE` directory: through it
+`immortalctl` and `immortaldir` find it, and its lock there keeps a second copy
+away. When the directory or anything above it is removed or moved, the
+supervisor notices within about two seconds, stops its service as `SIGTERM`
+would, and exits `75`. A directory that is back within a second costs nothing; a
+symbolic link to its new place does not count, because clients refuse it. When
+only the directory of one service is gone, a running `immortaldir` starts that
+service again at its next scan. When the whole root is gone, it exits `75` at its
+next scan, and starts every enabled service again once its init system has
+restarted it; on macOS an operator has to create the root again first. A new copy
+can run beside the old one while the old one is still stopping. A service started
+by hand stays down. A lock that cannot be looked up for another reason, such as a
+permission, only causes a report. Do not remove the directory to stop services;
+use `immortalctl halt --all`.
+
 Without an exact control directory, `run.yml` selects service `run`, while
 `immortal -n sleeper sleep 30` selects service `sleeper`. Names contain 1-255
 ASCII bytes drawn from letters, digits, `_`, `-`, or `.`, may not begin with
@@ -875,8 +892,10 @@ because it looks stale, and listener cleanup removes only the exact socket
 device/inode it created. Frames are limited to 64 KiB, reads/writes/connects and
 accepts have five-second idle deadlines, except that a client awaits the reply
 to a mutation for its lifecycle deadline, and active clients are bounded. Every
-mutation is preceded by a status probe and carries `NoChild` or an exact
-generation; unguarded mutations and generation races are rejected.
+mutation is preceded by a status probe and carries the process ID of the
+supervisor that answered it and `NoChild` or an exact generation. Unguarded
+mutations, generation races, and a supervisor that has meanwhile taken the place
+of the one meant are rejected.
 
 Status responses use a typed bounded binary payload rather than an
 interpolated string or privileged JSON parser. The payload carries supervisor
@@ -938,7 +957,10 @@ status, with the cause of a failed start. So has one that was never answered,
 unless one last look shows its goal reached; its message does not say that the
 request was accepted, because nobody knows. Neither settled state
 runs a child, so a stop goal is treated as reached. Halt/exit complete when
-their owned control socket disappears. A descriptor-tracked service answers
+the control socket disappears, or another supervisor answers there, as for a
+service that `immortaldir` starts again, and the supervisor that was asked has
+also released its lock. So one whose runtime directory was moved away meanwhile
+is not reported as ended before it is. A descriptor-tracked service answers
 stop, restart, halt, and reload only after its hook and lifetime wait, so the
 reply to a mutation is awaited for the same `--timeout`, and never for less
 than five seconds; the wait that follows gets what is left of it, and at least
@@ -1140,8 +1162,9 @@ waiting for N supervisor launches` to standard error once a minute meanwhile.
 A definition counts as applied as soon as its supervisor launched with it;
 `APPLIED` is printed once the service is Ready or a short job has run, and a
 service still not Ready 15 seconds after its launch is reported but
-keeps running and is not relaunched. A start the supervisor has given up is
-reported at once as `service settled in` its final state, with the cause. `SIGTERM` and `SIGINT` are observed while idle or during
+keeps running and is not relaunched. A supervisor that ends before that is
+reported at once and launched again at the next scan. A start the supervisor has given up, or that an
+operator has stopped, is reported at once as `service settled in` its final state, with the cause. `SIGTERM` and `SIGINT` are observed while idle or during
 reconciliation; an in-flight mutation, including a slow launch batch, reaches
 its safe boundary before `immortaldir` shuts down and reaps its otherwise
 childless launcher broker. The independent service supervisors it previously
@@ -1192,7 +1215,7 @@ Help and version exit with `0`. Every executable uses a shared BSD
 | 71 | operating-system facility failure |
 | 73 | runtime/output creation failure |
 | 74 | I/O failure |
-| 75 | retryable generation conflict or timeout, or a supervisor already runs there |
+| 75 | retryable generation conflict or timeout, a supervisor already runs there, or its runtime directory was removed or moved |
 | 77 | permission/peer authorization failure |
 | 78 | invalid service/runtime configuration, including an unknown account or executable |
 | 79 | partial multi-service failure |

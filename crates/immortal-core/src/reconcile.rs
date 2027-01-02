@@ -40,6 +40,7 @@ pub use self::scan::{
     Definition, DirectoryIdentity, ScanError, ScanProblem, ScanProblemKind, ScanResult,
     canonical_definitions_directory, scan_directory,
 };
+pub(crate) use self::snapshots::is_managed;
 pub use self::snapshots::{DefinitionSnapshots, ManagerLock, StagedSnapshot, record_is_damaged};
 pub use self::tracker::DesiredStateTracker;
 

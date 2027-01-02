@@ -10,6 +10,7 @@
 use std::{
     collections::VecDeque,
     io,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -28,6 +29,7 @@ use crate::status::{LoggerLastResult, LoggerStatus, SpawnDetail};
 pub(super) enum ExecutorEvent {
     Broker(ProcessBrokerEvent),
     Shutdown,
+    RuntimeLost,
     Control(ControlCommand),
     ControlClosed,
     Timer,
@@ -67,6 +69,10 @@ pub(super) struct ExecutionContext {
     pub(super) pending_detach: Option<PendingDetach>,
     pub(super) pending_signals: VecDeque<PendingSignal>,
     pub(super) pending_stop: Option<StopCompletion>,
+    /// The runtime directory of a service with a control socket.
+    pub(super) service_directory: Option<PathBuf>,
+    /// The runtime directory, once it was lost and supervision ends for it.
+    pub(super) lost_directory: Option<PathBuf>,
     pub(super) status: RuntimeStatus,
     pub(super) stop_kill_sent: bool,
     /// A shutdown waits for a hook, a detach, or the next attempt to stop.
@@ -107,6 +113,8 @@ impl ExecutionContext {
             pending_detach: None,
             pending_signals: VecDeque::new(),
             pending_stop: None,
+            service_directory: None,
+            lost_directory: None,
             status: RuntimeStatus::new(config),
             stop_kill_sent: false,
             shutdown_requested: false,
@@ -527,7 +535,7 @@ pub(super) struct RuntimeStatus {
     pub(super) last_spawn_failure: Option<SpawnDetail>,
     pub(super) main_pid: Option<u32>,
     pub(super) main_pid_file: Option<OwnedPidFile>,
-    pub(super) main_pid_path: Option<std::path::PathBuf>,
+    pub(super) main_pid_path: Option<PathBuf>,
     pub(super) readiness_failed: bool,
     pub(super) started_at: Option<Instant>,
 }

@@ -147,8 +147,10 @@ impl ActionError {
             Self::Executor(ExecutorError::OperatingSystem(_) | ExecutorError::Daemon(_)) => {
                 ExitClass::OsError
             }
+            Self::Executor(ExecutorError::RuntimeLost(_)) | Self::ServiceFailed(_) => {
+                ExitClass::TemporaryFailure
+            }
             Self::Executor(_) => ExitClass::Software,
-            Self::ServiceFailed(_) => ExitClass::TemporaryFailure,
         }
     }
 }

@@ -6,8 +6,12 @@ use tokio::time::Instant as TokioInstant;
 
 use super::super::super::{
     AuxiliaryExecution, DesiredState, LoggerExecutionState, RestartDecision, SupervisorState,
-    apply_control_command, begin_descriptor_shutdown, completion::finish_detach,
-    prepare::prepare_execution, runtime::supervision_finished, test_support::Fixture,
+    apply_control_command,
+    completion::finish_detach,
+    control::{begin_descriptor_shutdown, begin_lost_runtime_shutdown},
+    prepare::prepare_execution,
+    runtime::supervision_finished,
+    test_support::Fixture,
 };
 use crate::{
     config::parse_str,
@@ -36,6 +40,7 @@ async fn request(
     let (command, response) = ControlCommand::for_test(Request {
         operation,
         service: "api".to_owned(),
+        expected_supervisor: Some(std::process::id()),
         expected_generation,
         scope: SignalScope::Main,
         signal: (operation == Operation::Signal).then_some(Signal::Hangup),
@@ -50,6 +55,52 @@ async fn request(
     )
     .await?;
     Ok(response)
+}
+
+/// Regression: each supervisor counts generations from one, so a halt meant for
+/// one that had just ended was carried out by the one that took its place.
+#[tokio::test]
+async fn a_request_for_another_supervisor_changes_nothing() -> Result<(), Box<dyn Error>> {
+    for operation in [
+        Operation::Start,
+        Operation::Stop,
+        Operation::Restart,
+        Operation::Once,
+        Operation::Exit,
+        Operation::Halt,
+        Operation::Signal,
+    ] {
+        let (mut fixture, generation) = stopping(None)?;
+        let prepared = prepare_execution(&fixture.config, true)?;
+        let (state, desired) = (
+            fixture.execution.machine.state(),
+            fixture.execution.machine.desired(),
+        );
+        let (command, response) = ControlCommand::for_test(Request {
+            operation,
+            service: "api".to_owned(),
+            expected_supervisor: std::process::id().checked_add(1),
+            expected_generation: GenerationMatch::Exact(generation),
+            scope: SignalScope::Main,
+            signal: (operation == Operation::Signal).then_some(Signal::Hangup),
+        });
+        apply_control_command(
+            &mut fixture.client,
+            "api",
+            command,
+            &prepared.execution,
+            &fixture.config,
+            &mut fixture.execution,
+        )
+        .await?;
+        let response = response.await?;
+        assert_eq!(response.code, ResponseCode::Conflict, "{operation:?}");
+        assert!(response.message.starts_with("another supervisor"));
+        assert_eq!(fixture.execution.machine.state(), state);
+        assert_eq!(fixture.execution.machine.desired(), desired);
+        assert_eq!(fixture.execution.pending_stop, None);
+    }
+    Ok(())
 }
 
 async fn answer(
@@ -119,6 +170,31 @@ async fn a_stopping_service_cannot_be_detached() -> Result<(), Box<dyn Error>> {
     );
     assert!(fixture.execution.pending_detach.is_none());
     assert_eq!(fixture.execution.pending_stop, Some(StopCompletion::Down));
+    Ok(())
+}
+
+/// Regression: `exit` left a service of `immortaldir` running without a
+/// supervisor, and the next scan started it a second time.
+#[tokio::test]
+async fn a_managed_service_cannot_be_detached() -> Result<(), Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!("immortal-managed-{}", std::process::id()));
+    let records = root.join(".definitions");
+    std::fs::create_dir_all(&records)?;
+    let mut codes = Vec::new();
+    for record in [None, Some("other.applied.yml"), Some("api.applied.yml")] {
+        if let Some(record) = record {
+            std::fs::write(records.join(record), "")?;
+        }
+        let mut fixture = Fixture::new()?;
+        fixture.notify_generation()?;
+        fixture.execution.loggers.clear();
+        fixture.execution.service_directory = Some(root.join("api"));
+        let refused = request(&mut fixture, Operation::Exit).await?.try_recv();
+        assert_eq!(fixture.execution.pending_detach.is_some(), refused.is_err());
+        codes.push(refused.ok().map(|response| response.code));
+    }
+    std::fs::remove_dir_all(&root)?;
+    assert_eq!(codes, [None, None, Some(ResponseCode::Invalid)]);
     Ok(())
 }
 
@@ -194,6 +270,17 @@ async fn a_failed_detach_keeps_the_newer_goal() -> Result<(), Box<dyn Error>> {
     let _response = request(&mut fixture, Operation::Exit).await?;
     assert!(fixture.execution.pending_detach.is_some());
     assert_eq!(fixture.execution.machine.desired(), DesiredState::Up);
+    // Losing the runtime directory does not take back what was asked for.
+    fixture.execution.service_directory = Some("/run/immortal/api".into());
+    let prepared = prepare_execution(&fixture.config, true)?;
+    begin_lost_runtime_shutdown(
+        &mut fixture.client,
+        &prepared.execution,
+        &fixture.config,
+        &mut fixture.execution,
+    )
+    .await?;
+    assert!(fixture.execution.lost_directory.is_none() && !fixture.execution.shutdown_requested);
     fixture.execution.machine.set_desired(DesiredState::Down);
 
     finish_detach(

@@ -27,11 +27,11 @@ use immortaldir::cli::actions::{ReconcileAction as DirectoryAction, reconcile};
 use tokio::{runtime::Builder, time::sleep};
 
 use super::{
-    DEADLINE, halt_if_present, service_status, set_desired_state, wait_for_ready_command,
-    wait_for_service_absence, wait_for_service_state,
+    DEADLINE, halt_if_present, lost_runtime::prove_one_copy_after_the_root_moved, service_status,
+    set_desired_state, wait_for_ready_command, wait_for_service_absence, wait_for_service_state,
 };
 
-const SERVICES: [&str; 5] = ["api", "other", "gone", "hand", "needed"];
+const SERVICES: [&str; 6] = ["api", "other", "gone", "hand", "needed", "moved"];
 
 pub(super) fn prove_lost_supervisors(root: &Path) -> Result<(), Box<dyn Error>> {
     let definitions = root.join("lost-definitions");
@@ -42,7 +42,7 @@ pub(super) fn prove_lost_supervisors(root: &Path) -> Result<(), Box<dyn Error>> 
     }
     // Brokers are created before any Tokio runtime exists.
     let mut passes = Vec::new();
-    for _pass in 0..15 {
+    for _pass in 0..17 {
         passes.push(start_process_broker()?);
     }
     let tokio = Builder::new_current_thread().enable_all().build()?;
@@ -135,10 +135,15 @@ async fn run(
     reconcile::execute_with_endpoint(&action, Some(pass()?)).await?;
 
     prove_supervisors_started_by_hand(&action, &mut pass).await?;
-    prove_a_change_waits_before_its_requirement(&action, &mut pass).await
+    prove_a_change_waits_before_its_requirement(&action, &mut pass).await?;
+    prove_one_copy_after_the_root_moved(&action, &mut pass).await
 }
 
-fn sleep_definition(definitions: &Path, name: &str, seconds: &str) -> std::io::Result<()> {
+pub(super) fn sleep_definition(
+    definitions: &Path,
+    name: &str,
+    seconds: &str,
+) -> std::io::Result<()> {
     fs::write(
         definitions.join(format!("{name}.yml")),
         format!("version: 2\ncommand: [/bin/sleep, '{seconds}']\n"),
@@ -167,15 +172,20 @@ async fn kill_supervisor(runtime: &Path, name: &str) -> Result<(), Box<dyn Error
         }
         sleep(Duration::from_millis(10)).await;
     }
+    if is_running(service)? {
+        return Err(format!("`{name}` outlived the lock of its supervisor").into());
+    }
+    Ok(())
+}
+
+/// Whether the process exists and is not only waiting to be reaped.
+pub(super) fn is_running(process: u32) -> std::io::Result<bool> {
     let state = Command::new("ps")
-        .args(["-o", "stat=", "-p", &service.to_string()])
+        .args(["-o", "stat=", "-p", &process.to_string()])
         .output()?
         .stdout;
     let state = String::from_utf8_lossy(&state);
-    if !state.trim().is_empty() && !state.trim().starts_with('Z') {
-        return Err(format!("`{name}` outlived the lock of its supervisor: {state}").into());
-    }
-    Ok(())
+    Ok(!state.trim().is_empty() && !state.trim().starts_with('Z'))
 }
 
 /// A supervisor without any record: the same command is kept, another one is

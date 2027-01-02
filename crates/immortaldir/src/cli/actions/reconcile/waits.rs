@@ -20,6 +20,7 @@ use immortal_core::{
     config::ServiceConfig,
     runtime::{DiscoveryResult, discover_live, supervisor_is_active},
     status::{ServiceState, StartEnd, StatusSnapshot},
+    supervisor::DesiredState,
 };
 use tokio::time::{Instant, sleep, timeout};
 
@@ -33,7 +34,8 @@ use super::{
 ///
 /// Ready is the goal; a job that already ran to its end reached it unseen. A
 /// service still not Ready at the lifecycle deadline is reported as an
-/// isolated failure; it keeps running and is not relaunched. The state is
+/// isolated failure; it keeps running and is not relaunched. A supervisor that
+/// has ended meanwhile is reported at once. The state is
 /// looked at once even past the deadline, which a whole batch shares. Once the
 /// manager is `ending`, the wait is given up without a verdict.
 pub(super) async fn confirm_started(
@@ -53,6 +55,11 @@ pub(super) async fn confirm_started(
         {
             outcome?;
             break;
+        }
+        // It held its lock before its launch was reported, and keeps it until it
+        // has ended. The next scan can launch another one.
+        if current.is_none() && !supervisor_is_active(&root.join(name))? {
+            return Err(ServiceFailureKind::SupervisorEnded.into());
         }
         if ending.load(Ordering::Relaxed) {
             return Ok(());
@@ -75,6 +82,8 @@ pub(super) fn start_outcome(
     let given_up = match (status.state, status.start_ended(0)) {
         (ServiceState::Ready, _) | (_, Some(StartEnd::Ran)) => return Some(Ok(())),
         (ServiceState::Failed, _) | (_, Some(StartEnd::NeverStarted)) => true,
+        // It is launched to be up, so somebody has stopped it since.
+        (ServiceState::Down, None) => status.desired == DesiredState::Down,
         _ => false,
     };
     given_up.then_some(Err(ServiceFailureKind::StartAbandoned {

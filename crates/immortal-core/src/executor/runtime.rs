@@ -19,14 +19,14 @@ use super::{
     BROKER_EVENT_TIMEOUT, BrokerLoggerId, ControlCommand, ControlListener, ControlSetup,
     DEFAULT_MAX_CONTROL_CLIENTS, DesiredState, ExecutionContext, ExecutorError, ExecutorEvent,
     OwnedPidFile, PreparedExecution, PreparedLaunch, ProcessBrokerClient, ProcessBrokerEvent,
-    ProcessMode, ServiceConfig, StartupReporter, StateMachine, SupervisionOutcome, SupervisorState,
-    TerminationSignals, advance_childless_state, advance_logger_shutdown, apply_control_command,
-    begin_descriptor_shutdown, begin_requested_shutdown, begin_supervisor_shutdown,
-    broker_lifetime_plan, broker_start_error, cancel_auxiliary,
+    RuntimeWatch, ServiceConfig, StartupReporter, StateMachine, SupervisionOutcome,
+    SupervisorState, TerminationSignals, advance_childless_state, advance_logger_shutdown,
+    apply_control_command, begin_lost_runtime_shutdown, begin_requested_shutdown,
+    begin_termination, broker_lifetime_plan, broker_start_error,
     fail_childless_start_on_logger_exhaustion, handle_broker_event, handle_due_logger_timers,
     handle_executor_timer, handle_lifecycle_timer, is_due, next_executor_event, outcome,
     reap_broker, run_control_server, shutdown_broker, start_down_loggers,
-    start_process_broker_with_logging,
+    start_process_broker_with_logging, unless_lost,
 };
 
 pub(super) fn run_prepared(
@@ -120,7 +120,7 @@ pub(super) async fn drive_controlled_service(
         config,
         signals,
         Some(&mut control_commands),
-        Some(setup.service_name.as_str()),
+        Some(&setup),
     )
     .await;
     let _ = shutdown_sender.send(true);
@@ -148,6 +148,17 @@ pub(super) async fn wait_for_ready(client: &mut ProcessBrokerClient) -> Result<(
     }
 }
 
+/// Only a service with a control socket can wait for its loggers.
+fn begin_execution(
+    config: &ServiceConfig,
+    loggers: Vec<BrokerLoggerId>,
+    setup: Option<&ControlSetup>,
+) -> ExecutionContext {
+    let mut execution = ExecutionContext::new(config, loggers, setup.is_some());
+    execution.service_directory = setup.map(|setup| setup.owner.directory().to_owned());
+    execution
+}
+
 pub(super) async fn drive_service(
     client: &mut ProcessBrokerClient,
     commands: PreparedExecution,
@@ -155,9 +166,10 @@ pub(super) async fn drive_service(
     config: &ServiceConfig,
     signals: &mut TerminationSignals,
     mut controls: Option<&mut mpsc::Receiver<ControlCommand>>,
-    service_name: Option<&str>,
+    setup: Option<&ControlSetup>,
 ) -> Result<SupervisionOutcome, ExecutorError> {
-    let mut execution = ExecutionContext::new(config, loggers, controls.is_some());
+    let mut execution = begin_execution(config, loggers, setup);
+    let mut runtime = RuntimeWatch::new(setup.map(|setup| &setup.owner));
     start_down_loggers(client, &mut execution).await?;
 
     loop {
@@ -207,8 +219,8 @@ pub(super) async fn drive_service(
             return Ok(outcome);
         }
 
-        match next_executor_event(client, signals, &mut controls, execution.next_deadline()).await?
-        {
+        let deadline = execution.next_deadline();
+        match next_executor_event(client, signals, &mut controls, &mut runtime, deadline).await? {
             ExecutorEvent::Timer => {
                 handle_due_logger_timers(client, &mut execution).await?;
                 // A lifecycle hook and the generation keep separate deadlines,
@@ -221,36 +233,14 @@ pub(super) async fn drive_service(
                 }
             }
             ExecutorEvent::Shutdown => {
-                cancel_auxiliary(client, &mut execution).await?;
-                // A detach already sent either ends supervision by itself or
-                // fails, and only then is there a service to stop.
-                if execution.pending_detach.is_some() {
-                    execution.shutdown_requested = true;
-                } else if config.process_mode == ProcessMode::DescriptorTracking
-                    && execution.machine.state().live_generation().is_some()
-                {
-                    if execution.lifecycle.is_some() {
-                        execution.shutdown_requested = true;
-                    } else {
-                        execution.shutdown_requested = false;
-                        execution.shutdown_retry = None;
-                        begin_descriptor_shutdown(client, &commands, config, &mut execution)
-                            .await?;
-                    }
-                } else {
-                    begin_supervisor_shutdown(
-                        client,
-                        &mut execution.machine,
-                        &mut execution.pending_stop,
-                        &mut execution.deadline,
-                        &mut execution.stop_kill_sent,
-                        &mut execution.pending_signals,
-                    )
-                    .await?;
-                }
+                begin_termination(client, &commands, config, &mut execution).await?;
+            }
+            ExecutorEvent::RuntimeLost => {
+                begin_lost_runtime_shutdown(client, &commands, config, &mut execution).await?;
             }
             ExecutorEvent::Control(command) => {
-                let name = service_name.ok_or(ExecutorError::ControlServerStopped)?;
+                let setup = setup.ok_or(ExecutorError::ControlServerStopped)?;
+                let name = &setup.service_name;
                 apply_control_command(client, name, command, &commands, config, &mut execution)
                     .await?;
             }
@@ -273,7 +263,8 @@ pub(super) async fn drive_service(
 ///
 /// # Errors
 ///
-/// Returns a drain or logger-shutdown failure.
+/// Returns a drain or logger-shutdown failure, or that the runtime directory
+/// was lost when supervision ended for that.
 pub(super) async fn finish_supervision(
     client: &mut ProcessBrokerClient,
     commands: &PreparedExecution,
@@ -287,12 +278,13 @@ pub(super) async fn finish_supervision(
     if !advance_logger_shutdown(client, lifecycle_finished, execution).await? {
         return Ok(None);
     }
-    Ok(Some(outcome(
+    let outcome = outcome(
         &execution.machine,
         &execution.tracker,
         &execution.status,
         execution.terminal_failure,
-    )))
+    );
+    unless_lost(outcome, execution.lost_directory.take()).map(Some)
 }
 
 /// Consume every signal acknowledgement still owed once supervision has finished.

@@ -8,18 +8,15 @@
 use std::{io, time::Duration};
 
 use immortal_core::{
-    control::{
-        CONTROL_IO_TIMEOUT, GenerationMatch, Operation, Response, ResponseCode, SignalScope,
-        TransportError,
-    },
+    control::{CONTROL_IO_TIMEOUT, Operation, Response, ResponseCode, TransportError},
     exit::ExitClass,
-    runtime::RuntimeService,
+    runtime::{RuntimeService, SupervisorLock},
     status::{ServiceState, StartEnd, StatusSnapshot},
     supervisor::Generation,
 };
 use tokio::time::sleep;
 
-use super::{FINAL_LOOK, OutputRecord, ScopedService, exchange, record};
+use super::{FINAL_LOOK, OutputRecord, ScopedService, exchange, record, status_request};
 use crate::cli::actions::ActionError;
 
 const LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -30,34 +27,80 @@ const SUPERVISOR_EXITED: &str = "supervisor exited";
 pub(super) struct Initial {
     pub(super) generation: Option<Generation>,
     pub(super) starts: u64,
+    /// The process that showed it, and the only one that may carry out the
+    /// request.
+    pub(super) supervisor: Option<u32>,
     /// A generation was running, and not already being stopped.
     pub(super) running: bool,
+}
+
+impl Initial {
+    pub(super) fn shown_by(probe: &Response) -> Self {
+        let status = probe.status.as_ref();
+        Self {
+            generation: probe.generation,
+            starts: status.map_or(0, |status| status.starts),
+            supervisor: status.and_then(|status| status.supervisor_pid),
+            running: status.is_some_and(|status| {
+                matches!(
+                    status.state,
+                    ServiceState::Starting
+                        | ServiceState::Running
+                        | ServiceState::Ready
+                        | ServiceState::Paused
+                )
+            }),
+        }
+    }
+
+    /// What to compare `status` with.
+    ///
+    /// A halted supervisor may be succeeded by another one within one poll, as
+    /// `immortaldir` starts one. That one has counted nothing of what was seen.
+    fn for_supervisor_of(self, status: &StatusSnapshot) -> Self {
+        if self.was_succeeded(status) {
+            Self::default()
+        } else {
+            self
+        }
+    }
+
+    fn was_succeeded(self, status: &StatusSnapshot) -> bool {
+        self.supervisor.is_some()
+            && status.supervisor_pid.is_some()
+            && self.supervisor != status.supervisor_pid
+    }
+}
+
+/// Whether the supervisor that was asked has ended, when it no longer answers
+/// at its path: nobody does, or `another` one.
+///
+/// Its directory can also have been moved away, while it still stops its
+/// service. Its lock tells. Another supervisor in the same directory holds the
+/// same lock, and could take it only after the one before had ended. Without a
+/// lock that was the supervisor's, its end is not known.
+fn has_ended(lock: Option<&SupervisorLock>, another: bool) -> bool {
+    lock.is_some_and(|lock| {
+        !lock.is_held().unwrap_or(true) || (another && lock.is_in_place().unwrap_or(false))
+    })
 }
 
 pub(super) async fn wait_for_completion(
     service: &RuntimeService,
     operation: Operation,
     initial: Initial,
+    lock: Option<&SupervisorLock>,
     accepted: Response,
     last: &mut Option<Response>,
 ) -> Result<(Response, WaitOutcome), ActionError> {
     loop {
         sleep(LIFECYCLE_POLL_INTERVAL).await;
-        let response = match exchange(
-            service,
-            Operation::Status,
-            GenerationMatch::Any,
-            SignalScope::Main,
-            None,
-            CONTROL_IO_TIMEOUT,
-        )
-        .await
-        {
+        let response = match exchange(service, &status_request(service), CONTROL_IO_TIMEOUT).await {
             Ok(response) => response,
-            Err(error)
-                if matches!(operation, Operation::Exit | Operation::Halt)
-                    && supervisor_has_gone(&error) =>
-            {
+            Err(error) if ends_supervisor(operation) && supervisor_has_gone(&error) => {
+                if !has_ended(lock, false) {
+                    continue;
+                }
                 return Ok((
                     Response {
                         message: SUPERVISOR_EXITED.to_owned(),
@@ -75,12 +118,28 @@ pub(super) async fn wait_for_completion(
             .status
             .as_ref()
             .ok_or(ActionError::StatusUnavailable)?;
+        if ends_supervisor(operation) && initial.was_succeeded(status) {
+            if !has_ended(lock, true) {
+                continue;
+            }
+            return Ok((
+                Response {
+                    message: SUPERVISOR_EXITED.to_owned(),
+                    ..accepted
+                },
+                WaitOutcome::Completed,
+            ));
+        }
         let outcome = operation_outcome(operation, initial, response.generation, status);
         if outcome != WaitOutcome::Pending {
             return Ok((response, outcome));
         }
         *last = Some(response);
     }
+}
+
+pub(super) const fn ends_supervisor(operation: Operation) -> bool {
+    matches!(operation, Operation::Exit | Operation::Halt)
 }
 
 /// Whether a failed poll shows that an ending supervisor has ended.
@@ -112,32 +171,33 @@ pub(super) async fn unanswered(
     service: &ScopedService,
     operation: Operation,
     initial: Initial,
+    lock: Option<&SupervisorLock>,
     waited: Duration,
 ) -> Result<(OutputRecord, Option<ExitClass>), ActionError> {
-    let look = exchange(
+    let seen = exchange(
         &service.service,
-        Operation::Status,
-        GenerationMatch::Any,
-        SignalScope::Main,
-        None,
+        &status_request(&service.service),
         FINAL_LOOK,
     )
     .await;
-    let response = match look {
-        Ok(response) => response,
-        Err(error)
-            if matches!(operation, Operation::Exit | Operation::Halt)
-                && supervisor_has_gone(&error) =>
-        {
-            let response = Response {
-                code: ResponseCode::Ok,
-                generation: None,
-                message: SUPERVISOR_EXITED.to_owned(),
-                status: None,
-            };
-            return Ok((record(service, response), None));
-        }
-        Err(_) => return Err(ActionError::LifecycleTimeout),
+    let another = seen.as_ref().is_ok_and(|response| {
+        response
+            .status
+            .as_ref()
+            .is_some_and(|status| initial.was_succeeded(status))
+    });
+    let gone = another || seen.as_ref().is_err_and(supervisor_has_gone);
+    if gone && has_ended(lock, another) && ends_supervisor(operation) {
+        let response = Response {
+            code: ResponseCode::Ok,
+            generation: None,
+            message: SUPERVISOR_EXITED.to_owned(),
+            status: None,
+        };
+        return Ok((record(service, response), None));
+    }
+    let Ok(response) = seen else {
+        return Err(ActionError::LifecycleTimeout);
     };
     // A signal has no goal to look for.
     let outcome = match &response.status {
@@ -249,6 +309,7 @@ pub(super) fn operation_outcome(
     current_generation: Option<Generation>,
     status: &StatusSnapshot,
 ) -> WaitOutcome {
+    let initial = initial.for_supervisor_of(status);
     let settled = matches!(status.state, ServiceState::Failed | ServiceState::Exited);
     let ended = status.start_ended(initial.starts);
     let ran = ended == Some(StartEnd::Ran);

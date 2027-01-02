@@ -64,6 +64,8 @@ pub(super) enum ServiceFailureKind {
         last_result: Option<LastResult>,
         blocker: Option<StartBlocker>,
     },
+    /// The supervisor ended before its service was ready.
+    SupervisorEnded,
     /// A required service is neither ready nor a job that finished successfully.
     RequirementNotReady(String),
     /// The same command still runs under the name of a missing file.
@@ -156,6 +158,9 @@ impl Display for ServiceFailureKind {
                     (None, None) => Ok(()),
                 }
             }
+            Self::SupervisorEnded => formatter.write_str(
+                "the supervisor ended before its service was ready; the next scan starts it again",
+            ),
             Self::RequirementNotReady(requirement) => {
                 write!(
                     formatter,
@@ -186,6 +191,7 @@ impl Error for ServiceFailureKind {
             Self::Remote(_)
             | Self::LifecycleTimeout(_)
             | Self::StartAbandoned { .. }
+            | Self::SupervisorEnded
             | Self::RequirementNotReady(_)
             | Self::StillNamed(_)
             | Self::ActiveWithoutControl => None,

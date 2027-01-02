@@ -80,6 +80,7 @@ fn all_signal_names_round_trip() -> Result<(), Box<dyn Error>> {
         let request = Request {
             operation: Operation::Signal,
             service: "api.worker-1".to_owned(),
+            expected_supervisor: Some(u32::MAX),
             expected_generation: GenerationMatch::Exact(Generation::from_protocol(42)),
             scope: SignalScope::Group,
             signal: Some(signal),
@@ -99,6 +100,7 @@ fn status_is_valid_before_the_first_child() {
         &Request {
             operation: Operation::Status,
             service: "api".to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Any,
             scope: SignalScope::Main,
             signal: None,
@@ -123,6 +125,7 @@ fn restart_is_bound_to_the_exact_live_generation() -> Result<(), Box<dyn Error>>
         &Request {
             operation: Operation::Restart,
             service: "api".to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,
@@ -137,6 +140,7 @@ fn restart_is_bound_to_the_exact_live_generation() -> Result<(), Box<dyn Error>>
         &Request {
             operation: Operation::Restart,
             service: "api".to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(generation),
             scope: SignalScope::Main,
             signal: None,
@@ -163,6 +167,7 @@ fn signal_requires_a_live_generation() {
         &Request {
             operation: Operation::Signal,
             service: "api".to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: Some(Signal::Hangup),
@@ -187,6 +192,7 @@ fn manual_restart_resets_configured_failure() -> Result<(), Box<dyn Error>> {
         &Request {
             operation: Operation::Restart,
             service: "api".to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,
@@ -221,6 +227,7 @@ fn every_lifecycle_operation_round_trips() -> Result<(), Box<dyn Error>> {
         let request = Request {
             operation,
             service: "api".to_owned(),
+            expected_supervisor: None,
             expected_generation: if operation == Operation::Status {
                 GenerationMatch::Any
             } else {
@@ -247,6 +254,7 @@ fn rejects_oversized_truncated_and_trailing_frames() -> Result<(), Box<dyn Error
     let mut valid = Request {
         operation: Operation::Status,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::NoChild,
         scope: SignalScope::Main,
         signal: None,
@@ -265,6 +273,7 @@ fn rejects_unknown_version_operation_scope_and_signal() -> Result<(), Box<dyn Er
     let request = Request {
         operation: Operation::Signal,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::NoChild,
         scope: SignalScope::Main,
         signal: Some(Signal::Hangup),
@@ -314,6 +323,7 @@ fn rejects_unsafe_names_and_inconsistent_signal_fields() {
     let unsafe_name = Request {
         operation: Operation::Status,
         service: "../api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,
@@ -326,6 +336,7 @@ fn rejects_unsafe_names_and_inconsistent_signal_fields() {
     let missing = Request {
         operation: Operation::Signal,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::NoChild,
         scope: SignalScope::Main,
         signal: None,
@@ -338,6 +349,7 @@ fn rejects_unsafe_names_and_inconsistent_signal_fields() {
     let unguarded = Request {
         operation: Operation::Restart,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,
@@ -454,6 +466,7 @@ async fn async_transport_round_trips_one_request_and_response() -> Result<(), Bo
     let request = Request {
         operation: Operation::Signal,
         service: "worker".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Exact(Generation::from_protocol(9)),
         scope: SignalScope::Group,
         signal: Some(Signal::Terminate),
@@ -486,6 +499,7 @@ async fn async_transport_rejects_declared_oversized_frames_before_payload_read()
     let request = Request {
         operation: Operation::Status,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,
@@ -532,6 +546,7 @@ async fn owned_listener_restricts_mode_and_authenticates_owner() -> Result<(), B
     let request = Request {
         operation: Operation::Status,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,
@@ -658,6 +673,7 @@ async fn server_loop_isolates_bad_clients_and_dispatches_authenticated_requests(
     let request = Request {
         operation: Operation::Status,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,
@@ -711,6 +727,7 @@ async fn server_shutdown_delivers_a_response_that_was_already_queued() -> Result
     let request = Request {
         operation: Operation::Halt,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::NoChild,
         scope: SignalScope::Group,
         signal: None,
@@ -864,6 +881,7 @@ async fn server_loop_survives_aborted_peers() -> Result<(), Box<dyn Error>> {
     let request = Request {
         operation: Operation::Status,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,

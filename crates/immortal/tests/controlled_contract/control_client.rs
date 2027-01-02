@@ -37,6 +37,7 @@ pub(crate) fn status(socket: &Path) -> Result<Response, Box<dyn Error>> {
                 .and_then(|name| name.to_str())
                 .ok_or("invalid test service path")?
                 .to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Any,
             scope: SignalScope::Main,
             signal: None,
@@ -55,6 +56,7 @@ pub(crate) fn lifecycle_request(
         &Request {
             operation,
             service: service.to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(generation),
             scope: SignalScope::Main,
             signal: None,

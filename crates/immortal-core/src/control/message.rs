@@ -29,6 +29,9 @@ use super::{
     },
 };
 
+/// The payload of a request starts with its supervisor; zero means any.
+const SUPERVISOR_BYTES: usize = 4;
+
 /// One authenticated request sent to a single supervisor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Request {
@@ -36,6 +39,10 @@ pub struct Request {
     pub operation: Operation,
     /// Service name expected at the socket endpoint.
     pub service: String,
+    /// Process ID of the supervisor meant, as its status reported it. Each
+    /// supervisor counts generations from one, so a generation alone would also
+    /// fit the one that has taken its place. `None` addresses whichever answers.
+    pub expected_supervisor: Option<u32>,
     /// Optimistic-concurrency generation condition.
     pub expected_generation: GenerationMatch,
     /// Signal target. Ignored for lifecycle operations.
@@ -54,15 +61,17 @@ impl Request {
     pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
         validate_request(self)?;
         let name = self.service.as_bytes();
-        let name_length = u16::try_from(name.len()).map_err(|_| ProtocolError::NameTooLong)?;
-        let mut frame = Vec::with_capacity(HEADER_BYTES + name.len());
+        let payload_length =
+            u16::try_from(SUPERVISOR_BYTES + name.len()).map_err(|_| ProtocolError::NameTooLong)?;
+        let mut frame = Vec::with_capacity(HEADER_BYTES + SUPERVISOR_BYTES + name.len());
         frame.extend_from_slice(&MAGIC);
         frame.push(PROTOCOL_VERSION);
         frame.push(self.operation.code());
         frame.push(self.scope.code());
         frame.push(self.signal.map_or(0, Signal::code));
         frame.extend_from_slice(&self.expected_generation.encode().to_be_bytes());
-        frame.extend_from_slice(&name_length.to_be_bytes());
+        frame.extend_from_slice(&payload_length.to_be_bytes());
+        frame.extend_from_slice(&self.expected_supervisor.unwrap_or(0).to_be_bytes());
         frame.extend_from_slice(name);
         if frame.len() > MAX_FRAME_BYTES {
             return Err(ProtocolError::FrameTooLarge(frame.len()));
@@ -96,10 +105,14 @@ impl Request {
             SignalScope::from_code(scope_code).ok_or(ProtocolError::UnknownScope(scope_code))?;
         let signal_code = cursor.byte()?;
         let generation_value = u64::from_be_bytes(cursor.take::<8>()?);
-        let name_length = usize::from(u16::from_be_bytes(cursor.take::<2>()?));
+        let payload_length = usize::from(u16::from_be_bytes(cursor.take::<2>()?));
+        let name_length = payload_length
+            .checked_sub(SUPERVISOR_BYTES)
+            .ok_or(ProtocolError::Truncated)?;
         if name_length > MAX_SERVICE_NAME_BYTES {
             return Err(ProtocolError::NameTooLong);
         }
+        let supervisor = u32::from_be_bytes(cursor.take::<SUPERVISOR_BYTES>()?);
         let name_bytes = cursor.bytes(name_length)?;
         if !cursor.is_empty() {
             return Err(ProtocolError::TrailingBytes);
@@ -115,6 +128,7 @@ impl Request {
         let request = Self {
             operation,
             service,
+            expected_supervisor: (supervisor != 0).then_some(supervisor),
             expected_generation: GenerationMatch::decode(generation_value),
             scope,
             signal,
@@ -126,6 +140,9 @@ impl Request {
 
 pub(super) fn validate_request(request: &Request) -> Result<(), ProtocolError> {
     validate_service_name(&request.service)?;
+    if request.expected_supervisor == Some(0) {
+        return Err(ProtocolError::InvalidSupervisor);
+    }
     if request.operation != Operation::Status && request.expected_generation == GenerationMatch::Any
     {
         return Err(ProtocolError::MissingGenerationMatch);

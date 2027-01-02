@@ -60,6 +60,7 @@ pub(crate) fn prove_a_pause_outlasting_readiness_fails_readiness_on_continue(
     let signal = |signal| Request {
         operation: Operation::Signal,
         service: runtime.service_name().to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Exact(generation),
         scope: SignalScope::Main,
         signal: Some(signal),
@@ -104,6 +105,7 @@ pub(crate) fn prove_a_pause_outlasting_readiness_fails_readiness_on_continue(
         &Request {
             operation: Operation::Halt,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,

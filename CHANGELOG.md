@@ -20,6 +20,8 @@ does not read its configuration.
   `--config` file with `66`, and an unknown account or program with `78`.
 - Log files are written as the service's `user`, which needs write access to
   their directory.
+- A supervisor whose runtime directory is removed or moved stops its service and
+  exits with `75`. Use `immortalctl halt --all` to stop services.
 - One `immortaldir` at a time may manage a runtime directory; a second one exits
   with `75`.
 - A renamed definition starts under its new name only after the old one is

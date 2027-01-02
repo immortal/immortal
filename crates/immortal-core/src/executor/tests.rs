@@ -676,6 +676,7 @@ fn pending_operator_signal(
     let (command, response) = ControlCommand::for_test(Request {
         operation: Operation::Signal,
         service: "trailing".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,

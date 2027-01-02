@@ -32,6 +32,7 @@ fn polled(operation: Operation, before: u64, status: &StatusSnapshot) -> WaitOut
         generation: None,
         starts: before,
         running: false,
+        ..Initial::default()
     };
     operation_outcome(operation, initial, None, status)
 }
@@ -69,6 +70,7 @@ fn the_end_of_an_earlier_generation_is_not_the_run_asked_for() {
         generation: Some(Generation::FIRST),
         starts: 1,
         running: true,
+        ..Initial::default()
     };
     assert_eq!(
         operation_outcome(Operation::Once, running, None, &down),

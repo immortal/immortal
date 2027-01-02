@@ -34,6 +34,7 @@ fn childless(runtime: &RuntimeDirectory, operation: Operation) -> Result<(), Box
         &Request {
             operation,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,

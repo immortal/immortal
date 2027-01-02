@@ -12,15 +12,15 @@ use std::{
 
 use immortal_core::{
     control::{
-        CONTROL_IO_TIMEOUT, GenerationMatch, Operation, Request, Response, ResponseCode, Signal,
+        CONTROL_IO_TIMEOUT, GenerationMatch, Operation, Request, Response, ResponseCode,
         SignalScope, TransportError, read_response_with_timeout, write_request,
     },
     exit::ExitClass,
     runtime::{
-        MAX_RUNTIME_SERVICES, RuntimeRootError, RuntimeService, discover, discover_user,
-        supervisor_is_active, system_runtime_root, user_runtime_root,
+        MAX_RUNTIME_SERVICES, RuntimeRootError, RuntimeService, SupervisorLock, discover,
+        discover_user, supervisor_is_active, system_runtime_root, user_runtime_root,
     },
-    status::{LoggerLastResult, ServiceState, StatusSnapshot, desired_state_name},
+    status::{LoggerLastResult, StatusSnapshot, desired_state_name},
     supervisor::Generation,
 };
 use serde::Serialize;
@@ -302,15 +302,19 @@ async fn contact(
     action: &ControlAction,
     operation: Operation,
 ) -> Result<(OutputRecord, Option<ExitClass>), ActionError> {
+    // Opened before the supervisor is asked anything, so that its end is seen
+    // even when its directory goes first.
+    let mut lock = if waiting::ends_supervisor(operation) {
+        SupervisorLock::open(&service.service.directory).unwrap_or_default()
+    } else {
+        None
+    };
     let (expected_generation, initial) = if operation == Operation::Status {
         (GenerationMatch::Any, Initial::default())
     } else {
         let status = exchange(
             &service.service,
-            Operation::Status,
-            GenerationMatch::Any,
-            SignalScope::Main,
-            None,
+            &status_request(&service.service),
             CONTROL_IO_TIMEOUT,
         )
         .await?;
@@ -318,41 +322,32 @@ async fn contact(
             let class = response_exit_class(status.code);
             return Ok((record(service, status), Some(class)));
         }
+        // One that the supervisor did not hold while it answered is not its own.
+        lock = lock.filter(|lock| lock.is_held().unwrap_or(false));
         let generation = status.generation;
         (
             generation.map_or(GenerationMatch::NoChild, GenerationMatch::Exact),
-            Initial {
-                generation,
-                starts: status.status.as_ref().map_or(0, |status| status.starts),
-                running: status.status.as_ref().is_some_and(|status| {
-                    matches!(
-                        status.state,
-                        ServiceState::Starting
-                            | ServiceState::Running
-                            | ServiceState::Ready
-                            | ServiceState::Paused
-                    )
-                }),
-            },
+            Initial::shown_by(&status),
         )
     };
     // One budget covers the reply and the wait after it: a supervisor may
     // withhold the reply to a mutation until the work is complete.
     let started = Instant::now();
     let patience = reply_timeout(operation, action.wait_timeout);
-    let reply = exchange(
-        &service.service,
+    let request = Request {
         operation,
+        service: service.service.name.clone(),
+        expected_supervisor: initial.supervisor,
         expected_generation,
-        action.scope,
-        action.signal,
-        patience,
-    )
-    .await
-    .map_err(|error| reply_error(operation, error));
+        scope: action.scope,
+        signal: action.signal,
+    };
+    let reply = exchange(&service.service, &request, patience)
+        .await
+        .map_err(|error| reply_error(operation, error));
     let mut response = match reply {
         Err(ActionError::LifecycleTimeout) => {
-            return unanswered(service, operation, initial, patience).await;
+            return unanswered(service, operation, initial, lock.as_ref(), patience).await;
         }
         reply => reply?,
     };
@@ -374,7 +369,14 @@ async fn contact(
                 .wait_timeout
                 .saturating_sub(started.elapsed())
                 .max(FINAL_LOOK),
-            wait_for_completion(&service.service, operation, initial, response, &mut last),
+            wait_for_completion(
+                &service.service,
+                operation,
+                initial,
+                lock.as_ref(),
+                response,
+                &mut last,
+            ),
         )
         .await;
         response = match (waited, last) {
@@ -425,50 +427,39 @@ fn reply_error(operation: Operation, error: ActionError) -> ActionError {
     }
 }
 
+/// The probe that precedes a request and follows it up.
+fn status_request(service: &RuntimeService) -> Request {
+    Request {
+        operation: Operation::Status,
+        service: service.name.clone(),
+        expected_supervisor: None,
+        expected_generation: GenerationMatch::Any,
+        scope: SignalScope::Main,
+        signal: None,
+    }
+}
+
 /// Ask one supervisor and wait for its answer, all within `deadline`.
 async fn exchange(
     service: &RuntimeService,
-    operation: Operation,
-    expected_generation: GenerationMatch,
-    scope: SignalScope,
-    signal: Option<Signal>,
+    request: &Request,
     deadline: Duration,
 ) -> Result<Response, ActionError> {
-    timeout(
-        deadline,
-        request(
-            service,
-            operation,
-            expected_generation,
-            scope,
-            signal,
-            deadline,
-        ),
-    )
-    .await
-    .map_err(|_elapsed| ActionError::Transport(TransportError::Timeout))?
+    timeout(deadline, send(service, request, deadline))
+        .await
+        .map_err(|_elapsed| ActionError::Transport(TransportError::Timeout))?
 }
 
-async fn request(
+async fn send(
     service: &RuntimeService,
-    operation: Operation,
-    expected_generation: GenerationMatch,
-    scope: SignalScope,
-    signal: Option<Signal>,
+    request: &Request,
     reply_timeout: Duration,
 ) -> Result<Response, ActionError> {
     let mut stream = timeout(CONTROL_IO_TIMEOUT, UnixStream::connect(&service.socket))
         .await
         .map_err(|_| ActionError::ConnectTimeout)?
         .map_err(ActionError::Connect)?;
-    let request = Request {
-        operation,
-        service: service.name.clone(),
-        expected_generation,
-        scope,
-        signal,
-    };
-    write_request(&mut stream, &request).await?;
+    write_request(&mut stream, request).await?;
     read_response_with_timeout(&mut stream, reply_timeout)
         .await
         .map_err(ActionError::from)

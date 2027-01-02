@@ -39,6 +39,8 @@ pub enum ProtocolError {
     MissingSignal,
     /// A mutating operation omitted its optimistic generation condition.
     MissingGenerationMatch,
+    /// A request names process zero as its supervisor.
+    InvalidSupervisor,
     /// A non-signal operation carried a signal.
     UnexpectedSignal,
     /// Service name exceeds `MAX_SERVICE_NAME_BYTES`.
@@ -84,6 +86,9 @@ impl Display for ProtocolError {
             Self::MissingGenerationMatch => {
                 formatter.write_str("mutating control operation omitted its generation condition")
             }
+            Self::InvalidSupervisor => {
+                formatter.write_str("control request names no valid supervisor process")
+            }
             Self::UnexpectedSignal => {
                 formatter.write_str("non-signal operation unexpectedly carried a signal")
             }
@@ -121,6 +126,7 @@ impl Error for ProtocolError {
             | Self::UnknownResponsePayload(_)
             | Self::MissingSignal
             | Self::MissingGenerationMatch
+            | Self::InvalidSupervisor
             | Self::UnexpectedSignal
             | Self::NameTooLong
             | Self::MessageTooLong

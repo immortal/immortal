@@ -555,6 +555,12 @@ impl RotatingFile {
             .last()
             .map_or(0, |archive| archive.unix_nanoseconds().saturating_add(1));
         let timestamp = unix_nanoseconds(SystemTime::now()).max(newest);
+        // Such a name is not taken for an archive, so it would never be removed.
+        if timestamp == u64::MAX {
+            return Err(io::Error::other(
+                "an existing archive has the last possible time in its name",
+            ));
+        }
         for _ in 0..1024 {
             self.archive_sequence = self
                 .archive_sequence

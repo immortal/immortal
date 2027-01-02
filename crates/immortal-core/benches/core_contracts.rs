@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let request = Request {
         operation: Operation::Status,
         service: "api.worker-1".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,

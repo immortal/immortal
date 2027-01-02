@@ -544,6 +544,9 @@ sends a generation-bound detach request to the broker; only a successful detach
 transitions the supervisor to `Exited`, after which the empty broker is shut
 down and reaped while the service is deliberately reparented to the OS; the
 released group also leaves the retiring set, so shutdown never awaits it.
+A live service with a record in the `.definitions` directory beside its own is
+not detached: a missing supervisor tells `immortaldir` that the service has to be
+started, and nothing would tell it of the one left running.
 
 Pre-start conditions and post-exit hooks use broker task identities rather than
 service generations, but retain the same bounded IPC, process-group isolation,
@@ -838,9 +841,21 @@ directory is accepted.
 Two kinds of trouble are told apart. A full disk, a manager killed at any step, an
 operator who acts during a pass, and another writer of the same log cost no
 service and no output: each step either leaves the old state usable or is
-completed by the next pass. The runtime state itself being removed or closed while
-it is used is only detected and reported. Without it nothing can be launched, so a
-service caught between Halt and launch waits until a pass finds it usable.
+completed by the next pass. The records of the manager being removed or closed
+while they are used is only detected and reported. Without them nothing can be
+launched, so a service caught between Halt and launch waits until a pass finds
+them usable.
+
+A supervisor whose own directory is removed or moved ends with its service. It
+could not be reached any more, and a manager that finds the root empty would
+start the service a second time. Each second it compares the lock it holds with
+the file at its path, and only an absent or another file at two looks in a row
+counts; any other failed lookup is reported and changes nothing. Native events
+were considered and not used: they follow a directory rather than its path, so
+they miss a rename further up, and they would cost every supervisor a thread and
+an inotify instance, of which Linux grants a user few. Nothing outside the
+directory records that the supervisor ran, so a manager that is started before
+the old one has stopped its service can run both for that long.
 
 One manager holds an advisory lock on the snapshot directory. Two would each
 halt what the other launched. The lock is taken after the broker was forked, so

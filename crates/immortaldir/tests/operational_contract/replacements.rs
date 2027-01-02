@@ -18,7 +18,7 @@ use immortal_core::{
     control::Operation,
     process::{ProcessId, ProcessSignal, SignalTarget, signal},
     runtime::supervisor_is_active,
-    status::ServiceState,
+    status::{ServiceState, StatusSnapshot},
 };
 use tokio::runtime::Builder;
 
@@ -119,6 +119,24 @@ pub(super) fn prove_replacements(root: &Path) -> Result<(), Box<dyn Error>> {
     result.and(cleanup)
 }
 
+/// Regression: `exit` left the service running, and the next scan started it a
+/// second time.
+async fn prove_exit_is_refused(runtime: &Path) -> Result<(), Box<dyn Error>> {
+    let supervisor = service_status(runtime, "a-fast").await?.1.status;
+    if set_desired_state(runtime, "a-fast", Operation::Exit)
+        .await
+        .is_ok()
+    {
+        return Err("a managed service was left without its supervisor".into());
+    }
+    let after = service_status(runtime, "a-fast").await?.1.status;
+    let pids = |status: Option<StatusSnapshot>| {
+        status.map(|status| (status.supervisor_pid, status.main_pid))
+    };
+    assert_eq!(pids(supervisor), pids(after));
+    Ok(())
+}
+
 async fn run(fixture: &Fixture<'_>) -> Result<(), Box<dyn Error>> {
     let (definitions, runtime) = (fixture.definitions, fixture.runtime);
     let executable = std::env::current_exe()?;
@@ -129,6 +147,8 @@ async fn run(fixture: &Fixture<'_>) -> Result<(), Box<dyn Error>> {
     for name in ["a-fast", "b-slow"] {
         wait_for_ready_command(runtime, name, "v1").await?;
     }
+
+    prove_exit_is_refused(runtime).await?;
 
     // The fast service is back before the slow one has ended.
     for name in ["a-fast", "b-slow"] {

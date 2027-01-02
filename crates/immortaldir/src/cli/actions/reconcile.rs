@@ -663,6 +663,7 @@ async fn status(service: &RuntimeService) -> Result<Response, ServiceFailureKind
     let request = Request {
         operation: Operation::Status,
         service: service.name.clone(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,
@@ -679,6 +680,10 @@ async fn mutate(
     let request = Request {
         operation,
         service: service.name.clone(),
+        expected_supervisor: current
+            .status
+            .as_ref()
+            .and_then(|status| status.supervisor_pid),
         expected_generation: current
             .generation
             .map_or(GenerationMatch::NoChild, GenerationMatch::Exact),

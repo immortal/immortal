@@ -5,8 +5,9 @@ use std::{
 };
 
 use immortal_core::{
+    runtime::RuntimeOwner,
     status::{LastResult, ServiceState, StatusSnapshot},
-    supervisor::StateMachine,
+    supervisor::{DesiredState, StateMachine},
 };
 use tokio::time::{Duration, Instant, timeout};
 
@@ -33,6 +34,20 @@ fn a_finished_job_is_a_successful_start() {
     assert!(start_outcome(&not_started, None).is_none());
     let restarting = status(ServiceState::Backoff, 1, Some(LastResult::Exited(1)));
     assert!(start_outcome(&restarting, None).is_none());
+}
+
+/// Regression: a service that was stopped before it was ready was waited for
+/// until the deadline, and every other change with it.
+#[test]
+fn a_start_that_was_stopped_is_reported_without_waiting() {
+    let mut stopped = status(ServiceState::Down, 0, None);
+    stopped.desired = DesiredState::Down;
+    assert!(matches!(
+        start_outcome(&stopped, None),
+        Some(Err(ServiceFailureKind::StartAbandoned { .. }))
+    ));
+    stopped.state = ServiceState::Stopping;
+    assert!(start_outcome(&stopped, None).is_none());
 }
 
 #[test]
@@ -102,6 +117,7 @@ async fn a_start_wait_ends_at_the_shared_deadline_or_when_the_manager_ends()
     let running = AtomicBool::new(false);
     let later = Instant::now() + Duration::from_hours(1);
     let bound = Duration::from_secs(10);
+    let supervisor = RuntimeOwner::acquire(&canonical.join("api"))?;
 
     let past = timeout(
         bound,
@@ -109,7 +125,10 @@ async fn a_start_wait_ends_at_the_shared_deadline_or_when_the_manager_ends()
     )
     .await;
     let ended = timeout(bound, confirm_started(&canonical, "api", later, &ending)).await;
-    fs::remove_dir(&root)?;
+    // Regression: a supervisor that had ended was waited for until the deadline.
+    drop(supervisor);
+    let gone = timeout(bound, confirm_started(&canonical, "api", later, &running)).await;
+    fs::remove_dir_all(&root)?;
 
     assert!(matches!(
         past?,
@@ -118,5 +137,9 @@ async fn a_start_wait_ends_at_the_shared_deadline_or_when_the_manager_ends()
         ))
     ));
     assert!(matches!(ended?, Ok(())));
+    assert!(matches!(
+        gone?,
+        Err(MutationError::Isolated(ServiceFailureKind::SupervisorEnded))
+    ));
     Ok(())
 }

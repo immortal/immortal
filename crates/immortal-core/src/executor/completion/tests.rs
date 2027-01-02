@@ -182,6 +182,7 @@ async fn operate(
     let (command, response) = ControlCommand::for_test(Request {
         operation,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Exact(generation),
         scope: SignalScope::Main,
         signal: None,

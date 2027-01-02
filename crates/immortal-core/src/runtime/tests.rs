@@ -16,9 +16,10 @@ use tokio::net::UnixListener;
 
 use super::{
     CONTROL_SOCKET_NAME, DiscoveryProblemKind, MAX_CONTROL_SOCKET_PATH_BYTES, RuntimeOwner,
-    SUPERVISOR_LOCK_NAME, discover, discover_live, discover_user, discover_with_owner, lock_within,
-    owned_by_another_user, prepare_user_service_directory_at, runtime_root_from_home,
-    runtime_root_from_home_for_owner, supervisor_is_active, system_runtime_root,
+    SUPERVISOR_LOCK_NAME, SupervisorLock, discover, discover_live, discover_user,
+    discover_with_owner, lock_within, owned_by_another_user, prepare_user_service_directory_at,
+    runtime_root_from_home, runtime_root_from_home_for_owner, supervisor_is_active,
+    system_runtime_root,
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -397,5 +398,75 @@ fn a_missing_home_is_named() -> Result<(), Box<dyn Error>> {
         .ok_or("a missing home was accepted")?;
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(error.to_string().contains("/nonexistent/home"));
+    Ok(())
+}
+
+/// A removed, moved, or replaced directory is no longer the held one; a lookup
+/// that fails otherwise must not pass for either.
+#[test]
+fn runtime_owner_notices_a_directory_that_is_not_its_own() -> Result<(), Box<dyn Error>> {
+    let parent = TestDirectory::new()?;
+    let (root, moved) = (parent.path().join("run"), parent.path().join("moved"));
+    fs::create_dir(&root)?;
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
+    let service = root.join("api");
+    let owner = RuntimeOwner::acquire(&service)?;
+    assert!(owner.is_in_place()?);
+
+    fs::rename(&root, &moved)?;
+    assert!(!owner.is_in_place()?);
+    File::create(&root)?;
+    assert!(!owner.is_in_place()?);
+    fs::remove_file(&root)?;
+    symlink(&root, &root)?;
+    assert!(owner.is_in_place().is_err());
+    fs::remove_file(&root)?;
+
+    fs::create_dir(&root)?;
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
+    let successor = RuntimeOwner::acquire(&service)?;
+    assert!(successor.is_in_place()?);
+    assert!(!owner.is_in_place()?);
+
+    fs::remove_dir_all(&root)?;
+    // Clients refuse a link, wherever it leads.
+    symlink(&moved, &root)?;
+    assert!(!owner.is_in_place()?);
+    fs::remove_file(&root)?;
+    fs::rename(&moved, &root)?;
+    assert!(owner.is_in_place()?);
+    fs::rename(&service, root.join("elsewhere"))?;
+    symlink("elsewhere", &service)?;
+    assert!(!owner.is_in_place()?);
+    fs::remove_file(&service)?;
+    fs::rename(root.join("elsewhere"), &service)?;
+    assert!(owner.is_in_place()?);
+    assert!(!successor.is_in_place()?);
+    fs::remove_file(service.join(SUPERVISOR_LOCK_NAME))?;
+    assert!(!owner.is_in_place()?);
+    Ok(())
+}
+
+/// An opened lock follows its supervisor, not the path or the next supervisor
+/// there.
+#[test]
+fn an_opened_lock_follows_its_supervisor() -> Result<(), Box<dyn Error>> {
+    let root = TestDirectory::new()?;
+    let service = root.path().join("api");
+    assert!(SupervisorLock::open(&service)?.is_none());
+    let owner = RuntimeOwner::acquire(&service)?;
+    let lock = SupervisorLock::open(&service)?.ok_or("the lock was not found")?;
+    assert!(lock.is_held()? && lock.is_in_place()?);
+
+    fs::rename(&service, root.path().join("moved"))?;
+    let successor = RuntimeOwner::acquire(&service)?;
+    assert!(lock.is_held()? && !lock.is_in_place()?);
+    drop(owner);
+    assert!(!lock.is_held()?);
+    // Looking keeps no one from taking the lock.
+    drop(successor);
+    let lock = SupervisorLock::open(&service)?.ok_or("the lock was not found")?;
+    assert!(!lock.is_held()?);
+    RuntimeOwner::acquire(&service)?;
     Ok(())
 }

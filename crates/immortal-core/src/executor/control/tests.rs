@@ -7,7 +7,7 @@ use std::{error::Error, future::pending};
 use super::super::{
     DesiredState, ExecutorEvent, SupervisorState, prepare::prepare_execution, test_support::Fixture,
 };
-use super::{begin_requested_shutdown, select_executor_event};
+use super::{begin_lost_runtime_shutdown, begin_requested_shutdown, select_executor_event};
 use crate::{process::ProcessBrokerEvent, supervisor::StateMachine};
 
 /// Regression: a shutdown requested while a stop hook ran was carried out
@@ -46,12 +46,37 @@ async fn a_queued_broker_event_is_handled_before_an_expired_deadline() -> Result
             pending(),
             pending(),
             async {},
+            async {},
         )
         .await?;
         assert!(matches!(
             event,
             ExecutorEvent::Broker(ProcessBrokerEvent::Ready)
         ));
+    }
+    Ok(())
+}
+
+/// The loss is seen every second, so acting on it must happen once, and not at
+/// all when the supervisor was ending for another reason.
+#[tokio::test]
+async fn a_lost_runtime_directory_ends_supervision_once() -> Result<(), Box<dyn Error>> {
+    for (desired, lost) in [(DesiredState::Up, true), (DesiredState::Halt, false)] {
+        let mut fixture = Fixture::new()?;
+        let prepared = prepare_execution(&fixture.config, false)?;
+        fixture.execution.machine.set_desired(desired);
+        fixture.execution.service_directory = Some("/run/immortal/api".into());
+        for _ in 0..2 {
+            begin_lost_runtime_shutdown(
+                &mut fixture.client,
+                &prepared.execution,
+                &fixture.config,
+                &mut fixture.execution,
+            )
+            .await?;
+            assert_eq!(fixture.execution.machine.desired(), DesiredState::Halt);
+            assert_eq!(fixture.execution.lost_directory.is_some(), lost);
+        }
     }
     Ok(())
 }

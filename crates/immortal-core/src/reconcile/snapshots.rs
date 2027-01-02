@@ -123,6 +123,29 @@ pub fn record_is_damaged(error: &io::Error) -> bool {
     )
 }
 
+/// Whether `immortaldir` keeps a record of the service in this runtime directory,
+/// and so would start the service again once its supervisor is gone.
+///
+/// A record that cannot be looked for counts as one.
+pub(crate) fn is_managed(service_directory: &Path) -> bool {
+    let (Some(root), Some(name)) = (
+        service_directory.parent(),
+        service_directory.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return false;
+    };
+    ["launch", "applied"].into_iter().any(|kind| {
+        let record = root
+            .join(SNAPSHOT_DIRECTORY)
+            .join(record_file_name(name, kind));
+        !matches!(fs::symlink_metadata(record), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    })
+}
+
+fn record_file_name(name: &str, kind: &str) -> String {
+    format!("{name}.{kind}.yml")
+}
+
 /// Secure store for immutable normalized definitions passed to new supervisors.
 #[derive(Debug)]
 pub struct DefinitionSnapshots {
@@ -672,6 +695,6 @@ impl DefinitionSnapshots {
                 "unsafe snapshot service name",
             ));
         }
-        Ok(self.directory.join(format!("{name}.{kind}.yml")))
+        Ok(self.directory.join(record_file_name(name, kind)))
     }
 }

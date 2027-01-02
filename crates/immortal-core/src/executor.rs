@@ -34,6 +34,7 @@ mod error;
 mod events;
 mod foreground;
 mod logger;
+mod lost_runtime;
 mod outcome;
 mod overdue;
 mod prepare;
@@ -85,8 +86,8 @@ use self::{
         PendingCompletion, PendingDetach, PendingSignal, RuntimeStatus, is_due,
     },
     control::{
-        LifecycleHookRequest, apply_control_command, begin_descriptor_shutdown,
-        begin_lifecycle_hook, begin_requested_shutdown, begin_supervisor_shutdown,
+        LifecycleHookRequest, apply_control_command, begin_lifecycle_hook,
+        begin_lost_runtime_shutdown, begin_requested_shutdown, begin_termination,
         cancel_pending_work, next_executor_event, request_group_stop,
     },
     events::{
@@ -97,6 +98,7 @@ use self::{
         handle_due_logger_timers, logger_status, logger_tier_is_down, schedule_logger_restart,
         start_down_loggers,
     },
+    lost_runtime::{RuntimeWatch, unless_lost},
     overdue::{OverdueReports, ending, keep_killing_generation, keep_killing_task, keep_waiting},
     prepare::{PreparedExecution, PreparedLaunch, broker_lifetime_plan, prepare_execution},
     readiness::{act_on_recorded_readiness_failure, handle_readiness_timer},

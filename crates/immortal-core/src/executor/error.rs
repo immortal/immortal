@@ -9,6 +9,7 @@ use std::{
     error::Error,
     fmt::{self, Display, Formatter},
     io,
+    path::PathBuf,
 };
 
 use super::{ChildEvent, DaemonError, ProcessBrokerError, ProcessBrokerEvent, TransitionError};
@@ -24,6 +25,8 @@ pub enum ExecutorError {
     Definition(io::Error),
     /// The runtime directory of the service cannot be owned.
     Runtime(io::Error),
+    /// The runtime directory was removed or moved, so the service was stopped.
+    RuntimeLost(PathBuf),
     Daemon(DaemonError),
     Broker(ProcessBrokerError),
     Transition(TransitionError),
@@ -41,6 +44,11 @@ impl Display for ExecutorError {
             Self::OperatingSystem(error) | Self::Definition(error) | Self::Runtime(error) => {
                 Display::fmt(error, formatter)
             }
+            Self::RuntimeLost(directory) => write!(
+                formatter,
+                "the service was stopped because its runtime directory {} was removed or moved",
+                directory.display()
+            ),
             Self::Daemon(error) => Display::fmt(error, formatter),
             Self::Broker(error) => Display::fmt(error, formatter),
             Self::Transition(error) => Display::fmt(error, formatter),
@@ -73,6 +81,7 @@ impl Error for ExecutorError {
             Self::Broker(error) => Some(error),
             Self::Transition(error) => Some(error),
             Self::Unsupported(_)
+            | Self::RuntimeLost(_)
             | Self::BrokerTimedOut(_)
             | Self::ContainmentFailed(_)
             | Self::UnexpectedBrokerEvent(_)

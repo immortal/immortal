@@ -33,7 +33,7 @@ use super::{
     RuntimeOrigin, RuntimeScope, ScopedService, Target, WaitOutcome, abandoned, contact,
     discover_from_roots, discovery_roots_with, exchange,
     output::render_output,
-    record, reply_error, reply_timeout, select_targets,
+    record, reply_error, reply_timeout, select_targets, status_request,
     waiting::operation_outcome,
 };
 
@@ -289,7 +289,10 @@ async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>
                 code: ResponseCode::Ok,
                 generation: Some(generation),
                 message: "state=ready".to_owned(),
-                status: Some(StatusSnapshot::from_machine(&ready_machine()?)),
+                status: Some(StatusSnapshot {
+                    supervisor_pid: Some(4242),
+                    ..StatusSnapshot::from_machine(&ready_machine()?)
+                }),
             },
         )
         .await?;
@@ -298,6 +301,7 @@ async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>
         let mut mutation_connection = listener.accept().await?;
         let mutation = read_request(mutation_connection.stream_mut()).await?;
         assert_eq!(mutation.operation, Operation::Restart);
+        assert_eq!(mutation.expected_supervisor, Some(4242));
         assert_eq!(
             mutation.expected_generation,
             GenerationMatch::Exact(generation)
@@ -511,25 +515,15 @@ async fn a_withheld_reply_is_awaited_for_the_given_time() -> Result<(), Box<dyn 
         }
         Ok::<(), Box<dyn Error>>(())
     };
+    let stop = immortal_core::control::Request {
+        operation: Operation::Stop,
+        expected_generation: GenerationMatch::NoChild,
+        scope: SignalScope::Group,
+        ..status_request(&service.service)
+    };
     let client = async {
-        let impatient = exchange(
-            &service.service,
-            Operation::Stop,
-            GenerationMatch::NoChild,
-            SignalScope::Group,
-            None,
-            WITHHELD / 10,
-        )
-        .await;
-        let patient = exchange(
-            &service.service,
-            Operation::Stop,
-            GenerationMatch::NoChild,
-            SignalScope::Group,
-            None,
-            WITHHELD * 50,
-        )
-        .await;
+        let impatient = exchange(&service.service, &stop, WITHHELD / 10).await;
+        let patient = exchange(&service.service, &stop, WITHHELD * 50).await;
         (impatient, patient)
     };
     let (server_result, (impatient, patient)) = tokio::join!(server, client);

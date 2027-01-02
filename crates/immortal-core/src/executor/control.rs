@@ -16,29 +16,32 @@ use super::{
     DesiredState, ExecutionContext, ExecutorError, ExecutorEvent, Generation, LifecycleExecution,
     LifecycleHookKind, LifecycleHookState, LoggerExecutionState, Operation, PendingDetach,
     PendingSignal, PreparedExecution, ProcessBrokerClient, ProcessBrokerError, ProcessBrokerEvent,
-    ProcessCommand, ProcessMode, ProcessSignal, Response, ResponseCode, SERVICE_STOP_GRACE,
-    ServiceConfig, Signal, SignalScope, StateMachine, StopCompletion, SupervisorState,
-    TerminationSignals, TransitionError, allocate_task, cancel_auxiliary, decide_request, ending,
-    start_down_loggers, status_message,
+    ProcessCommand, ProcessMode, ProcessSignal, Response, ResponseCode, RuntimeWatch,
+    SERVICE_STOP_GRACE, ServiceConfig, Signal, SignalScope, StateMachine, StopCompletion,
+    SupervisorState, TerminationSignals, TransitionError, allocate_task, cancel_auxiliary,
+    decide_request, ending, start_down_loggers, status_message,
 };
+use crate::reconcile::is_managed;
 
 pub(super) async fn next_executor_event(
     client: &mut ProcessBrokerClient,
     signals: &mut TerminationSignals,
     controls: &mut Option<&mut mpsc::Receiver<ControlCommand>>,
+    runtime: &mut RuntimeWatch<'_>,
     deadline: Option<TokioInstant>,
 ) -> Result<ExecutorEvent, ExecutorError> {
     select_executor_event(
         client.next_event(),
         signals.recv(),
         receive_control(controls),
+        runtime.lost(),
         wait_for_deadline(deadline),
     )
     .await
 }
 
 /// Take the first ready source, in a fixed order: broker, shutdown, control,
-/// then the deadline.
+/// the loss of the runtime directory, then the deadline.
 ///
 /// A broker answer that already arrived must win over a deadline that passed
 /// meanwhile, or the timer would act on a wait the answer has already ended.
@@ -47,16 +50,18 @@ pub(super) async fn next_executor_event(
 /// keep arriving; they are bounded by the processes the broker owns and by a
 /// 32-event queue, so a burst ends and the other sources are polled again.
 /// Every wait is cancellation-safe.
-pub(super) async fn select_executor_event<B, S, C, T>(
+pub(super) async fn select_executor_event<B, S, C, L, T>(
     broker: B,
     shutdown: S,
     control: C,
+    lost: L,
     timer: T,
 ) -> Result<ExecutorEvent, ExecutorError>
 where
     B: Future<Output = Result<ProcessBrokerEvent, ProcessBrokerError>>,
     S: Future<Output = io::Result<()>>,
     C: Future<Output = Option<ControlCommand>>,
+    L: Future<Output = ()>,
     T: Future<Output = ()>,
 {
     tokio::select! {
@@ -70,6 +75,7 @@ where
             ExecutorEvent::ControlClosed,
             ExecutorEvent::Control,
         )),
+        () = lost => Ok(ExecutorEvent::RuntimeLost),
         () = timer => Ok(ExecutorEvent::Timer),
     }
 }
@@ -471,6 +477,78 @@ pub(super) async fn begin_lifecycle_hook(
     Ok(())
 }
 
+/// Act on a TERM or INT to the supervisor: stop the service and end.
+///
+/// # Errors
+///
+/// Returns the failure of the shutdown it begins.
+pub(super) async fn begin_termination(
+    client: &mut ProcessBrokerClient,
+    commands: &PreparedExecution,
+    config: &ServiceConfig,
+    execution: &mut ExecutionContext,
+) -> Result<(), ExecutorError> {
+    cancel_auxiliary(client, execution).await?;
+    // A detach already sent either ends supervision by itself or fails, and
+    // only then is there a service to stop.
+    if execution.pending_detach.is_some() {
+        execution.shutdown_requested = true;
+        return Ok(());
+    }
+    if config.process_mode == ProcessMode::DescriptorTracking
+        && execution.machine.state().live_generation().is_some()
+    {
+        if execution.lifecycle.is_some() {
+            execution.shutdown_requested = true;
+            return Ok(());
+        }
+        execution.shutdown_requested = false;
+        execution.shutdown_retry = None;
+        return begin_descriptor_shutdown(client, commands, config, execution).await;
+    }
+    begin_supervisor_shutdown(
+        client,
+        &mut execution.machine,
+        &mut execution.pending_stop,
+        &mut execution.deadline,
+        &mut execution.stop_kill_sent,
+        &mut execution.pending_signals,
+    )
+    .await
+}
+
+/// End a supervisor whose runtime directory was lost as TERM would.
+///
+/// One that is ending already goes on as it is, and so does a detach: the
+/// operator asked to leave the service running. The loss is seen again each
+/// second, so a detach that fails does not leave it unnoticed.
+///
+/// # Errors
+///
+/// Returns the failure of the shutdown it begins.
+pub(super) async fn begin_lost_runtime_shutdown(
+    client: &mut ProcessBrokerClient,
+    commands: &PreparedExecution,
+    config: &ServiceConfig,
+    execution: &mut ExecutionContext,
+) -> Result<(), ExecutorError> {
+    if execution.lost_directory.is_some()
+        || execution.pending_detach.is_some()
+        || ending(&execution.machine, execution.shutdown_requested)
+    {
+        return Ok(());
+    }
+    let Some(directory) = execution.service_directory.clone() else {
+        return Ok(());
+    };
+    crate::diagnostic::report(format_args!(
+        "immortal supervisor: the runtime directory {} was removed or moved; stopping the service",
+        directory.display()
+    ));
+    execution.lost_directory = Some(directory);
+    begin_termination(client, commands, config, execution).await
+}
+
 /// Carry out a shutdown that was requested while a lifecycle hook was running.
 ///
 /// The hook may have ended the generation meanwhile, as a finished stop does;
@@ -580,6 +658,21 @@ pub(super) fn control_preflight_rejection(
     execution: &ExecutionContext,
 ) -> Option<Response> {
     let operation = command.request().operation;
+    // The client looked at the supervisor before this one. What it asked for
+    // was meant for that one, whatever generation it names.
+    if command
+        .request()
+        .expected_supervisor
+        .is_some_and(|supervisor| supervisor != std::process::id())
+    {
+        return Some(Response {
+            code: ResponseCode::Conflict,
+            generation: execution.machine.state().generation(),
+            message: "another supervisor has taken over this service; look at it and ask again"
+                .to_owned(),
+            status: None,
+        });
+    }
     if operation == Operation::Exit && !execution.loggers.is_empty() {
         return Some(Response {
             code: ResponseCode::Invalid,
@@ -594,6 +687,22 @@ pub(super) fn control_preflight_rejection(
             code: ResponseCode::Conflict,
             generation: state.generation(),
             message: "the service is stopping and cannot be left running; wait or use halt"
+                .to_owned(),
+            status: None,
+        });
+    }
+    if operation == Operation::Exit
+        && state.live_generation().is_some()
+        && execution
+            .service_directory
+            .as_deref()
+            .is_some_and(is_managed)
+    {
+        return Some(Response {
+            code: ResponseCode::Invalid,
+            generation: state.generation(),
+            message: "immortaldir manages this service and would start it a second time beside \
+                      the one left running; use stop to keep it down"
                 .to_owned(),
             status: None,
         });

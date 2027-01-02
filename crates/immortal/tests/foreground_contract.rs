@@ -469,26 +469,18 @@ fn prove_direct_logfile_and_logger_receive_both_streams(
         .join(CONTROL_SOCKET_NAME);
     let status = control_request(
         &socket,
-        &Request {
-            operation: Operation::Status,
-            service: "direct-logging".to_owned(),
-            expected_generation: GenerationMatch::Any,
-            scope: SignalScope::Main,
-            signal: None,
-        },
+        Operation::Status,
+        "direct-logging",
+        GenerationMatch::Any,
     )?;
     let generation = status
         .generation
         .ok_or("direct logging status omitted the live generation")?;
     let halt = control_request(
         &socket,
-        &Request {
-            operation: Operation::Halt,
-            service: "direct-logging".to_owned(),
-            expected_generation: GenerationMatch::Exact(generation),
-            scope: SignalScope::Main,
-            signal: None,
-        },
+        Operation::Halt,
+        "direct-logging",
+        GenerationMatch::Exact(generation),
     )?;
     if halt.code != ResponseCode::Ok {
         return Err(format!("direct logging halt failed: {}", halt.message).into());
@@ -546,31 +538,14 @@ fn wait_for_childless_state_and_halt(
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     loop {
         if socket.exists() {
-            let status = control_request(
-                socket,
-                &Request {
-                    operation: Operation::Status,
-                    service: service.to_owned(),
-                    expected_generation: GenerationMatch::Any,
-                    scope: SignalScope::Main,
-                    signal: None,
-                },
-            )?;
+            let status = control_request(socket, Operation::Status, service, GenerationMatch::Any)?;
             if status.code == ResponseCode::Ok
                 && let Some(snapshot) = status
                     .status
                     .filter(|snapshot| snapshot.state == expected && snapshot.main_pid.is_none())
             {
-                let halt = control_request(
-                    socket,
-                    &Request {
-                        operation: Operation::Halt,
-                        service: service.to_owned(),
-                        expected_generation: GenerationMatch::NoChild,
-                        scope: SignalScope::Main,
-                        signal: None,
-                    },
-                )?;
+                let halt =
+                    control_request(socket, Operation::Halt, service, GenerationMatch::NoChild)?;
                 if halt.code == ResponseCode::Ok {
                     return Ok(snapshot);
                 }
@@ -584,14 +559,27 @@ fn wait_for_childless_state_and_halt(
     }
 }
 
-fn control_request(socket: &Path, request: &Request) -> Result<Response, Box<dyn Error>> {
+fn control_request(
+    socket: &Path,
+    operation: Operation,
+    service: &str,
+    expected_generation: GenerationMatch,
+) -> Result<Response, Box<dyn Error>> {
+    let request = Request {
+        operation,
+        service: service.to_owned(),
+        expected_supervisor: None,
+        expected_generation,
+        scope: SignalScope::Main,
+        signal: None,
+    };
     let runtime = Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()?;
     runtime.block_on(async {
         let mut stream = UnixStream::connect(socket).await?;
-        write_request(&mut stream, request).await?;
+        write_request(&mut stream, &request).await?;
         read_response(&mut stream).await.map_err(Into::into)
     })
 }

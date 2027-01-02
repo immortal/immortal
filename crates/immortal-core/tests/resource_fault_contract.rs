@@ -355,6 +355,7 @@ async fn serve_under_descriptor_exhaustion() -> Result<(), Box<dyn Error>> {
     let request = Request {
         operation: Operation::Status,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,

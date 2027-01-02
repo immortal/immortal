@@ -25,7 +25,11 @@ use std::{
 
 use nix::unistd::{Uid, User};
 
+use self::supervisor_lock::is_in_place;
+pub use self::supervisor_lock::{SupervisorLock, supervisor_is_active};
 use crate::service_name::is_safe_service_name;
+
+mod supervisor_lock;
 
 /// Control socket filename inside each service runtime directory.
 pub const CONTROL_SOCKET_NAME: &str = "immortal.sock";
@@ -196,7 +200,7 @@ fn create_user_runtime_root(root: &Path) -> io::Result<()> {
 pub struct RuntimeOwner {
     directory: PathBuf,
     socket: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl RuntimeOwner {
@@ -224,7 +228,7 @@ impl RuntimeOwner {
         Ok(Self {
             directory: directory.to_owned(),
             socket,
-            _lock: lock,
+            lock,
         })
     }
 
@@ -238,6 +242,15 @@ impl RuntimeOwner {
     #[must_use]
     pub fn socket(&self) -> &Path {
         &self.socket
+    }
+
+    /// Whether the service directory still has its path, with the held lock in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a lookup failure, which says nothing about the directory.
+    pub(crate) fn is_in_place(&self) -> io::Result<bool> {
+        is_in_place(&self.directory, &self.lock)
     }
 }
 
@@ -590,47 +603,6 @@ fn discover_with_owner(
         inspect_entry(&entry.path(), &root_metadata, &mut result);
     }
     Ok(result)
-}
-
-/// Report whether a validated service directory still has a live lock owner.
-///
-/// The process broker shares the lock, so after a supervisor was killed the lock
-/// is freed only once its broker has ended the service. An inactive directory
-/// therefore has no service process left that the broker owned.
-///
-/// This probes the advisory lock itself rather than PID files or socket
-/// presence. The probe takes a shared lock, so two probes never mistake each
-/// other for a supervisor, and dropping the local handle undoes it at once; no
-/// runtime entry is created or removed.
-///
-/// # Errors
-///
-/// Returns an error for an unsafe root/service/lock entry or lock I/O failure.
-pub fn supervisor_is_active(directory: &Path) -> io::Result<bool> {
-    let (root, _name) = validate_service_path(directory)?;
-    let root_metadata = validate_root(root)?;
-    let directory_metadata = match fs::symlink_metadata(directory) {
-        Ok(_) => validate_service_directory(directory, &root_metadata)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    let path = directory.join(SUPERVISOR_LOCK_NAME);
-    let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let lock = match options.open(&path) {
-        Ok(lock) => lock,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    validate_lock_identity(&path, &lock, &directory_metadata)?;
-    match lock.try_lock_shared() {
-        Ok(()) => Ok(false),
-        Err(TryLockError::WouldBlock) => Ok(true),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
 }
 
 fn validate_root(root: &Path) -> io::Result<Metadata> {

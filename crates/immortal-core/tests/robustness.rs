@@ -25,6 +25,7 @@ fn every_truncation_and_single_byte_mutation_is_handled() -> Result<(), Box<dyn 
     let request = Request {
         operation: Operation::Status,
         service: "api.worker-1".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,

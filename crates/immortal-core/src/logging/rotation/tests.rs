@@ -135,6 +135,35 @@ fn a_new_archive_sorts_last_after_any_clock() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Regression: the archive made after one of the last time was never listed or
+/// removed again.
+#[test]
+fn no_archive_is_made_that_would_not_be_found() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.path().join("api.log");
+    let last = format!("api.log.@{}.1.1", u64::MAX - 1);
+    fs::write(directory.path().join(last), b"old\n")?;
+    let policy = RotationPolicy {
+        max_bytes: Some(2),
+        keep: Some(1),
+        ..RotationPolicy::default()
+    };
+    let mut sink = RotatingFile::open(&path, policy)?;
+    sink.write_all(b"new\nnext\n")?;
+    let warning = sink.take_warning().ok_or("the failure was not reported")?;
+    assert!(
+        warning.to_string().contains("last possible time"),
+        "{warning}"
+    );
+    assert_eq!(fs::read_dir(directory.path())?.count(), 2);
+    let live = String::from_utf8(fs::read(&path)?)?;
+    assert!(
+        live.starts_with("new\n") && live.ends_with("next\n"),
+        "{live}"
+    );
+    Ok(())
+}
+
 #[test]
 fn archive_sequence_exhaustion_is_reported() -> Result<(), Box<dyn Error>> {
     let directory = TestDirectory::new()?;

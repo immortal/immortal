@@ -49,11 +49,13 @@ fn decide(machine: &mut StateMachine, operation: Operation) -> ControlEffect {
     let request = Request {
         operation,
         service: "api".to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Any,
         scope: SignalScope::Main,
         signal: None,
     };
     let request = Request {
+        expected_supervisor: None,
         expected_generation: machine
             .state()
             .generation()

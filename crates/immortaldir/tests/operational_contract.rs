@@ -13,6 +13,8 @@ mod deletion_confirmation;
 mod dependency_isolation;
 #[path = "operational_contract/finished_jobs.rs"]
 mod finished_jobs;
+#[path = "operational_contract/lost_runtime.rs"]
+mod lost_runtime;
 #[path = "operational_contract/lost_supervisors.rs"]
 mod lost_supervisors;
 #[path = "operational_contract/replacements.rs"]
@@ -739,6 +741,7 @@ async fn service_status(
         &Request {
             operation: Operation::Status,
             service: service.name.clone(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Any,
             scope: SignalScope::Main,
             signal: None,
@@ -759,6 +762,7 @@ async fn set_desired_state(
         &Request {
             operation,
             service: service.name,
+            expected_supervisor: None,
             expected_generation: status
                 .generation
                 .map_or(GenerationMatch::NoChild, GenerationMatch::Exact),

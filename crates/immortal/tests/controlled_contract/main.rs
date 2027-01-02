@@ -8,6 +8,7 @@ mod broker_stall;
 mod control_client;
 mod fixtures;
 mod logger_unavailable;
+mod lost_runtime;
 mod readiness_pause;
 mod stop_retry;
 
@@ -54,6 +55,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     prove_readiness_racing_a_stop_is_not_fatal(binary)?;
     readiness_pause::prove_a_pause_outlasting_readiness_fails_readiness_on_continue(binary)?;
     stop_retry::prove_a_termination_outlasts_failed_stop_hooks(binary)?;
+    lost_runtime::prove_a_moved_root_ends_the_supervisor(binary)?;
+    lost_runtime::prove_a_removed_directory_ends_a_tracked_service(binary)?;
     broker_stall::prove_a_stalled_broker_delays_but_does_not_end_a_restart(binary)
 }
 
@@ -120,6 +123,7 @@ fn prove_descriptor_tracking_lifecycle(binary: &Path) -> Result<(), Box<dyn Erro
         &Request {
             operation: Operation::Signal,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(generation),
             scope: SignalScope::Main,
             signal: Some(Signal::Hangup),
@@ -135,6 +139,7 @@ fn prove_descriptor_tracking_lifecycle(binary: &Path) -> Result<(), Box<dyn Erro
         &Request {
             operation: Operation::Signal,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(generation),
             scope: SignalScope::Main,
             signal: Some(Signal::Hangup),
@@ -176,6 +181,7 @@ fn prove_descriptor_tracking_lifecycle(binary: &Path) -> Result<(), Box<dyn Erro
         &Request {
             operation: Operation::Halt,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,
@@ -199,6 +205,7 @@ fn reject_descriptor_direct_control(
         &Request {
             operation: Operation::Signal,
             service: service.to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(generation),
             scope: SignalScope::Group,
             signal: Some(Signal::User1),
@@ -251,6 +258,7 @@ fn prove_controlled_lifecycle(binary: &Path) -> Result<(), Box<dyn Error>> {
         &Request {
             operation: Operation::Status,
             service: "another-service".to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Any,
             scope: SignalScope::Main,
             signal: None,
@@ -276,6 +284,7 @@ fn prove_controlled_lifecycle(binary: &Path) -> Result<(), Box<dyn Error>> {
         &Request {
             operation: Operation::Signal,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(first),
             scope: SignalScope::Main,
             signal: Some(Signal::User1),
@@ -320,6 +329,7 @@ fn prove_controlled_lifecycle(binary: &Path) -> Result<(), Box<dyn Error>> {
         &Request {
             operation: Operation::Once,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,
@@ -334,6 +344,7 @@ fn prove_controlled_lifecycle(binary: &Path) -> Result<(), Box<dyn Error>> {
         &Request {
             operation: Operation::Signal,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(once_generation),
             scope: SignalScope::Main,
             signal: Some(Signal::Kill),
@@ -347,6 +358,7 @@ fn prove_controlled_lifecycle(binary: &Path) -> Result<(), Box<dyn Error>> {
         &Request {
             operation: Operation::Start,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,
@@ -424,6 +436,7 @@ fn prove_signal_burst_remains_generation_bound(
     let signal = Request {
         operation: Operation::Signal,
         service: service.to_owned(),
+        expected_supervisor: None,
         expected_generation: GenerationMatch::Exact(generation),
         scope: SignalScope::Main,
         signal: Some(Signal::WindowChange),
@@ -523,6 +536,7 @@ fn prove_logger_retry_exhaustion_and_recovery(binary: &Path) -> Result<(), Box<d
         &Request {
             operation: Operation::Start,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,
@@ -587,6 +601,7 @@ fn prove_direct_logger_permission_denial(binary: &Path) -> Result<(), Box<dyn Er
         &Request {
             operation: Operation::Halt,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,
@@ -691,6 +706,7 @@ fn prove_readiness_racing_job_control_is_not_fatal(binary: &Path) -> Result<(), 
         &Request {
             operation: Operation::Signal,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(generation),
             scope: SignalScope::Main,
             signal: Some(Signal::Stop),
@@ -710,6 +726,7 @@ fn prove_readiness_racing_job_control_is_not_fatal(binary: &Path) -> Result<(), 
         &Request {
             operation: Operation::Signal,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::Exact(generation),
             scope: SignalScope::Main,
             signal: Some(Signal::Continue),
@@ -795,6 +812,7 @@ fn prove_readiness_racing_a_stop_is_not_fatal(binary: &Path) -> Result<(), Box<d
         &Request {
             operation: Operation::Halt,
             service: runtime.service_name().to_owned(),
+            expected_supervisor: None,
             expected_generation: GenerationMatch::NoChild,
             scope: SignalScope::Main,
             signal: None,
