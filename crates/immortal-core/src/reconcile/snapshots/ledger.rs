@@ -28,7 +28,7 @@ impl DefinitionSnapshots {
     /// Applied snapshots remain the configuration authority. The bounded tracker
     /// ledger contributes only safe service names and consecutive-absence counts.
     /// An entry launched but never recorded as applied keeps what it was launched
-    /// with, so its deletion is still noticed; one with neither is ignored.
+    /// with, so its deletion is still noticed; one with neither is known by its name only.
     ///
     /// Damage stays with what it touches: a service with a bad record is known
     /// by its name, and a bad ledger is rebuilt from the records, which costs at
@@ -69,7 +69,11 @@ impl DefinitionSnapshots {
                 Ok(Some(config)) => {
                     tracker.desired.insert(name.clone(), config);
                 }
-                Ok(None) => continue,
+                // Seen, though recording it failed: its supervisor can still
+                // be asked, and its deletion is still noticed.
+                Ok(None) => {
+                    tracker.unreadable.insert(name.clone());
+                }
                 Err(error) if record_is_damaged(&error) => {
                     problems.push(format!("service `{name}`: unusable record: {error}"));
                     tracker.unreadable.insert(name.clone());

@@ -16,7 +16,7 @@ use std::{
 use immortal_core::{
     reconcile::{DefinitionSnapshots, DesiredStateTracker, ReconcileAction, StagedSnapshot},
     runtime::supervisor_is_active,
-    status::reported_command,
+    status::{Ownership, reported_command},
     supervisor::DesiredState,
 };
 
@@ -35,6 +35,8 @@ pub(super) struct OperationalState {
     /// Services whose stop is not settled. It may still be carried out, as by a
     /// stop hook slower than the lifecycle deadline.
     pub(super) unanswered_stops: BTreeSet<String>,
+    /// Services with unusable records, so nothing tells what they run.
+    pub(super) damaged: BTreeSet<String>,
     /// Services whose change was reported to wait for them to run again.
     pub(super) waiting: BTreeSet<String>,
     /// The directory that last held a definition.
@@ -101,7 +103,10 @@ impl OperationalState {
                 snapshots.load_applied(name).ok().flatten(),
             ];
             for config in recorded.into_iter().flatten() {
+                // What was seen of a service started by hand is recorded as its
+                // supervisor reported it, perhaps cut already.
                 moving.insert(name, reported_command(&config.command));
+                moving.insert(name, config.command);
             }
         }
         let mut withheld = Vec::new();
@@ -151,15 +156,17 @@ impl OperationalState {
         discovery: &immortal_core::runtime::DiscoveryResult,
     ) -> Result<bool, ServiceFailureKind> {
         let replaces = self.pending.get(name) == Some(&ReconcileAction::Restart)
-            && self.known.get(name).is_some_and(|known| known.enabled);
+            && (self.damaged.contains(name)
+                || self.known.get(name).is_some_and(|known| known.enabled));
         let Some(service) = discovery.services.get(name).filter(|_| replaces) else {
             self.waiting.remove(name);
             return Ok(false);
         };
-        let down = status(service)
-            .await?
-            .status
-            .is_some_and(|status| status.desired == DesiredState::Down);
+        let down = status(service).await?.status.is_some_and(|status| {
+            // One that the manager disabled is down for that reason only.
+            status.desired == DesiredState::Down
+                && matches!(status.ownership, Ownership::Manager | Ownership::Operator)
+        });
         if !down {
             self.waiting.remove(name);
         } else if self.waiting.insert(name.to_owned()) {
@@ -187,6 +194,7 @@ impl OperationalState {
         snapshots: &DefinitionSnapshots,
     ) -> Result<(), ServiceFailureKind> {
         self.pending.remove(name);
+        self.damaged.remove(name);
         self.known.insert(name.to_owned(), config.clone());
         snapshots.record_launch(name, config, staged)?;
         Ok(())

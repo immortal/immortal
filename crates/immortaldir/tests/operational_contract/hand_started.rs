@@ -32,7 +32,13 @@ use super::{
     },
 };
 
-const SERVICES: [&str; 19] = [
+const SERVICES: [&str; 25] = [
+    "first-scan",
+    "torn",
+    "shadow",
+    "shadow-new",
+    "taken-first",
+    "taken-second",
     "reclaimed",
     "slot",
     "slot-new",
@@ -63,7 +69,7 @@ pub(super) fn prove_hand_started_supervisors(root: &Path) -> Result<(), Box<dyn 
     }
     // Brokers are created before any Tokio runtime exists.
     let mut brokers = Vec::new();
-    for _pass in 0..56 {
+    for _pass in 0..70 {
         brokers.push(start_process_broker()?);
     }
     let mut contract = Contract {
@@ -109,9 +115,13 @@ impl Contract {
         self.prove_an_unrecorded_disable_is_undone().await?;
         self.prove_a_failed_stop_is_repeated().await?;
         self.prove_an_unanswered_look_changes_nothing().await?;
+        self.prove_a_damaged_record_starts_nothing().await?;
+        self.prove_a_successor_is_no_successful_start().await?;
         self.prove_a_lost_socket_is_no_success().await?;
         self.prove_a_renamed_one_runs_once().await?;
-        self.prove_a_renamed_one_without_a_socket_runs_once().await
+        self.prove_a_renamed_one_without_a_socket_runs_once()
+            .await?;
+        self.prove_what_was_started_by_hand_is_recognized().await
     }
 
     /// Regression: a disabled service without a supervisor was remembered as
@@ -121,17 +131,16 @@ impl Contract {
         &mut self,
     ) -> Result<(), Box<dyn Error>> {
         self.define("slot", "27", false)?;
+        // Starts follow the stops of a scan, so this one shows that it is done.
+        self.define("first-scan", "27", true)?;
         let runtime = self.action.runtime_directory.clone();
         let mut manager = TestProcess::spawn_manager(
             &self.action.supervisor_binary,
             &self.action.directory,
             &runtime,
         )?;
-        let seen = runtime.join(".definitions/tracker.state");
-        wait_until("the first scan", || {
-            fs::read_to_string(&seen).is_ok_and(|ledger| ledger.contains("slot"))
-        })
-        .await?;
+        let first = self.record("first-scan", "applied");
+        wait_until("the first scan", || first.exists()).await?;
         self.start_by_hand("slot").await?;
         // Writing the same definition again prompts the next scan.
         self.define("slot", "27", false)?;
@@ -339,6 +348,73 @@ impl Contract {
         Ok(())
     }
 
+    /// Regression: nothing was known of a service with a damaged record, so an
+    /// edit replaced and started it although an operator had stopped it.
+    async fn prove_a_damaged_record_starts_nothing(&mut self) -> Result<(), Box<dyn Error>> {
+        self.launch("torn", "27").await?;
+        let runtime = self.action.runtime_directory.clone();
+        set_desired_state(&runtime, "torn", Operation::Stop).await?;
+        wait_for_service_state(&runtime, "torn", ServiceState::Down).await?;
+        let before = self.status("torn").await?.supervisor_pid;
+        fs::write(self.record("torn", "launch"), "command: [")?;
+        self.define("torn", "26", true)?;
+        self.pass().await?;
+        let after = self.status("torn").await?;
+        if after.supervisor_pid != before || after.state != ServiceState::Down {
+            return Err(format!("a stopped service was replaced: {after:?}").into());
+        }
+        Ok(())
+    }
+
+    /// Regression: an operator replaced a supervisor while the pass waited for
+    /// another one, and the new one was reported as the successful launch.
+    async fn prove_a_successor_is_no_successful_start(&mut self) -> Result<(), Box<dyn Error>> {
+        let release = self.action.runtime_directory.with_file_name("release");
+        fs::write(
+            self.action.directory.join("taken-first.yml"),
+            format!(
+                "version: 2\ncommand: [/bin/sleep, '27']\nstart_condition:\n  command: [/bin/sh, -c, 'test -e {}']\n  timeout_seconds: 2\n  backoff:\n    initial_seconds: 1\n    max_seconds: 1\n    multiplier: 2\n    jitter_percent: 0\n",
+                release.display()
+            ),
+        )?;
+        self.define("taken-second", "26", true)?;
+        let broker = self.brokers.pop().ok_or("too few brokers")?;
+        let runtime = self.action.runtime_directory.clone();
+        let contract = &*self;
+        let (passed, replaced) = tokio::join!(
+            reconcile::execute_with_endpoint(&contract.action, Some(broker)),
+            async {
+                let applied = contract.record("taken-second", "applied");
+                wait_until("the launch", || applied.exists()).await?;
+                set_desired_state(&runtime, "taken-second", Operation::Halt).await?;
+                wait_for_service_absence(&runtime, "taken-second").await?;
+                contract.start_by_hand("taken-second").await?;
+                fs::write(&release, b"")?;
+                Ok::<(), Box<dyn Error>>(())
+            }
+        );
+        replaced?;
+        expect_failure(passed.map_err(Into::into), "taken-second")
+    }
+
+    /// Regression: only the command of the definition was recorded, not the one
+    /// an operator had started under it, and that one ran twice after a rename.
+    async fn prove_what_was_started_by_hand_is_recognized(&mut self) -> Result<(), Box<dyn Error>> {
+        self.define("shadow", "25", false)?;
+        self.start_by_hand("shadow").await?;
+        self.pass().await?;
+        let supervisor = self.remove_socket("shadow").await?;
+        fs::remove_file(self.action.directory.join("shadow.yml"))?;
+        self.define("shadow-new", "27", true)?;
+        let passed = self.pass().await;
+        let twice = supervisor_is_active(&self.action.runtime_directory.join("shadow-new"))?;
+        self.terminate("shadow", supervisor).await?;
+        if twice {
+            return Err("a service started by hand ran twice after a silent rename".into());
+        }
+        expect_failures(passed, &["shadow", "shadow-new"])
+    }
+
     async fn prove_a_lost_socket_is_no_success(&mut self) -> Result<(), Box<dyn Error>> {
         let supervisor = self.launch_without_socket("socketless").await?;
         // Only the launch was recorded.
@@ -381,7 +457,7 @@ impl Contract {
         if twice {
             return Err("a renamed service without a control socket ran twice".into());
         }
-        expect_failure(passed, "new-mute")?;
+        expect_failures(passed, &["old-mute", "new-mute"])?;
         if confirmed.is_ok() {
             return Err("a supervisor that could not be halted was not reported".into());
         }
@@ -391,6 +467,10 @@ impl Contract {
 
     async fn launch_without_socket(&mut self, name: &str) -> Result<ProcessId, Box<dyn Error>> {
         self.launch(name, "27").await?;
+        self.remove_socket(name).await
+    }
+
+    async fn remove_socket(&self, name: &str) -> Result<ProcessId, Box<dyn Error>> {
         let supervisor = self
             .status(name)
             .await?
@@ -502,11 +582,25 @@ impl Contract {
 
 /// The pass has to fail for this one service.
 fn expect_failure(passed: Result<(), Box<dyn Error>>, name: &str) -> Result<(), Box<dyn Error>> {
+    expect_failures(passed, &[name])
+}
+
+/// The pass has to fail for exactly these services, in this order.
+fn expect_failures(
+    passed: Result<(), Box<dyn Error>>,
+    names: &[&str],
+) -> Result<(), Box<dyn Error>> {
     let Err(error) = passed else {
-        return Err(format!("the pass did not report `{name}`").into());
+        return Err(format!("the pass did not report {names:?}").into());
     };
     match error.downcast_ref::<ActionError>() {
-        Some(ActionError::Partial(failures)) if matches!(failures.as_slice(), [failure] if failure.to_string().contains(name)) => {
+        Some(ActionError::Partial(failures))
+            if failures.len() == names.len()
+                && failures
+                    .iter()
+                    .zip(names)
+                    .all(|(failure, name)| failure.to_string().contains(name)) =>
+        {
             Ok(())
         }
         _ => Err(error),

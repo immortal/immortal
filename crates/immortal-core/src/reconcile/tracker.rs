@@ -27,7 +27,7 @@ use crate::config::ServiceConfig;
 pub struct DesiredStateTracker {
     pub(in crate::reconcile) desired: BTreeMap<String, ServiceConfig>,
     pub(in crate::reconcile) absent_scans: BTreeMap<String, usize>,
-    /// Services known by name only, because their record could not be read.
+    /// Services known by name only, because their record is missing or could not be read.
     /// They are left alone, but the deletion of their definition is noticed.
     pub(in crate::reconcile) unreadable: BTreeSet<String>,
     pub(in crate::reconcile) deletion_confirmations: NonZeroUsize,

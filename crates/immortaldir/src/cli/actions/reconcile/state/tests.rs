@@ -18,7 +18,10 @@ use immortal_core::{
 };
 
 use super::{
-    super::{super::ReconcileAction as DirectoryAction, stops::apply_stops},
+    super::{
+        super::ReconcileAction as DirectoryAction, errors::ServiceFailureKind,
+        planning::running_configuration, stops::apply_stops,
+    },
     OperationalState,
 };
 use crate::test_directory::TestDirectory;
@@ -126,5 +129,28 @@ async fn a_silent_supervisor_withholds_every_command_it_may_run() -> Result<(), 
         assert!(!operational.pending.contains_key(name), "{name}");
     }
     assert!(operational.pending.contains_key("other"));
+    Ok(())
+}
+
+/// Regression: a record of an enabled service was believed while its supervisor
+/// could not be asked. Once it could, nobody noticed that it had been disabled.
+#[tokio::test]
+async fn a_record_is_not_believed_beside_a_silent_supervisor() -> Result<(), Box<dyn Error>> {
+    let root = TestDirectory::new("reconcile")?;
+    let snapshots = DefinitionSnapshots::open(root.path())?;
+    let config = running("/bin/true")?;
+    snapshots.record_applied("api", &config)?;
+    let supervisor = RuntimeOwner::acquire(&root.path().join("api"))?;
+    let held = running_configuration("api", &config, None, root.path(), &snapshots).await;
+    drop(supervisor);
+    assert!(
+        matches!(held, Err(ServiceFailureKind::ActiveWithoutControl)),
+        "{held:?}"
+    );
+    assert!(
+        running_configuration("api", &config, None, root.path(), &snapshots)
+            .await
+            .is_ok()
+    );
     Ok(())
 }

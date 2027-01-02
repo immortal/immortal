@@ -288,9 +288,11 @@ async fn first_sight(
     name: &str,
     config: &ServiceConfig,
     service: Option<&RuntimeService>,
+    action: &DirectoryAction,
     snapshots: &DefinitionSnapshots,
     operational: &mut OperationalState,
 ) -> Result<Option<DesiredPlan>, ServiceFailureKind> {
+    operational.damaged.remove(name);
     if !config.enabled {
         if let Ok(Some(applied)) = snapshots.load_applied(name)
             && applied.enabled
@@ -299,7 +301,8 @@ async fn first_sight(
         }
         return Ok(Some(DesiredPlan::replace(config)));
     }
-    let running = running_configuration(name, config, service, snapshots).await?;
+    let running =
+        running_configuration(name, config, service, &action.runtime_directory, snapshots).await?;
     Ok(match running {
         Running::Known(applied) => {
             operational.known.insert(name.to_owned(), *applied);
@@ -307,6 +310,10 @@ async fn first_sight(
         }
         Running::AsDesired => Some(DesiredPlan::Adopt),
         Running::Unknown => Some(DesiredPlan::replace(config)),
+        Running::Damaged => {
+            operational.damaged.insert(name.to_owned());
+            Some(DesiredPlan::replace(config))
+        }
         Running::Nothing => None,
     })
 }
@@ -346,7 +353,7 @@ async fn scan_and_apply(
         }
         let mut plan = operational.settle_unanswered_stop(name, config, tracker.is_missing(name));
         if !operational.known.contains_key(name) {
-            match first_sight(name, config, service, snapshots, operational).await {
+            match first_sight(name, config, service, action, snapshots, operational).await {
                 Ok(decided) => plan = decided.or(plan),
                 // What the scan alone proposed must not be done blindly.
                 Err(error) => {

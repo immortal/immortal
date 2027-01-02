@@ -826,7 +826,8 @@ host is starved or paused, and is reported once a minute instead of ending the
 directory manager. A launcher's job control changes nothing. A definition is
 recorded as applied as soon as its launcher succeeds, because the new
 supervisor runs it from then on; `APPLIED` is still announced only once the
-service is Ready. A service slower than the lifecycle deadline is reported as
+service is Ready, and not for a supervisor that an operator started in place of the
+launched one. A service slower than the lifecycle deadline is reported as
 an isolated failure but is not relaunched on every later scan. Supervisors
 launched here never exit when done. The manager restores every enabled service
 whose supervisor is gone, and a supervisor that left after its job would be
@@ -842,7 +843,9 @@ its configuration, and only the same command is taken for the definition. At the
 first sight of a service the reported command also overrules the records, which
 may describe an earlier supervisor; a disabled service without a supervisor has
 no records once a manager saw it gone. A damaged record is evidence of nothing: its service is known
-by name only, and a running supervisor is replaced. Records are parsed without
+by name only, and a running supervisor is replaced, unless an operator has
+stopped its service. A name in the ledger without any record is known by name
+too, because recording it may have failed. Records are parsed without
 asking whether they could run now, because a working directory that is gone does
 not change what was launched. A damaged ledger is rebuilt from the records.
 
@@ -859,9 +862,9 @@ Ownership says what was asked for, not that it is done: while a stop command run
 the service is `disabled` and up, and when it fails the service is meant to be up
 again, so the work stays owed until the service is down. The supervisor refuses a
 request to disable a service that an operator started in the meantime. For an enabled one, a supervisor that was disabled or released is replaced, so
-a request that was carried out but never recorded is not taken for no change. A supervisor that does not answer at
-first sight is left as it is until it does, also if the scan alone would replace
-it. One taken over by an enabled definition is still the run an operator began,
+a request that was carried out but never recorded is not taken for no change. A
+supervisor that does not answer at first sight, or holds its lock without a
+socket, is left as it is until it does, also if the scan alone would replace it. One taken over by an enabled definition is still the run an operator began,
 and outlives disabling it. Ownership guards against mistakes, not against an
 operator who passes `--managed`.
 
@@ -912,8 +915,10 @@ change. A definition missing from a scan starts nothing until it returns or its
 deletion is confirmed. The same command under another name is withheld as long as
 the old supervisor lives. The command it reports decides, and what is
 recorded of it if it does not answer, also when its deletion is confirmed and it
-could not be halted. Without an answer and a record nothing is withheld, as it
-could be for ever. Ending that one at the first scan would bypass the
+could not be halted. For a service that was started by
+hand under a disabled definition the command its supervisor reported is recorded,
+because the definition may name another. Without an answer and a record nothing is
+withheld, as it could be for ever. Ending that one at the first scan would bypass the
 confirmation, and starting the new one would run the service twice.
 Confirmed deletions remain in the ledger until Halt, lock release, and snapshot
 removal succeed. The ledger holds twice as many names as a directory, since a

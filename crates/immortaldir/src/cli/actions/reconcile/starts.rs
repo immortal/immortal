@@ -162,6 +162,13 @@ impl Launching<'_> {
                 &self.operational.ending,
             );
             if let Err(error) = started.await {
+                // Whatever runs there now is looked at as at first sight.
+                if matches!(
+                    error,
+                    MutationError::Isolated(ServiceFailureKind::SupervisorEnded)
+                ) {
+                    self.operational.known.remove(name);
+                }
                 progress.isolate(name, error)?;
             }
         }

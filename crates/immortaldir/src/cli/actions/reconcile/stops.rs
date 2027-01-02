@@ -15,7 +15,7 @@ use immortal_core::{
     control::Operation,
     reconcile::{DefinitionSnapshots, ReconcileAction},
     runtime::{RuntimeOwner, RuntimeService, supervisor_is_active},
-    status::Ownership,
+    status::{Ownership, StatusSnapshot},
     supervisor::DesiredState,
 };
 
@@ -81,8 +81,8 @@ enum Disabling {
     Accepted,
     /// It had been disabled before, and its service is meant to be down.
     Settled,
-    /// An operator runs the service on purpose.
-    LeftAlone,
+    /// The service is an operator's, as the supervisor reports it.
+    LeftAlone(Box<StatusSnapshot>),
 }
 
 /// Stop a service because its definition is disabled, unless an operator runs
@@ -97,7 +97,9 @@ async fn disable(service: &RuntimeService) -> Result<Disabling, ServiceFailureKi
         return Err(ServiceFailureKind::Remote(current.code));
     };
     match seen.ownership {
-        Ownership::Operator | Ownership::Released => Ok(Disabling::LeftAlone),
+        Ownership::Operator | Ownership::Released => {
+            Ok(Disabling::LeftAlone(Box::new(seen.clone())))
+        }
         Ownership::Disabled if seen.desired == DesiredState::Down => {
             if is_stopped(seen.state) {
                 Ok(Disabling::Settled)
@@ -146,7 +148,8 @@ async fn apply_one_stop(
     };
     if let Some(config) = desired.get(name) {
         let disabling = disable(service).await?;
-        if matches!(disabling, Disabling::LeftAlone)
+        if let Disabling::LeftAlone(seen) = &disabling
+            && !is_stopped(seen.state)
             && operational
                 .known
                 .get(name)
@@ -164,6 +167,16 @@ async fn apply_one_stop(
         operational.pending.remove(name);
         operational.known.insert(name.to_owned(), config.clone());
         snapshots.record_applied(name, config)?;
+        if let Disabling::LeftAlone(seen) = &disabling
+            && seen.ownership == Ownership::Operator
+            && !seen.command.is_empty()
+        {
+            // The definition need not say what was started by hand, and this is
+            // all there is to recognize it by once it does not answer.
+            let mut runs = config.clone();
+            runs.command.clone_from(&seen.command);
+            snapshots.publish(name, &runs)?;
+        }
         if matches!(disabling, Disabling::Accepted) {
             wait_for_down(&action.runtime_directory, name).await?;
         }

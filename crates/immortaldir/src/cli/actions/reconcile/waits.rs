@@ -49,6 +49,13 @@ pub(super) async fn confirm_started(
     let mut blocker = None;
     loop {
         let current = observe(root, name).await?;
+        // The launched one has ended, and an operator has started another.
+        if current
+            .as_ref()
+            .is_some_and(|current| current.ownership == Ownership::Operator)
+        {
+            return Err(ServiceFailureKind::SupervisorEnded.into());
+        }
         blocker = StartBlocker::observe(blocker, current.as_ref());
         if let Some(current) = &current
             && let Some(outcome) = start_outcome(current, blocker)
@@ -102,7 +109,8 @@ pub(super) async fn wait_for_down(root: &Path, name: &str) -> Result<(), Mutatio
         loop {
             let stopped = match observe(root, name).await? {
                 Some(current) => {
-                    is_stopped(current.state) || current.ownership == Ownership::Released
+                    is_stopped(current.state)
+                        || matches!(current.ownership, Ownership::Released | Ownership::Operator)
                 }
                 // It may have lost its socket only, and its service still runs.
                 None => !supervisor_is_active(&root.join(name))?,

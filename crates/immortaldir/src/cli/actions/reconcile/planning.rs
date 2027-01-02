@@ -10,12 +10,12 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use immortal_core::{
     config::ServiceConfig,
     reconcile::{DefinitionSnapshots, ReconcileAction, record_is_damaged},
-    runtime::RuntimeService,
+    runtime::{RuntimeService, supervisor_is_active},
     status::{Ownership, reported_command},
 };
 
@@ -126,6 +126,8 @@ pub(super) enum Running {
     AsDesired,
     /// A supervisor runs, and nothing shows that it runs the definition.
     Unknown,
+    /// A supervisor runs, and its records cannot be read.
+    Damaged,
     /// Nothing was ever launched or applied.
     Nothing,
 }
@@ -146,10 +148,15 @@ pub(super) async fn running_configuration(
     name: &str,
     desired: &ServiceConfig,
     service: Option<&RuntimeService>,
+    runtime: &Path,
     snapshots: &DefinitionSnapshots,
 ) -> Result<Running, ServiceFailureKind> {
     let applied = snapshots.load_applied(name);
     let Some(service) = service else {
+        // It may have been disabled, which the records need not know.
+        if supervisor_is_active(&runtime.join(name))? {
+            return Err(ServiceFailureKind::ActiveWithoutControl);
+        }
         return match applied {
             Ok(Some(applied)) => Ok(Running::Known(applied.into())),
             Ok(None) => Ok(Running::Nothing),
@@ -160,7 +167,7 @@ pub(super) async fn running_configuration(
     let (applied, launched) = match (applied, snapshots.load_launched(name)) {
         (Ok(applied), Ok(launched)) => (applied, launched),
         (Err(error), _) | (_, Err(error)) if record_is_damaged(&error) => {
-            return Ok(Running::Unknown);
+            return Ok(Running::Damaged);
         }
         (Err(error), _) | (_, Err(error)) => return Err(error.into()),
     };

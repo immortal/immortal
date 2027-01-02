@@ -102,10 +102,36 @@ fn a_full_directory_can_replace_every_definition() -> Result<(), Box<dyn Error>>
     }
     assert!(tracker.desired.len() > DEFAULT_MAX_DEFINITIONS);
     snapshots.record_tracker(&tracker)?;
-    assert_eq!(snapshots.load_tracker()?.0, DesiredStateTracker::default());
+    let restored = snapshots.load_tracker()?.0;
+    assert_eq!(restored.unreadable.len(), MAX_RECORDED_SERVICES);
 
     tracker.desired.insert("one-more".to_owned(), config);
     assert!(snapshots.record_tracker(&tracker).is_err());
+    Ok(())
+}
+
+/// Regression: a service started by hand whose record could not be written was
+/// forgotten by the next manager, and ran on once its definition was deleted.
+#[test]
+fn a_service_without_a_record_is_still_deleted() -> Result<(), Box<dyn Error>> {
+    let runtime = TestDirectory::new("reconcile")?;
+    let snapshots = snapshots(&runtime)?;
+    let config = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
+    let mut tracker = DesiredStateTracker::default();
+    tracker.desired.insert("api".to_owned(), config);
+    snapshots.record_tracker(&tracker)?;
+
+    let (mut restored, problems) = snapshots.load_tracker()?;
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(restored.desired().is_empty());
+    let definitions = TestDirectory::new("reconcile")?;
+    let missing = scan_directory(definitions.path(), ScanLimits::default())?;
+    restored.apply(&missing);
+    assert!(restored.is_missing("api"));
+    assert_eq!(
+        restored.apply(&missing).get("api"),
+        Some(&ReconcileAction::Stop)
+    );
     Ok(())
 }
 
