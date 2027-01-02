@@ -18,21 +18,42 @@ use std::time::Duration;
 use crate::supervisor::Generation;
 
 use super::error::BrokerProtocolError;
-use super::framing::{Cursor, MAX_FIELD_BYTES};
+use super::framing::{Cursor, MAX_FIELD_BYTES, MAX_FRAME_BYTES};
 use super::{
     ChildEvent, ProcessCommand, ProcessCredentials, ProcessId, SpawnFailure, SpawnStage,
     SupplementaryGroups,
 };
 
-pub(super) const MAX_ARGUMENTS: usize = 4_096;
-pub(super) const MAX_ENVIRONMENT: usize = 4_096;
+/// Most arguments after the executable in one command.
+pub(crate) const MAX_ARGUMENTS: usize = 4_096;
+/// Most environment entries of one command.
+pub(crate) const MAX_ENVIRONMENT: usize = 4_096;
 pub(super) const MAX_SUPPLEMENTARY_GROUPS: usize = 65_536;
+/// Room for the frame header and every request field beside the command.
+const REQUEST_OVERHEAD_BYTES: usize = 64;
 const MAX_STARTUP_TIMEOUT: Duration = Duration::from_mins(5);
 const MAX_READINESS_TIMEOUT: Duration = Duration::from_hours(24);
 const CHILD_EXITED: u8 = 1;
 const CHILD_SIGNALED: u8 = 2;
 const CHILD_STOPPED: u8 = 3;
 const CHILD_CONTINUED: u8 = 4;
+
+/// Check before anything is started that the broker can be sent a command.
+///
+/// # Errors
+///
+/// Returns the limit of the broker protocol which the command exceeds.
+pub(in crate::process) fn check_command(
+    command: &ProcessCommand,
+) -> Result<(), BrokerProtocolError> {
+    let mut payload = Vec::new();
+    encode_command(command, &mut payload)?;
+    let length = payload.len().saturating_add(REQUEST_OVERHEAD_BYTES);
+    if length > MAX_FRAME_BYTES {
+        return Err(BrokerProtocolError::FrameTooLarge(length));
+    }
+    Ok(())
+}
 
 pub(super) fn encode_command(
     command: &ProcessCommand,

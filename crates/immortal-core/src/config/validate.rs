@@ -11,7 +11,11 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use crate::service_name::is_safe_service_name;
+use crate::{
+    logging::MAX_ROTATED_NAME_BYTES,
+    process::{MAX_ARGUMENTS, MAX_ENVIRONMENT},
+    service_name::is_safe_service_name,
+};
 
 use super::{
     BackoffConfig, CommandHook, ConfigError, FileLogConfig, FileLogRoutes, LoggerRestartConfig,
@@ -20,6 +24,10 @@ use super::{
 };
 
 const MAX_OPERATION_SECONDS: u64 = 86_400;
+/// Longest argument, or `NAME=value` entry, Linux accepts in `execve` with its
+/// terminating NUL counted. It applies everywhere, so a definition that is
+/// valid on one platform is valid on all.
+const MAX_EXEC_STRING_BYTES: usize = 128 * 1024 - 1;
 /// Longest accepted scheduling interval, one year in seconds.
 ///
 /// Bounds every field which delays or spaces out a lifecycle transition:
@@ -33,14 +41,7 @@ pub(super) fn validate(config: &ServiceConfig) -> Result<(), ConfigError> {
     let mut errors = Vec::new();
     validate_argv(&config.command, "command", &mut errors);
     validate_optional_text(config.user.as_deref(), "user", &mut errors);
-    for (key, value) in &config.environment {
-        if !environment_key_is_valid(key) {
-            errors.push(format!("environment key `{key}` is invalid"));
-        }
-        if !environment_value_is_valid(value) {
-            errors.push(format!("environment value for `{key}` contains NUL"));
-        }
-    }
+    validate_environment(config, &mut errors);
     validate_service_names(&config.requires, &mut errors);
     if config.start_delay_seconds > MAX_SCHEDULE_SECONDS {
         errors.push(format!(
@@ -75,16 +76,7 @@ pub(super) fn validate(config: &ServiceConfig) -> Result<(), ConfigError> {
         "working_directory",
         &mut errors,
     );
-    validate_path(
-        config.pid_files.supervisor.as_deref(),
-        "pid_files.supervisor",
-        &mut errors,
-    );
-    validate_path(
-        config.pid_files.main.as_deref(),
-        "pid_files.main",
-        &mut errors,
-    );
+    validate_pid_files(config, &mut errors);
 
     match (config.process_mode, config.descriptor_tracking.as_ref()) {
         (ProcessMode::DescriptorTracking, Some(tracking)) => {
@@ -130,6 +122,15 @@ fn validate_logging(config: &LoggingConfig, errors: &mut Vec<String>) {
                 }
                 if let Some(file) = stderr {
                     validate_file_log(file, "log.stderr", errors);
+                }
+                if let (Some(stdout), Some(stderr)) = (stdout, stderr)
+                    && stdout.file == stderr.file
+                {
+                    errors.push(
+                        "log.stdout and log.stderr name the same file; use log.file for both \
+                         streams"
+                            .to_owned(),
+                    );
                 }
             }
         }
@@ -218,6 +219,9 @@ fn validate_start_condition(condition: &StartConditionConfig, errors: &mut Vec<S
 
 pub(super) fn validate_file_log(file: &FileLogConfig, path: &str, errors: &mut Vec<String>) {
     validate_path(Some(&file.file), &format!("{path}.file"), errors);
+    if file.file.file_name().is_none() && !file.file.as_os_str().is_empty() {
+        errors.push(format!("{path}.file must name a file, not a directory"));
+    }
     if file.max_age_seconds == Some(0) {
         errors.push(format!("{path}.age must be greater than zero"));
     }
@@ -230,6 +234,17 @@ pub(super) fn validate_file_log(file: &FileLogConfig, path: &str, errors: &mut V
     if file.keep.is_some() && file.max_age_seconds.is_none() && file.max_bytes.is_none() {
         errors.push(format!("{path}.keep requires age or size"));
     }
+    if (file.max_age_seconds.is_some() || file.max_bytes.is_some())
+        && file
+            .file
+            .file_name()
+            .is_some_and(|name| name.len() > MAX_ROTATED_NAME_BYTES)
+    {
+        errors.push(format!(
+            "{path}.file name exceeds {MAX_ROTATED_NAME_BYTES} bytes, which leaves no room for the \
+             names of its rotated files"
+        ));
+    }
 }
 
 pub(super) fn validate_argv(argv: &[String], path: &str, errors: &mut Vec<String>) {
@@ -239,6 +254,20 @@ pub(super) fn validate_argv(argv: &[String], path: &str, errors: &mut Vec<String
             errors.push(format!("{path} executable must not be empty"));
         }
         Some(_) => {}
+    }
+    if argv.len() > MAX_ARGUMENTS.saturating_add(1) {
+        errors.push(format!(
+            "{path} has {} arguments; the limit is {MAX_ARGUMENTS}",
+            argv.len().saturating_sub(1)
+        ));
+    }
+    if argv
+        .iter()
+        .any(|argument| argument.len() > MAX_EXEC_STRING_BYTES)
+    {
+        errors.push(format!(
+            "{path} has an argument longer than {MAX_EXEC_STRING_BYTES} bytes"
+        ));
     }
     if argv.iter().any(|argument| argument.contains('\0')) {
         errors.push(format!("{path} must not contain NUL"));
@@ -264,9 +293,61 @@ fn validate_service_names(names: &[String], errors: &mut Vec<String>) {
     }
 }
 
+fn validate_environment(config: &ServiceConfig, errors: &mut Vec<String>) {
+    if config.environment.len() > MAX_ENVIRONMENT {
+        errors.push(format!(
+            "environment has {} entries; the limit is {MAX_ENVIRONMENT}",
+            config.environment.len()
+        ));
+    }
+    for (key, value) in &config.environment {
+        if key.len().saturating_add(value.len()) >= MAX_EXEC_STRING_BYTES {
+            errors.push(format!(
+                "environment entry `{key}` is longer than {MAX_EXEC_STRING_BYTES} bytes"
+            ));
+        }
+        if !environment_key_is_valid(key) {
+            errors.push(format!("environment key `{key}` is invalid"));
+        }
+        if !environment_value_is_valid(value) {
+            errors.push(format!("environment value for `{key}` contains NUL"));
+        }
+    }
+}
+
+fn validate_pid_files(config: &ServiceConfig, errors: &mut Vec<String>) {
+    validate_path(
+        config.pid_files.supervisor.as_deref(),
+        "pid_files.supervisor",
+        errors,
+    );
+    validate_path(config.pid_files.main.as_deref(), "pid_files.main", errors);
+    if let (Some(supervisor), Some(main)) = (&config.pid_files.supervisor, &config.pid_files.main)
+        && supervisor == main
+    {
+        errors.push("pid_files.supervisor and pid_files.main name the same file".to_owned());
+    }
+    for (path, field) in [
+        (&config.pid_files.supervisor, "pid_files.supervisor"),
+        (&config.pid_files.main, "pid_files.main"),
+    ] {
+        if let Some(path) = path
+            && config.logging.names_file(path)
+        {
+            errors.push(format!("{field} and log name the same file"));
+        }
+    }
+}
+
 fn validate_path(path: Option<&Path>, field: &str, errors: &mut Vec<String>) {
-    if path.is_some_and(|value| value.as_os_str().is_empty()) {
+    let Some(path) = path.map(Path::as_os_str) else {
+        return;
+    };
+    if path.is_empty() {
         errors.push(format!("{field} must not be empty"));
+    }
+    if path.as_encoded_bytes().contains(&0) {
+        errors.push(format!("{field} must not contain NUL"));
     }
 }
 
@@ -274,6 +355,7 @@ fn validate_path(path: Option<&Path>, field: &str, errors: &mut Vec<String>) {
 mod tests {
     use std::{error::Error, io};
 
+    use super::MAX_EXEC_STRING_BYTES;
     use crate::config::{ConfigError, ProcessMode, RestartPolicy, parse_str};
 
     #[test]
@@ -414,5 +496,65 @@ process_mode: descriptor-tracking
         ] {
             assert!(parse_str(source).is_err());
         }
+    }
+
+    /// Regression: these passed `--check-config` and then could never run.
+    #[test]
+    fn definitions_that_cannot_run_are_rejected() {
+        let long = format!("command: [/bin/true{}]", ", a".repeat(4_097));
+        for (fields, expected) in [
+            (long.as_str(), "the limit is 4096"),
+            (
+                "command: [/bin/true]\nlog:\n  file: \"/tmp/a\\0b\"",
+                "log.file must not contain NUL",
+            ),
+            (
+                "command: [/bin/true]\nlog:\n  file: /",
+                "log.file must name a file",
+            ),
+            (
+                "command: [/bin/true]\nlog:\n  file: /tmp/x\npid_files:\n  main: /tmp/x",
+                "pid_files.main and log name the same file",
+            ),
+        ] {
+            let message = parse_str(&format!("version: 2\n{fields}\n"))
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(message.contains(expected), "{message}");
+        }
+        let mut entries = String::new();
+        for index in 0..4_097 {
+            entries.extend(["  K", &index.to_string(), ": a\n"]);
+        }
+        let crowded = parse_str(&format!(
+            "version: 2\ncommand: [/bin/true]\nenvironment:\n{entries}"
+        ));
+        assert!(crowded.is_err_and(|error| error.to_string().contains("the limit is 4096")));
+        let longest = format!("version: 2\ncommand: [/bin/true{}]\n", ", a".repeat(4_096));
+        assert!(parse_str(&longest).is_ok());
+    }
+
+    /// Regression: Linux refuses a longer string, so the service was accepted
+    /// and could never be executed.
+    #[test]
+    fn strings_too_long_to_execute_are_rejected() -> Result<(), Box<dyn Error>> {
+        let argument = |bytes: usize| {
+            parse_str(&format!(
+                "version: 2\ncommand: [/bin/true, {}]\n",
+                "x".repeat(bytes)
+            ))
+        };
+        argument(MAX_EXEC_STRING_BYTES)?;
+        assert!(argument(MAX_EXEC_STRING_BYTES + 1).is_err());
+        let variable = |bytes: usize| {
+            parse_str(&format!(
+                "version: 2\ncommand: [/bin/true]\nenvironment: {{A: {}}}\n",
+                "x".repeat(bytes)
+            ))
+        };
+        variable(MAX_EXEC_STRING_BYTES - 2)?;
+        assert!(variable(MAX_EXEC_STRING_BYTES - 1).is_err());
+        Ok(())
     }
 }

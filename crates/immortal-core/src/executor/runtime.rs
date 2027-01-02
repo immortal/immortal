@@ -157,9 +157,10 @@ pub(super) async fn drive_service(
     start_down_loggers(client, &mut execution).await?;
 
     loop {
-        if execution.shutdown_requested && execution.lifecycle.is_none() {
-            begin_requested_shutdown(client, &commands, config, &mut execution).await?;
+        if execution.shutdown_is_due() {
             execution.shutdown_requested = false;
+            execution.shutdown_retry = None;
+            begin_requested_shutdown(client, &commands, config, &mut execution).await?;
             continue;
         }
         if execution.machine.state() == SupervisorState::Initializing && execution.loggers_ready() {
@@ -189,7 +190,7 @@ pub(super) async fn drive_service(
             &execution.machine,
             controls.is_some(),
             execution.first_start,
-        );
+        ) && execution.lifecycle.is_none(); // A stop hook can outlive a failed start.
         if let Some(outcome) = finish_supervision(
             client,
             &commands,
@@ -217,12 +218,18 @@ pub(super) async fn drive_service(
             }
             ExecutorEvent::Shutdown => {
                 cancel_auxiliary(client, &mut execution).await?;
-                if config.process_mode == ProcessMode::DescriptorTracking
+                // A detach already sent either ends supervision by itself or
+                // fails, and only then is there a service to stop.
+                if execution.pending_detach.is_some() {
+                    execution.shutdown_requested = true;
+                } else if config.process_mode == ProcessMode::DescriptorTracking
                     && execution.machine.state().live_generation().is_some()
                 {
                     if execution.lifecycle.is_some() {
                         execution.shutdown_requested = true;
                     } else {
+                        execution.shutdown_requested = false;
+                        execution.shutdown_retry = None;
                         begin_descriptor_shutdown(client, &commands, config, &mut execution)
                             .await?;
                     }
@@ -323,5 +330,7 @@ pub(super) fn supervision_finished(
     machine.state() == SupervisorState::Exited
         || (!controlled
             && (matches!(machine.state(), SupervisorState::Failed(_))
-                || (!first_start && machine.state() == SupervisorState::Down)))
+                || (!first_start
+                    && machine.state() == SupervisorState::Down
+                    && !matches!(machine.desired(), DesiredState::Up | DesiredState::Once))))
 }

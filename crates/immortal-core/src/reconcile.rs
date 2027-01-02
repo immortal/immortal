@@ -29,6 +29,7 @@ mod tracker;
 pub use self::dependency::{DependencyError, DependencyPlan, UnresolvableService, dependency_plan};
 pub use self::launcher::{
     LAUNCH_REPORT_INTERVAL, LauncherError, LauncherTaskError, SupervisorLaunch, SupervisorLauncher,
+    check_supervisor_binary,
 };
 pub use self::limits::{
     DEFAULT_DELETION_CONFIRMATIONS, DEFAULT_MAX_CONCURRENT_LAUNCHES, DEFAULT_MAX_DEFINITIONS,
@@ -36,10 +37,10 @@ pub use self::limits::{
 };
 pub use self::plan::{ReconcileAction, compare, retain_last_known_good};
 pub use self::scan::{
-    Definition, ScanError, ScanProblem, ScanProblemKind, ScanResult,
+    Definition, DirectoryIdentity, ScanError, ScanProblem, ScanProblemKind, ScanResult,
     canonical_definitions_directory, scan_directory,
 };
-pub use self::snapshots::DefinitionSnapshots;
+pub use self::snapshots::{DefinitionSnapshots, ManagerLock, StagedSnapshot, record_is_damaged};
 pub use self::tracker::DesiredStateTracker;
 
 #[cfg(test)]

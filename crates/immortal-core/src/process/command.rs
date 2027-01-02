@@ -18,6 +18,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use super::broker_protocol::check_command;
 use crate::config::{EnvironmentMode, ServiceConfig};
 
 /// Deterministic environment passed to a service or lifecycle hook.
@@ -77,7 +78,7 @@ impl ProcessCredentials {
 /// Fully materialized direct-exec request passed to the process broker.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessCommand {
-    pub(super) program: OsString,
+    pub(crate) program: OsString,
     pub(super) arguments: Vec<OsString>,
     pub(super) environment: ProcessEnvironment,
     pub(super) working_directory: Option<PathBuf>,
@@ -198,6 +199,16 @@ impl ProcessCommand {
     pub fn credentials(&mut self, credentials: ProcessCredentials) -> &mut Self {
         self.credentials = Some(credentials);
         self
+    }
+
+    /// Check that the process broker can be sent this command.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` with the exceeded limit on arguments, environment
+    /// entries, one value, or the whole command.
+    pub(crate) fn check_size(&self) -> io::Result<()> {
+        check_command(self).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
 
     /// Return the exact executable path.

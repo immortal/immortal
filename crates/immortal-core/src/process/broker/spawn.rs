@@ -144,6 +144,7 @@ fn register_spawned_service(
     let child = guarded.child;
     if let Some((mut broker_stream, timeout)) = readiness_waiter {
         let sender = state.readiness_sender.clone();
+        state.awaiting_readiness.insert(generation);
         tokio::spawn(async move {
             let result = wait_for_readiness(&mut broker_stream, timeout).await;
             let _ = sender
@@ -411,6 +412,56 @@ where
                 },
             )
             .await
+        }
+    }
+}
+
+/// Start the stop hook of supervisor-loss cleanup in a guarded group.
+///
+/// Nobody is left to receive events, so a failed start is only returned as
+/// `false`. A child it left is registered, to be awaited like the hook itself.
+///
+/// # Errors
+///
+/// Returns a failure to collect the helper of a failed start.
+pub(super) fn spawn_guarded_hook(
+    generation: Generation,
+    command: ProcessCommand,
+    startup_timeout: Duration,
+    state: &mut BrokerRuntimeState,
+) -> Result<bool, ProcessBrokerError> {
+    match spawn_guarded(command, startup_timeout, [], &mut state.retiring) {
+        Ok(guarded) => {
+            let child = guarded.child;
+            state
+                .processes
+                .insert(child.process(), BrokerOwnedProcess::Generation(generation));
+            state
+                .processes
+                .insert(guarded.guard_process, BrokerOwnedProcess::Guard(generation));
+            register_generation(
+                &mut state.generations,
+                &mut state.retiring,
+                generation,
+                BrokerGeneration {
+                    child: Some(child),
+                    group: child.group(),
+                    guard: Some(guarded.guard),
+                    lifetime: LifetimeState::Foreground,
+                },
+            );
+            Ok(true)
+        }
+        Err(GuardedSpawnFailure { error, helper }) => {
+            if let Some(helper) = helper {
+                collect_closed_helper(generation, helper, &mut state.processes)?;
+            }
+            if let Some(process) = error.cleanup_pending() {
+                state
+                    .processes
+                    .insert(process, BrokerOwnedProcess::Generation(generation));
+            }
+            Ok(false)
         }
     }
 }

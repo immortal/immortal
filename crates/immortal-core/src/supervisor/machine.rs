@@ -370,16 +370,13 @@ impl StateMachine {
         Ok(())
     }
 
-    /// Cancel pending condition/start-delay or restart-backoff work.
+    /// Cancel initialization, condition/start-delay, or restart-backoff work.
     ///
     /// # Errors
     ///
     /// Returns an error unless the lifecycle is waiting without a child.
     pub fn cancel_pending(&mut self) -> Result<(), TransitionError> {
-        if !matches!(
-            self.state,
-            SupervisorState::WaitingCondition | SupervisorState::Backoff { .. }
-        ) {
+        if !self.state.awaits_start() {
             return Err(self.invalid("cancel_pending"));
         }
         self.state = if matches!(self.desired, DesiredState::Halt | DesiredState::Exit) {

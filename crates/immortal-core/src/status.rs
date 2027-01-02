@@ -9,6 +9,10 @@ use crate::{
 
 /// Maximum command arguments accepted in one bounded status frame.
 pub const MAX_STATUS_ARGUMENTS: usize = 1024;
+/// Most bytes of argv one status carries, well within a control frame.
+pub const MAX_STATUS_COMMAND_BYTES: usize = 32 * 1024;
+/// Ends an argument, or stands for the arguments, that status left out.
+const OMITTED: &str = "…";
 
 /// Lifecycle state without embedding generation-specific process identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -350,6 +354,10 @@ pub struct StatusSnapshot {
     pub failures: u64,
     /// Most recent terminal result.
     pub last_result: Option<LastResult>,
+    /// The service ran to a successful end and its restart policy, not an
+    /// operator, left it down. A stopped service can end with the same result
+    /// and the same desired state, so only this tells a finished job apart.
+    pub completed: bool,
     /// Stage and cause when `last_result` is [`LastResult::SpawnFailed`].
     pub last_spawn_failure: Option<SpawnDetail>,
     /// Remaining restart delay in seconds.
@@ -360,11 +368,76 @@ pub struct StatusSnapshot {
     /// [`LoggerStatus::Starting`], [`LoggerStatus::Backoff`], or
     /// [`LoggerStatus::Failed`].
     pub logger_last_result: Option<LoggerLastResult>,
-    /// Exact configured service argv.
+    /// Configured service argv, as [`reported_command`] shortens it.
     pub command: Vec<String>,
 }
 
+/// The part of a service's argv that fits a status response.
+///
+/// An argv of ordinary length is reported exactly. A longer one is cut, which
+/// `…` at its end shows: a supervisor whose status cannot be sent could be
+/// neither inspected nor stopped.
+#[must_use]
+pub fn reported_command(command: &[String]) -> Vec<String> {
+    let mut reported = Vec::with_capacity(command.len().min(MAX_STATUS_ARGUMENTS));
+    let mut left = MAX_STATUS_COMMAND_BYTES;
+    for argument in command {
+        if left == 0
+            || reported.len() + 1 == MAX_STATUS_ARGUMENTS && command.len() > MAX_STATUS_ARGUMENTS
+        {
+            reported.push(OMITTED.to_owned());
+            break;
+        }
+        if argument.len() > left {
+            let cut = argument.floor_char_boundary(left);
+            let (kept, _omitted) = argument.split_at(cut);
+            reported.push(format!("{kept}{OMITTED}"));
+            break;
+        }
+        // The length prefix counts, so many empty arguments are bounded too.
+        left = left.saturating_sub(argument.len() + 2);
+        reported.push(argument.clone());
+    }
+    reported
+}
+
+/// How a start attempt ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartEnd {
+    /// The program ran and has finished.
+    Ran,
+    /// The program never executed, or never became ready in time.
+    NeverStarted,
+}
+
 impl StatusSnapshot {
+    /// How the latest start ended, if one was made after `starts_before` and
+    /// its outcome is known.
+    ///
+    /// A short job can start and finish between two status polls, so a client
+    /// that waits to see it running may never do so. The start counter keeps
+    /// the evidence that it ran. A service that is down has settled. One in
+    /// backoff has only if it ran and exited with status 0: its policy repeats
+    /// it, while after a failure the next attempt may still succeed.
+    #[must_use]
+    pub fn start_ended(&self, starts_before: u64) -> Option<StartEnd> {
+        let settled = match self.state {
+            ServiceState::Down => true,
+            ServiceState::Backoff => self.last_result == Some(LastResult::Exited(0)),
+            _ => false,
+        };
+        if !settled || self.starts <= starts_before {
+            return None;
+        }
+        Some(match self.last_result? {
+            LastResult::SpawnFailed | LastResult::ReadinessTimeout => StartEnd::NeverStarted,
+            LastResult::Exited(_)
+            | LastResult::Signaled(_)
+            | LastResult::LifetimeClosed
+            | LastResult::LifetimeFailed => StartEnd::Ran,
+        })
+    }
+
     /// Produce a valid childless snapshot before the process executor exists.
     #[must_use]
     pub fn from_machine(machine: &StateMachine) -> Self {
@@ -407,6 +480,7 @@ impl StatusSnapshot {
             starts: 0,
             failures: 0,
             last_result: None,
+            completed: false,
             last_spawn_failure: None,
             backoff_seconds,
             logger: LoggerStatus::NotConfigured,
@@ -451,7 +525,10 @@ pub(crate) const fn desired_state_from_code(code: u8) -> Option<DesiredState> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LastResult, LoggerLastResult, ServiceState, SpawnDetail};
+    use super::{
+        LastResult, LoggerLastResult, MAX_STATUS_ARGUMENTS, MAX_STATUS_COMMAND_BYTES, ServiceState,
+        SpawnDetail, reported_command,
+    };
     use crate::process::{SpawnFailure, SpawnStage};
 
     /// The machine value is stable and the sentence names stage and cause.
@@ -560,5 +637,31 @@ mod tests {
         assert_eq!(LastResult::from_code(5, 1), None);
         assert_eq!(LastResult::from_code(6, 1), None);
         assert_eq!(LastResult::from_code(7, 0), None);
+    }
+
+    #[test]
+    fn an_ordinary_command_is_reported_exactly() {
+        let command: Vec<String> = ["/bin/sh", "-c", "", "é"].map(str::to_owned).to_vec();
+        assert_eq!(reported_command(&command), command);
+        let full = vec!["a".to_owned(); MAX_STATUS_ARGUMENTS];
+        assert_eq!(reported_command(&full), full);
+    }
+
+    /// Regression: a longer command could not be put into a status response, so
+    /// its supervisor could be neither inspected nor stopped.
+    #[test]
+    fn a_long_command_is_cut_and_says_so() {
+        for command in [
+            vec!["a".to_owned(); MAX_STATUS_ARGUMENTS + 1],
+            vec!["a".repeat(70_000)],
+            vec!["é".repeat(40_000), "last".to_owned()],
+            vec!["a".repeat(1_000); 900],
+        ] {
+            let reported = reported_command(&command);
+            let bytes: usize = reported.iter().map(String::len).sum();
+            assert!(reported.len() <= MAX_STATUS_ARGUMENTS);
+            assert!(bytes <= MAX_STATUS_COMMAND_BYTES + "…".len());
+            assert!(reported.last().is_some_and(|last| last.ends_with('…')));
+        }
     }
 }

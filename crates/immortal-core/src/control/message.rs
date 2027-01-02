@@ -23,7 +23,7 @@ use super::{
     wire::{
         Cursor, HEADER_BYTES, LOGGER_RESULT_EXITED, LOGGER_RESULT_SIGNALED,
         LOGGER_RESULT_SPAWN_FAILED, MAGIC, RESPONSE_PAYLOAD_NONE, RESPONSE_PAYLOAD_STATUS,
-        STATUS_BACKOFF, STATUS_DOWN_TIME, STATUS_KNOWN_FLAGS, STATUS_LAST_RESULT,
+        STATUS_BACKOFF, STATUS_COMPLETED, STATUS_DOWN_TIME, STATUS_KNOWN_FLAGS, STATUS_LAST_RESULT,
         STATUS_LOGGER_LAST_RESULT, STATUS_MAIN_PID, STATUS_SPAWN_FAILURE, STATUS_SUPERVISOR_PID,
         STATUS_UPTIME,
     },
@@ -347,6 +347,9 @@ fn encode_status(status: &StatusSnapshot, frame: &mut Vec<u8>) -> Result<(), Pro
     flags |= status
         .logger_last_result
         .map_or(0, |_| STATUS_LOGGER_LAST_RESULT);
+    if status.completed {
+        flags |= STATUS_COMPLETED;
+    }
     frame.extend_from_slice(&flags.to_be_bytes());
     frame.push(desired_state_code(status.desired));
     frame.push(status.state.code());
@@ -480,6 +483,7 @@ fn decode_status(cursor: &mut Cursor<'_>) -> Result<StatusSnapshot, ProtocolErro
         starts,
         failures,
         last_result,
+        completed: flags & STATUS_COMPLETED != 0,
         last_spawn_failure,
         backoff_seconds,
         logger,

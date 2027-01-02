@@ -10,9 +10,9 @@
 //! and [`ReadinessObservation`]/[`LifetimeObservation`] carry results back from
 //! detached readiness/lifetime-wait tasks through their bounded channels.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
@@ -55,6 +55,8 @@ pub(super) struct BrokerRuntimeState {
     pub(super) lifetime_sender: mpsc::Sender<LifetimeObservation>,
     pub(super) processes: BTreeMap<ProcessId, BrokerOwnedProcess>,
     pub(super) readiness_sender: mpsc::Sender<ReadinessObservation>,
+    /// Generations whose readiness outcome has not been observed yet.
+    pub(super) awaiting_readiness: BTreeSet<Generation>,
     /// Groups the broker killed or released which must drain before it may exit.
     pub(super) retiring: RetiringGroups,
     /// Active ordered-shutdown/supervisor-loss phase deadline, shared by signal
@@ -64,6 +66,9 @@ pub(super) struct BrokerRuntimeState {
     /// adopted orphans instead of treating an unowned reap as a fatal error.
     pub(super) subreaper_active: bool,
 }
+
+/// How long a reap is held back for a readiness token already written.
+pub(super) const READINESS_SETTLE: Duration = Duration::from_millis(50);
 
 pub(super) struct ReadinessObservation {
     pub(super) generation: Generation,
@@ -80,6 +85,7 @@ pub(super) struct BrokerSpawnState<'a> {
     pub(super) lifetime_sender: &'a mpsc::Sender<LifetimeObservation>,
     pub(super) processes: &'a mut BTreeMap<ProcessId, BrokerOwnedProcess>,
     pub(super) readiness_sender: &'a mpsc::Sender<ReadinessObservation>,
+    pub(super) awaiting_readiness: &'a mut BTreeSet<Generation>,
     pub(super) logging: &'a BrokerLogging,
     pub(super) retiring: &'a mut RetiringGroups,
 }

@@ -344,9 +344,14 @@ pub(super) async fn cancel_auxiliary(
         AuxiliaryExecution::HookStarting(task) | AuxiliaryExecution::HookRunning(task) => {
             (task, true)
         }
+        // The pass belongs to the start being cancelled. Kept, it let the next
+        // start, however much later, skip its condition.
+        AuxiliaryExecution::Passed => {
+            execution.auxiliary = AuxiliaryExecution::Idle;
+            return Ok(());
+        }
         AuxiliaryExecution::Idle
         | AuxiliaryExecution::Killing { .. }
-        | AuxiliaryExecution::Passed
         | AuxiliaryExecution::HookKilling(_) => return Ok(()),
     };
     execution
@@ -385,6 +390,7 @@ pub(super) async fn start_service(
         .record_start(elapsed_seconds(execution.epoch), &config.restart);
     execution.status.started_at = Some(Instant::now());
     execution.status.down_since = None;
+    execution.status.completed = None;
     execution.status.readiness_failed = false;
     if config.process_mode == ProcessMode::DescriptorTracking {
         execution.descriptor = Some(DescriptorExecution::new(generation));

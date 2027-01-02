@@ -22,7 +22,7 @@ use super::{
             time_out_shared_start,
         },
     },
-    fail_childless_start_on_logger_exhaustion, handle_due_logger_timers,
+    advance_logger_shutdown, fail_childless_start_on_logger_exhaustion, handle_due_logger_timers,
 };
 use crate::{
     config::parse_str,
@@ -327,5 +327,59 @@ async fn an_overdue_logger_kill_keeps_waiting() -> Result<(), Box<dyn Error>> {
         LoggerExecutionState::Killing { task: current, deadline }
             if current == task && deadline > TokioInstant::now()
     ));
+    Ok(())
+}
+
+/// Regression: output a service left in the pipe of a logger that waited to be
+/// retried was dropped at shutdown; and a start that failed just as shutdown
+/// began put the logger back into a backoff nobody would end, so the halt
+/// waited ten to fifteen seconds for a process that did not exist.
+#[tokio::test]
+async fn shutdown_starts_a_waiting_logger_once_and_never_waits_for_a_retry()
+-> Result<(), Box<dyn Error>> {
+    let mut fixture = Fixture::new()?;
+    fixture.logger(SHARED)?.state = LoggerExecutionState::Failed;
+    fixture.logger(ADAPTER)?.state = LoggerExecutionState::Backoff {
+        deadline: TokioInstant::now() + Duration::from_mins(1),
+    };
+
+    assert!(!advance_logger_shutdown(&mut fixture.client, true, &mut fixture.execution).await?);
+    assert_eq!(fixture.logger(SHARED)?.state, LoggerExecutionState::Down);
+    let LoggerExecutionState::Starting { task, .. } = fixture.logger(ADAPTER)?.state else {
+        return Err("the waiting adapter got no last start".into());
+    };
+
+    fixture.spawn_failed(task, false)?;
+    assert_eq!(fixture.logger(ADAPTER)?.state, LoggerExecutionState::Down);
+    advance_logger_shutdown(&mut fixture.client, true, &mut fixture.execution).await?;
+    assert!(matches!(
+        fixture.execution.logger_shutdown,
+        LoggerShutdownState::ClosingInputs { .. }
+    ));
+    Ok(())
+}
+
+/// Regression: a logger that gave up turned a service an operator had stopped,
+/// or a finished job, into a failed one.
+#[tokio::test]
+async fn a_failed_logger_leaves_a_stopped_service_alone() -> Result<(), Box<dyn Error>> {
+    for (desired, fails) in [(DesiredState::Down, false), (DesiredState::Up, true)] {
+        let mut fixture = Fixture::new()?;
+        fixture.execution.machine.set_desired(desired);
+        for logger in &mut fixture.execution.loggers {
+            logger.state = LoggerExecutionState::Failed;
+        }
+        let failed =
+            fail_childless_start_on_logger_exhaustion(&mut fixture.client, &mut fixture.execution)
+                .await?;
+        assert_eq!(failed, fails);
+        assert_eq!(
+            matches!(
+                fixture.execution.machine.state(),
+                SupervisorState::Failed(_)
+            ),
+            fails
+        );
+    }
     Ok(())
 }

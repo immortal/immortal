@@ -6,10 +6,10 @@
 //! cleanup completes, preserving the authenticated control socket and PID-file
 //! safety invariants.
 
-use std::{io, path::Path};
+use std::path::Path;
 
 use super::{
-    ControlSetup, ExecutorError, RuntimeOwner, ServiceConfig, StartupReporter, SupervisionOutcome,
+    ControlSetup, ExecutorError, ServiceConfig, StartupReporter, SupervisionOutcome,
     prepare_execution, run_prepared,
 };
 
@@ -45,20 +45,11 @@ pub fn run_foreground_controlled(
     directory: &Path,
 ) -> Result<SupervisionOutcome, ExecutorError> {
     crate::process::prepare_child_policy()?;
-    let owner = RuntimeOwner::acquire(directory)?;
-    let service_name = owner
-        .directory()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid service name"))?
-        .to_owned();
+    let control = ControlSetup::acquire(directory)?;
     let commands = prepare_execution(config, true)?;
     run_prepared(
         config,
-        Some(ControlSetup {
-            owner,
-            service_name,
-        }),
+        Some(control),
         commands,
         &mut StartupReporter::Foreground,
     )

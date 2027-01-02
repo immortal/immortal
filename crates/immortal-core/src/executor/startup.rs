@@ -17,7 +17,7 @@ pub(super) struct ControlSetup {
 
 impl ControlSetup {
     pub(super) fn acquire(directory: &Path) -> Result<Self, ExecutorError> {
-        let owner = RuntimeOwner::acquire(directory)?;
+        let owner = RuntimeOwner::acquire(directory).map_err(ExecutorError::Runtime)?;
         let service_name = owner
             .directory()
             .file_name()

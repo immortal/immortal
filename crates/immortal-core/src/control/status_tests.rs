@@ -6,7 +6,10 @@ use std::error::Error;
 use super::{HEADER_BYTES, MAX_FRAME_BYTES, ProtocolError, Response, ResponseCode};
 use crate::{
     process::{SpawnFailure, SpawnStage},
-    status::{LastResult, LoggerLastResult, LoggerStatus, SpawnDetail, StatusSnapshot},
+    status::{
+        LastResult, LoggerLastResult, LoggerStatus, ServiceState, SpawnDetail, StartEnd,
+        StatusSnapshot,
+    },
     supervisor::{Generation, StateMachine},
 };
 
@@ -282,4 +285,35 @@ fn status_failure_details_respect_the_frame_bound() -> Result<(), Box<dyn Error>
         Err(ProtocolError::FrameTooLarge(_))
     ));
     Ok(())
+}
+
+/// A job that starts and ends between two polls is known by its counter, and a
+/// start that never ran is told apart from one that did.
+#[test]
+fn a_finished_start_is_recognised_by_the_start_counter() {
+    let mut status = StatusSnapshot::from_machine(&StateMachine::default());
+    assert_eq!(status.state, ServiceState::Down);
+    assert_eq!(status.start_ended(0), None, "nothing was started yet");
+
+    status.starts = 3;
+    for (result, expected) in [
+        (LastResult::Exited(0), StartEnd::Ran),
+        (LastResult::Exited(1), StartEnd::Ran),
+        (LastResult::Signaled(15), StartEnd::Ran),
+        (LastResult::SpawnFailed, StartEnd::NeverStarted),
+        (LastResult::ReadinessTimeout, StartEnd::NeverStarted),
+    ] {
+        status.last_result = Some(result);
+        assert_eq!(status.start_ended(2), Some(expected), "{result:?}");
+        assert_eq!(status.start_ended(3), None, "an earlier start is history");
+    }
+    status.state = ServiceState::Backoff;
+    assert_eq!(status.start_ended(2), None, "the next attempt may succeed");
+    status.last_result = Some(LastResult::Exited(0));
+    assert_eq!(
+        status.start_ended(2),
+        Some(StartEnd::Ran),
+        "a short job its policy repeats did run"
+    );
+    assert_eq!(status.start_ended(3), None);
 }

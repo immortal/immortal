@@ -29,6 +29,12 @@ pub fn run_daemon(
 ) -> Result<DaemonRunOutcome, ExecutorError> {
     crate::process::prepare_child_policy()?;
     let commands = prepare_execution(config, control_directory.is_some())?;
+    // The detached child can report only an errno. Whatever keeps it from
+    // owning the directory, most often a supervisor already running there, is
+    // found here first, where the reason can be told in words.
+    if let Some(directory) = control_directory {
+        drop(ControlSetup::acquire(directory)?);
+    }
     match daemonize(DAEMON_STARTUP_TIMEOUT)? {
         Daemonized::Parent { .. } => Ok(DaemonRunOutcome::Parent),
         Daemonized::Daemon(notifier) => {

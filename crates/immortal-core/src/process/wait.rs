@@ -9,7 +9,10 @@
 //! cannot fit the crate's stable representation instead of silently
 //! truncating it.
 
-use std::io;
+use std::{
+    fmt::{self, Display, Formatter},
+    io,
+};
 
 use super::identity::ProcessId;
 
@@ -24,6 +27,17 @@ pub enum ChildEvent {
     Stopped { pid: ProcessId, signal: u8 },
     /// A stopped child resumed execution.
     Continued { pid: ProcessId },
+}
+
+impl Display for ChildEvent {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exited { code, .. } => write!(formatter, "it exited with status {code}"),
+            Self::Signaled { signal, .. } => write!(formatter, "signal {signal} ended it"),
+            Self::Stopped { signal, .. } => write!(formatter, "signal {signal} stopped it"),
+            Self::Continued { .. } => formatter.write_str("it was continued"),
+        }
+    }
 }
 
 impl ChildEvent {

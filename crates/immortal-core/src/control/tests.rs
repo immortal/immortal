@@ -382,6 +382,7 @@ fn typed_status_payload_round_trips_every_field() -> Result<(), Box<dyn Error>> 
         starts: 9,
         failures: 4,
         last_result: Some(LastResult::Signaled(9)),
+        completed: true,
         last_spawn_failure: None,
         backoff_seconds: Some(8),
         logger: LoggerStatus::Failed,

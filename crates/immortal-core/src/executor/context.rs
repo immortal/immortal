@@ -20,8 +20,9 @@ use super::{
     DesiredState, FailureReason, Generation, LastResult, OverdueReports, OwnedPidFile,
     ProcessBrokerClient, ProcessBrokerError, ProcessBrokerEvent, ProcessId, ProcessSignal,
     Response, RestartTracker, ServiceConfig, StateMachine, StatusSnapshot, StopCompletion,
-    SupervisorState, elapsed_seconds, logger_status,
+    SupervisorState, elapsed_seconds, logger_status, reported_command,
 };
+use crate::diagnostic::report;
 use crate::status::{LoggerLastResult, LoggerStatus, SpawnDetail};
 
 pub(super) enum ExecutorEvent {
@@ -68,7 +69,10 @@ pub(super) struct ExecutionContext {
     pub(super) pending_stop: Option<StopCompletion>,
     pub(super) status: RuntimeStatus,
     pub(super) stop_kill_sent: bool,
+    /// A shutdown waits for a hook, a detach, or the next attempt to stop.
     pub(super) shutdown_requested: bool,
+    /// When a shutdown whose stop hook failed is attempted again.
+    pub(super) shutdown_retry: Option<TokioInstant>,
     pub(super) tracker: RestartTracker,
     pub(super) terminal_failure: Option<FailureReason>,
 }
@@ -106,6 +110,7 @@ impl ExecutionContext {
             status: RuntimeStatus::new(config),
             stop_kill_sent: false,
             shutdown_requested: false,
+            shutdown_retry: None,
             tracker: RestartTracker::default(),
             terminal_failure: None,
         }
@@ -138,6 +143,7 @@ impl ExecutionContext {
                 .as_ref()
                 .and_then(|lifecycle| lifecycle.deadline),
         );
+        let supervision = earliest(supervision, self.shutdown_retry);
         loggers
             .iter()
             .filter_map(|logger| logger.state.deadline())
@@ -145,6 +151,17 @@ impl ExecutionContext {
                 self.logger_shutdown.deadline().or(supervision),
                 |current, deadline| earliest(current, Some(deadline)),
             )
+    }
+
+    /// Whether a requested shutdown can begin: nothing it must not run beside
+    /// is under way, and a failed stop hook has had its pause. Without a live
+    /// service no hook is needed, so nothing is waited for.
+    pub(super) fn shutdown_is_due(&self) -> bool {
+        self.shutdown_requested
+            && self.lifecycle.is_none()
+            && self.pending_detach.is_none()
+            && (self.shutdown_retry.is_none_or(|retry| is_due(Some(retry)))
+                || self.machine.state().live_generation().is_none())
     }
 
     /// Whether the lifecycle hook's own deadline has passed.
@@ -252,6 +269,8 @@ pub(super) struct LifecycleExecution {
     pub(super) kind: LifecycleHookKind,
     pub(super) previous_desired: DesiredState,
     pub(super) response: Option<Response>,
+    /// Job control holds the launcher, as it was last reported.
+    pub(super) resume_paused: bool,
     pub(super) resume_ready: bool,
     pub(super) state: LifecycleHookState,
     pub(super) task: BrokerTaskId,
@@ -316,7 +335,7 @@ impl LoggerShutdownState {
     }
 
     pub(super) const fn permits_restart(self) -> bool {
-        matches!(self, Self::Running | Self::Preparing { .. })
+        matches!(self, Self::Running)
     }
 }
 
@@ -386,7 +405,7 @@ pub(super) fn latest_logger_failure(loggers: &[LoggerExecution]) -> Option<Logge
         .map(|failure| failure.result)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum LoggerExecutionState {
     Down,
     Starting {
@@ -472,6 +491,9 @@ impl AuxiliaryExecution {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PendingCompletion {
     pub(super) generation: Generation,
+    /// The program succeeded and nobody but its policy, or the one run asked
+    /// for, leaves the service down.
+    pub(super) finished: bool,
     /// The operator goal revision when the generation completed.
     pub(super) goal_revision: u64,
     pub(super) policy_result: ChildResult,
@@ -480,7 +502,6 @@ pub(super) struct PendingCompletion {
 }
 pub(super) struct PendingDetach {
     pub(super) generation: Generation,
-    pub(super) previous_desired: DesiredState,
     pub(super) command: ControlCommand,
     pub(super) success: Response,
 }
@@ -489,6 +510,8 @@ pub(super) struct RuntimeStatus {
     pub(super) command: Vec<String>,
     pub(super) down_since: Option<Instant>,
     pub(super) failures: u64,
+    /// Generation which succeeded and was left down by its restart policy.
+    pub(super) completed: Option<Generation>,
     pub(super) last_result: Option<ChildResult>,
     pub(super) last_readiness_failed: bool,
     pub(super) last_start_failed: bool,
@@ -505,9 +528,10 @@ pub(super) struct RuntimeStatus {
 impl RuntimeStatus {
     pub(super) fn new(config: &ServiceConfig) -> Self {
         Self {
-            command: config.command.clone(),
+            command: reported_command(&config.command),
             down_since: None,
             failures: 0,
+            completed: None,
             last_result: None,
             last_readiness_failed: false,
             last_start_failed: false,
@@ -520,15 +544,25 @@ impl RuntimeStatus {
         }
     }
 
+    /// Record the running process and publish its PID file.
+    ///
+    /// The file only informs others. One that cannot be written, because its
+    /// directory is gone or the disk is full, is reported and never ends a
+    /// service that runs.
     pub(super) fn publish_main_pid(&mut self, process: ProcessId) -> io::Result<()> {
         let process = u32::try_from(process.get())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "child PID is outside u32"))?;
-        self.main_pid_file = self
-            .main_pid_path
-            .as_deref()
-            .map(|path| OwnedPidFile::publish(path, process))
-            .transpose()?;
         self.main_pid = Some(process);
+        self.main_pid_file = self.main_pid_path.as_deref().and_then(|path| {
+            OwnedPidFile::publish(path, process)
+                .inspect_err(|error| {
+                    report(format_args!(
+                        "immortal: unable to write PID file {}: {error}",
+                        path.display()
+                    ));
+                })
+                .ok()
+        });
         Ok(())
     }
 
@@ -551,6 +585,7 @@ impl RuntimeStatus {
         snapshot.down_seconds = self.down_since.map(elapsed_seconds);
         snapshot.starts = tracker.total_starts();
         snapshot.failures = self.failures;
+        snapshot.completed = self.completed.is_some();
         snapshot.last_result = self.last_result.map(|result| {
             if self.last_readiness_failed {
                 LastResult::ReadinessTimeout

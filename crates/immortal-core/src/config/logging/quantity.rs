@@ -17,7 +17,10 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use super::super::MEBIBYTE;
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "expected a positive whole number or a quantity such as `1d` or `10MiB`"
+)]
 enum LogScalar {
     Integer(u64),
     Text(String),
@@ -202,5 +205,23 @@ mod tests {
         assert!(emitted.contains("age: 1h"));
         assert!(emitted.contains("size: 1MiB"));
         Ok(())
+    }
+
+    /// Regression: a wrong type was answered with `data did not match any
+    /// variant of untagged enum LogScalar`.
+    #[test]
+    fn a_wrong_quantity_is_explained() {
+        for field in ["age: -5", "age: 1.5", "size: true", "size: [1]"] {
+            let message = parse_str(&format!(
+                "version: 2\ncommand: [/bin/true]\nlog:\n  file: /tmp/app.log\n  {field}\n"
+            ))
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+            assert!(
+                message.contains("positive whole number"),
+                "{field}: {message}"
+            );
+        }
     }
 }

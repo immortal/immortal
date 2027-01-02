@@ -68,6 +68,21 @@ pub enum FailureReason {
     LoggerRetryLimit,
 }
 
+impl FailureReason {
+    /// The reason in words, to follow "because".
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::RetryLimit => "the retry limit was reached",
+            Self::ElapsedTimeLimit => "the time limit for restarts was reached",
+            Self::BurstLimit => "too many starts followed each other",
+            Self::ReadinessTimeout => "the service did not become ready in time",
+            Self::SpawnFailed => "the program could not be executed",
+            Self::LoggerRetryLimit => "a required logger could not be kept running",
+        }
+    }
+}
+
 /// Externally observable supervisor lifecycle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SupervisorState {
@@ -144,6 +159,19 @@ impl SupervisorState {
             | Self::Failed(_)
             | Self::Exited => None,
         }
+    }
+
+    /// Whether the supervisor is still working toward a start without a child.
+    ///
+    /// Initialization waits for required loggers, which may never start. An
+    /// operator must be able to cancel it like a condition or backoff wait, so
+    /// every cancellation asks here instead of naming the states itself.
+    #[must_use]
+    pub const fn awaits_start(self) -> bool {
+        matches!(
+            self,
+            Self::Initializing | Self::WaitingCondition | Self::Backoff { .. }
+        )
     }
 }
 

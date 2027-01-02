@@ -66,6 +66,7 @@ where
                     lifetime_sender: &state.lifetime_sender,
                     processes: &mut state.processes,
                     readiness_sender: &state.readiness_sender,
+                    awaiting_readiness: &mut state.awaiting_readiness,
                     logging: &state.logging,
                     retiring: &mut state.retiring,
                 },

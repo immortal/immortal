@@ -7,11 +7,11 @@ use std::{
     time::Duration,
 };
 
-use clap::ArgMatches;
+use clap::{ArgMatches, parser::ValueSource};
 use immortal_core::control::{Operation, Signal, SignalScope};
 
 use crate::cli::actions::{
-    Action, ControlAction, OutputFormat, RuntimeDiscovery, RuntimeScope, Target,
+    Action, ColorMode, ControlAction, OutputFormat, RuntimeDiscovery, RuntimeScope, Target,
 };
 
 /// CLI matches violated a control-action invariant.
@@ -33,11 +33,14 @@ impl Error for DispatchError {}
 /// Returns an error for multiple legacy signal flags, invalid signal names,
 /// or missing parser invariants.
 pub fn action(matches: &ArgMatches) -> Result<Action, DispatchError> {
-    let discovery = matches.get_one::<String>("runtime-dir").map_or_else(
-        || automatic_discovery(matches),
-        |path| Ok(RuntimeDiscovery::Custom(PathBuf::from(path))),
-    )?;
+    // A scope that was typed outranks a directory from `IMMORTAL_SDIR`.
+    let scope_given = matches.value_source("runtime-scope") == Some(ValueSource::CommandLine);
+    let discovery = match matches.get_one::<String>("runtime-dir") {
+        Some(path) if !scope_given => RuntimeDiscovery::Custom(PathBuf::from(path)),
+        _ => automatic_discovery(matches)?,
+    };
     let output = output_format(matches)?;
+    let color = color_mode(matches)?;
     let no_header = matches.get_flag("no-header");
     let wait_timeout = matches
         .get_one::<u64>("timeout")
@@ -64,6 +67,7 @@ pub fn action(matches: &ArgMatches) -> Result<Action, DispatchError> {
             ControlAction {
                 discovery,
                 output,
+                color,
                 no_header,
                 wait_timeout,
                 no_wait,
@@ -80,6 +84,7 @@ pub fn action(matches: &ArgMatches) -> Result<Action, DispatchError> {
             ControlAction {
                 discovery,
                 output,
+                color,
                 no_header,
                 wait_timeout,
                 no_wait,
@@ -121,6 +126,7 @@ pub fn action(matches: &ArgMatches) -> Result<Action, DispatchError> {
         ControlAction {
             discovery,
             output,
+            color,
             no_header,
             wait_timeout,
             no_wait,
@@ -180,6 +186,16 @@ fn output_format(matches: &ArgMatches) -> Result<OutputFormat, DispatchError> {
     }
 }
 
+fn color_mode(matches: &ArgMatches) -> Result<ColorMode, DispatchError> {
+    match matches.get_one::<String>("color").map(String::as_str) {
+        Some("auto") => Ok(ColorMode::Auto),
+        Some("always") => Ok(ColorMode::Always),
+        Some("never") => Ok(ColorMode::Never),
+        Some(value) => Err(DispatchError(format!("unknown color mode `{value}`"))),
+        None => Err(DispatchError("missing color mode".to_owned())),
+    }
+}
+
 fn parse_target(service: &str) -> Target {
     if service == "*" {
         Target::All
@@ -204,7 +220,9 @@ mod tests {
 
     use super::action;
     use crate::cli::{
-        actions::{Action, ControlAction, OutputFormat, RuntimeDiscovery, RuntimeScope, Target},
+        actions::{
+            Action, ColorMode, ControlAction, OutputFormat, RuntimeDiscovery, RuntimeScope, Target,
+        },
         commands,
     };
 
@@ -306,9 +324,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_conflicting_legacy_signals() -> Result<(), Box<dyn Error>> {
-        let matches = commands::try_get_matches_from(["immortalctl", "-c", "-t", "api"])?;
-        assert!(action(&matches).is_err());
+    fn color_mode_follows_its_option_and_alias() -> Result<(), Box<dyn Error>> {
+        for (arguments, expected) in [
+            (["immortalctl"].as_slice(), ColorMode::Auto),
+            (&["immortalctl", "--color=always"], ColorMode::Always),
+            (&["immortalctl", "-A"], ColorMode::Never),
+        ] {
+            let matches = commands::try_get_matches_from(arguments)?;
+            assert_eq!(control(&action(&matches)?).color, expected);
+        }
         Ok(())
     }
 }

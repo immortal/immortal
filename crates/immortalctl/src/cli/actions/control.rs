@@ -1,8 +1,9 @@
 //! Shared runtime discovery, bounded control requests, and stable client output.
 
+mod output;
+
 use std::{
     error::Error,
-    fmt::Display,
     io::{self, Write},
     path::PathBuf,
     time::{Duration, Instant},
@@ -16,9 +17,9 @@ use immortal_core::{
     exit::ExitClass,
     runtime::{
         MAX_RUNTIME_SERVICES, RuntimeRootError, RuntimeService, discover, discover_user,
-        system_runtime_root, user_runtime_root,
+        supervisor_is_active, system_runtime_root, user_runtime_root,
     },
-    status::{LoggerLastResult, ServiceState, StatusSnapshot, desired_state_name},
+    status::{LoggerLastResult, ServiceState, StartEnd, StatusSnapshot, desired_state_name},
     supervisor::Generation,
 };
 use serde::Serialize;
@@ -28,7 +29,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use super::{ActionError, ControlAction, OutputFormat, RuntimeDiscovery, RuntimeScope, Target};
+use self::output::write_output;
+use super::{ActionError, ControlAction, RuntimeDiscovery, RuntimeScope, Target};
 
 const LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -78,6 +80,7 @@ struct OutputRecord {
     starts: Option<u64>,
     failures: Option<u64>,
     last_result: Option<String>,
+    completed: Option<bool>,
     backoff_seconds: Option<u64>,
     logger: Option<String>,
     logger_last_result: Option<String>,
@@ -98,7 +101,7 @@ async fn run(action: &ControlAction, operation: Operation) -> Result<(), ActionE
     let (services, discovery_failed) = discover_selected(action, &mut diagnostics)?;
     let targets = select_targets(services, &action.target, discovery_failed)?;
     if targets.is_empty() && operation != Operation::Status {
-        return Err(ActionError::ServiceNotFound("*".to_owned()));
+        return Err(ActionError::NothingSupervised);
     }
 
     let mut records = Vec::with_capacity(targets.len());
@@ -114,6 +117,7 @@ async fn run(action: &ControlAction, operation: Operation) -> Result<(), ActionE
             }
             Err(error) => {
                 failure_class = Some(error.exit_class());
+                let message = explained_error(&error, &service.service);
                 records.push(OutputRecord {
                     scope: service.origin,
                     service: service.service.name,
@@ -129,16 +133,17 @@ async fn run(action: &ControlAction, operation: Operation) -> Result<(), ActionE
                     starts: None,
                     failures: None,
                     last_result: None,
+                    completed: None,
                     backoff_seconds: None,
                     logger: None,
                     logger_last_result: None,
                     command: None,
-                    message: error.to_string(),
+                    message,
                 });
             }
         }
     }
-    write_output(&records, action.output, action.no_header)?;
+    write_output(&records, action)?;
     if discovery_failed || (failure_class.is_some() && target_count > 1) {
         Err(ActionError::PartialFailure)
     } else if let Some(class) = failure_class {
@@ -192,7 +197,7 @@ fn discover_from_roots(
         for problem in discovery.problems {
             writeln!(
                 diagnostics,
-                "{}: ignored {} runtime entry: {:?}",
+                "{}: ignored {} runtime entry: {}",
                 problem.path.display(),
                 root.origin.name(),
                 problem.kind
@@ -253,6 +258,8 @@ fn discovery_roots_with(
                         user_owned: true,
                         optional: true,
                     }),
+                    // No home means no user services, like a missing root.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => user_error = Some(error),
                 }
             }
@@ -293,8 +300,8 @@ async fn contact(
     action: &ControlAction,
     operation: Operation,
 ) -> Result<(OutputRecord, Option<ExitClass>), ActionError> {
-    let (expected_generation, initial_generation) = if operation == Operation::Status {
-        (GenerationMatch::Any, None)
+    let (expected_generation, initial) = if operation == Operation::Status {
+        (GenerationMatch::Any, Initial::default())
     } else {
         let status = exchange(
             &service.service,
@@ -312,7 +319,19 @@ async fn contact(
         let generation = status.generation;
         (
             generation.map_or(GenerationMatch::NoChild, GenerationMatch::Exact),
-            generation,
+            Initial {
+                generation,
+                starts: status.status.as_ref().map_or(0, |status| status.starts),
+                running: status.status.as_ref().is_some_and(|status| {
+                    matches!(
+                        status.state,
+                        ServiceState::Starting
+                            | ServiceState::Running
+                            | ServiceState::Ready
+                            | ServiceState::Paused
+                    )
+                }),
+            },
         )
     };
     // One budget covers the reply and the wait after it: a supervisor may
@@ -340,24 +359,44 @@ async fn contact(
                 | Operation::Halt
         )
     {
-        response = timeout(
+        let mut last = None;
+        let waited = timeout(
             action.wait_timeout.saturating_sub(started.elapsed()),
-            wait_for_completion(&service.service, operation, initial_generation, response),
+            wait_for_completion(&service.service, operation, initial, response, &mut last),
         )
-        .await
-        .map_err(|_| ActionError::LifecycleTimeout)??;
+        .await;
+        response = match (waited, last) {
+            (Ok(waited), _) => {
+                let (response, outcome) = waited?;
+                if outcome == WaitOutcome::Abandoned {
+                    return Ok(abandoned(service, response));
+                }
+                response
+            }
+            (Err(_), Some(last)) => return Ok(timed_out(service, last, action.wait_timeout)),
+            (Err(_), None) => return Err(ActionError::LifecycleTimeout),
+        };
     }
     let failure = (!response.code.is_success()).then_some(response_exit_class(response.code));
     Ok((record(service, response), failure))
 }
 
+/// What the status probe before a mutation showed.
+#[derive(Clone, Copy, Debug, Default)]
+struct Initial {
+    generation: Option<Generation>,
+    starts: u64,
+    /// A generation was running, and not already being stopped.
+    running: bool,
+}
+
 async fn wait_for_completion(
     service: &RuntimeService,
     operation: Operation,
-    initial_generation: Option<Generation>,
+    initial: Initial,
     accepted: Response,
-) -> Result<Response, ActionError> {
-    let mut saw_once_generation = false;
+    last: &mut Option<Response>,
+) -> Result<(Response, WaitOutcome), ActionError> {
     loop {
         sleep(LIFECYCLE_POLL_INTERVAL).await;
         let response = match exchange(
@@ -371,40 +410,91 @@ async fn wait_for_completion(
         .await
         {
             Ok(response) => response,
-            Err(ActionError::Connect(error))
+            Err(error)
                 if matches!(operation, Operation::Exit | Operation::Halt)
-                    && matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound
-                            | io::ErrorKind::ConnectionRefused
-                            | io::ErrorKind::ConnectionReset
-                    ) =>
+                    && supervisor_has_gone(&error) =>
             {
-                return Ok(accepted);
+                let message = "supervisor exited".to_owned();
+                return Ok((
+                    Response {
+                        message,
+                        ..accepted
+                    },
+                    WaitOutcome::Completed,
+                ));
             }
             Err(error) => return Err(error),
         };
         if !response.code.is_success() {
-            return Ok(response);
+            return Ok((response, WaitOutcome::Completed));
         }
         let status = response
             .status
             .as_ref()
             .ok_or(ActionError::StatusUnavailable)?;
-        match operation_outcome(
-            operation,
-            initial_generation,
-            response.generation,
-            status,
-            &mut saw_once_generation,
-        ) {
-            WaitOutcome::Completed => return Ok(response),
-            WaitOutcome::Abandoned => {
-                return Err(ActionError::LifecycleAbandoned(status.state));
-            }
-            WaitOutcome::Pending => {}
+        let outcome = operation_outcome(operation, initial, response.generation, status);
+        if outcome != WaitOutcome::Pending {
+            return Ok((response, outcome));
         }
+        *last = Some(response);
     }
+}
+
+/// Whether a failed poll shows that an ending supervisor has ended.
+///
+/// Its socket disappears or refuses the connection. A poll it had accepted
+/// but not answered is cut off instead.
+fn supervisor_has_gone(error: &ActionError) -> bool {
+    let (ActionError::Connect(error) | ActionError::Transport(TransportError::Io(error))) = error
+    else {
+        return false;
+    };
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// Report an accepted operation that did not finish in time, with the status
+/// last seen: it usually says what the service is waiting for.
+fn timed_out(
+    service: &ScopedService,
+    mut response: Response,
+    waited: Duration,
+) -> (OutputRecord, Option<ExitClass>) {
+    let state = response
+        .status
+        .as_ref()
+        .map_or("unknown", |status| status.state.name());
+    response.message = format!(
+        "accepted, but still `{state}` after {} s; the supervisor goes on with it",
+        waited.as_secs()
+    );
+    let mut record = record(service, response);
+    "timeout".clone_into(&mut record.result);
+    (record, Some(ActionError::LifecycleTimeout.exit_class()))
+}
+
+/// Report a goal that can no longer be reached together with the status that
+/// showed it, so the output says why the service is not running.
+fn abandoned(service: &ScopedService, mut response: Response) -> (OutputRecord, Option<ExitClass>) {
+    let state = response
+        .status
+        .as_ref()
+        .map_or("unknown", |status| status.state.name());
+    response.message = if state == ServiceState::Paused.name() {
+        "the service is paused by a stop signal; continue it with `immortalctl signal cont`"
+            .to_owned()
+    } else {
+        format!("supervisor settled in `{state}`; the goal cannot be reached")
+    };
+    let mut record = record(service, response);
+    "unavailable".clone_into(&mut record.result);
+    (record, Some(ExitClass::Unavailable))
 }
 
 /// What one status observation says about the operation being awaited.
@@ -425,30 +515,38 @@ enum WaitOutcome {
 /// the full deadline there reported a retryable temporary failure for a
 /// permanent condition, so those states resolve immediately instead. A stop
 /// goal is already satisfied by both, because neither state runs a child.
+///
+/// A short job can start and finish between two polls. The start counter shows
+/// that it did, so its end completes the operation although no poll saw it run.
+///
+/// A paused service stays so until someone continues it, so a start ends there.
 fn operation_outcome(
     operation: Operation,
-    initial_generation: Option<Generation>,
+    initial: Initial,
     current_generation: Option<Generation>,
     status: &StatusSnapshot,
-    saw_once_generation: &mut bool,
 ) -> WaitOutcome {
     let settled = matches!(status.state, ServiceState::Failed | ServiceState::Exited);
+    let ended = status.start_ended(initial.starts);
+    let ran = ended == Some(StartEnd::Ran);
+    let settled = settled || ended == Some(StartEnd::NeverStarted);
     match operation {
-        Operation::Start => outcome(status.state == ServiceState::Ready, settled),
+        Operation::Start => outcome(
+            status.state == ServiceState::Ready || ran,
+            settled || status.state == ServiceState::Paused,
+        ),
         Operation::Stop => outcome(status.state == ServiceState::Down || settled, false),
         Operation::Restart => outcome(
-            status.state == ServiceState::Ready && current_generation != initial_generation,
+            ran || (status.state == ServiceState::Ready
+                && current_generation != initial.generation),
             settled,
         ),
-        Operation::Once => {
-            if current_generation.is_some() || status.state != ServiceState::Down {
-                *saw_once_generation = true;
-            }
-            outcome(
-                *saw_once_generation && status.state == ServiceState::Down,
-                settled,
-            )
-        }
+        // A service that already ran finishes without a new start. Any other
+        // goes down by running once more, or not at all.
+        Operation::Once => outcome(
+            ran || (initial.running && status.state == ServiceState::Down && !settled),
+            settled,
+        ),
         Operation::Exit | Operation::Halt => WaitOutcome::Pending,
         Operation::Status | Operation::Signal => WaitOutcome::Completed,
     }
@@ -530,6 +628,7 @@ fn record(service: &ScopedService, response: Response) -> OutputRecord {
         starts: status.map(|value| value.starts),
         failures: status.map(|value| value.failures),
         last_result: status.and_then(last_result_name),
+        completed: status.map(|value| value.completed),
         backoff_seconds: status.and_then(|value| value.backoff_seconds),
         logger: status.map(|value| value.logger.name().to_owned()),
         logger_last_result: status
@@ -537,6 +636,20 @@ fn record(service: &ScopedService, response: Response) -> OutputRecord {
             .map(LoggerLastResult::name),
         command: status.map(|value| value.command.clone()),
         message: explained_message(response.message, status),
+    }
+}
+
+/// Why a supervisor could not be reached. One that was killed leaves its socket
+/// behind, and "connection refused" alone does not say so.
+fn explained_error(error: &ActionError, service: &RuntimeService) -> String {
+    let refused = matches!(
+        error,
+        ActionError::Connect(cause) if cause.kind() == io::ErrorKind::ConnectionRefused
+    );
+    if refused && matches!(supervisor_is_active(&service.directory), Ok(false)) {
+        "no supervisor is running; the last one was killed and left its socket behind".to_owned()
+    } else {
+        error.to_string()
     }
 }
 
@@ -575,93 +688,6 @@ const fn response_exit_class(code: ResponseCode) -> ExitClass {
         ResponseCode::Invalid => ExitClass::Data,
         ResponseCode::Internal => ExitClass::Software,
     }
-}
-
-fn write_output(
-    records: &[OutputRecord],
-    format: OutputFormat,
-    no_header: bool,
-) -> Result<(), ActionError> {
-    let mut output = io::stdout().lock();
-    render_output(&mut output, records, format, no_header)
-}
-
-fn render_output(
-    output: &mut impl Write,
-    records: &[OutputRecord],
-    format: OutputFormat,
-    no_header: bool,
-) -> Result<(), ActionError> {
-    match format {
-        OutputFormat::Json => {
-            serde_json::to_writer(&mut *output, records).map_err(ActionError::Json)?;
-            writeln!(output).map_err(ActionError::Output)
-        }
-        OutputFormat::Table => {
-            if !no_header {
-                writeln!(
-                    output,
-                    "SCOPE\tSERVICE\tRESULT\tSUPERVISOR\tMAIN\tGENERATION\tDESIRED\tSTATE\tREADINESS\tUP\tDOWN\tSTARTS\tFAILURES\tLAST\tBACKOFF\tLOGGER\tLOGGER_LAST\tCOMMAND\tMESSAGE"
-                )
-                .map_err(ActionError::Output)?;
-            }
-            for record in records {
-                let command = record.command.as_ref().map(|arguments| {
-                    arguments
-                        .iter()
-                        .map(|argument| format!("{argument:?}"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
-                writeln!(
-                    output,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    record.scope.name(),
-                    record.service,
-                    record.result,
-                    display_option(record.supervisor_pid),
-                    display_option(record.main_pid),
-                    display_option(record.generation),
-                    display_text(record.desired.as_deref()),
-                    display_text(record.state.as_deref()),
-                    display_text(record.readiness.as_deref()),
-                    display_option(record.uptime_seconds),
-                    display_option(record.down_seconds),
-                    display_option(record.starts),
-                    display_option(record.failures),
-                    display_text(record.last_result.as_deref()),
-                    display_option(record.backoff_seconds),
-                    display_text(record.logger.as_deref()),
-                    display_text(record.logger_last_result.as_deref()),
-                    sanitize(command.as_deref().unwrap_or("-")),
-                    sanitize(&record.message),
-                )
-                .map_err(ActionError::Output)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-fn display_option(value: Option<impl Display>) -> String {
-    value.map_or_else(|| "-".to_owned(), |value| value.to_string())
-}
-
-fn display_text(value: Option<&str>) -> String {
-    sanitize(value.unwrap_or("-"))
-}
-
-fn sanitize(value: &str) -> String {
-    value
-        .chars()
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

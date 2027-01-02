@@ -40,6 +40,13 @@ fn prove_startup_routes(binary: &Path, runtime: &Path) -> Result<(), Box<dyn Err
         return Err("-h must display help rather than signal a service".into());
     }
 
+    let subcommand_help = run(binary, &[OsStr::new("halt"), OsStr::new("--help")])?;
+    require_status(
+        subcommand_help.status,
+        ExitClass::Success,
+        "subcommand help",
+    )?;
+
     let invalid = run(binary, &[OsStr::new("--definitely-invalid")])?;
     require_status(invalid.status, ExitClass::Usage, "invalid arguments")?;
 

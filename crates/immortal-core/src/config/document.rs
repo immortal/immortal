@@ -68,7 +68,10 @@ struct ConfigDocument {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "an environment value must be text, a number, or a boolean; write `''` for an empty one"
+)]
 enum EnvironmentValue {
     Text(String),
     Signed(i64),
@@ -113,7 +116,7 @@ fn default_true() -> bool {
 /// its logging fields cannot be normalized into one canonical route set.
 pub(super) fn parse_current(source: &str) -> Result<ServiceConfig, ConfigError> {
     let document: ConfigDocument = serde_saphyr::from_str_with_options(source, yaml_options())
-        .map_err(|error| ConfigError::Parse(error.to_string()))?;
+        .map_err(|error| parse_error(&error))?;
     // The caller selects the version before dispatching here, but this decoder
     // is what binds the strict `version: 2` schema to the canonical model. A
     // real check keeps that binding true in release builds too, rather than
@@ -164,6 +167,11 @@ pub(super) fn parse_current(source: &str) -> Result<ServiceConfig, ConfigError> 
         process_mode,
         descriptor_tracking,
     })
+}
+
+/// Report a YAML error in words for an operator, not for a library user.
+pub(super) fn parse_error(error: &serde_saphyr::Error) -> ConfigError {
+    ConfigError::Parse(error.render_with_formatter(&serde_saphyr::UserMessageFormatter))
 }
 
 /// Bounded YAML parser budget and scalar policy shared by every decode call.

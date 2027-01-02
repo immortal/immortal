@@ -5,4 +5,3 @@ command:
   - 30
 restart:
   policy: never
-  exit_when_done: true

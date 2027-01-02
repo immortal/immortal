@@ -88,21 +88,7 @@ impl Display for ActionError {
             Self::Output(error) => write!(formatter, "unable to write output: {error}"),
             Self::Runtime(error) => write!(formatter, "unable to prepare service runtime: {error}"),
             Self::Executor(error) => Display::fmt(error, formatter),
-            Self::ServiceFailed(outcome) => {
-                if let Some(reason) = outcome.terminal_failure {
-                    write!(
-                        formatter,
-                        "service supervision exited after {} start(s) because {reason:?}; last result {:?}",
-                        outcome.starts, outcome.last_result
-                    )
-                } else {
-                    write!(
-                        formatter,
-                        "service supervision stopped in {:?} after {} start(s); last result {:?}",
-                        outcome.state, outcome.starts, outcome.last_result
-                    )
-                }
-            }
+            Self::ServiceFailed(outcome) => Display::fmt(outcome, formatter),
         }
     }
 }
@@ -141,21 +127,95 @@ impl ActionError {
     #[must_use]
     pub fn exit_class(&self) -> ExitClass {
         match self {
-            Self::Config(_) => ExitClass::Configuration,
-            Self::Output(_) => ExitClass::IoError,
-            Self::Runtime(error) if error.kind() == io::ErrorKind::InvalidInput => {
-                ExitClass::Configuration
+            Self::Config(ConfigError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                ExitClass::NotFound
             }
-            Self::Runtime(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            Self::Config(ConfigError::Io(error))
+            | Self::Executor(ExecutorError::Definition(error))
+                if error.kind() == io::ErrorKind::PermissionDenied =>
+            {
                 ExitClass::Permission
             }
-            Self::Runtime(_) => ExitClass::CantCreate,
+            Self::Config(_) | Self::Executor(ExecutorError::Definition(_)) => {
+                ExitClass::Configuration
+            }
+            Self::Output(_) => ExitClass::IoError,
+            Self::Runtime(error) | Self::Executor(ExecutorError::Runtime(error)) => {
+                runtime_exit_class(error)
+            }
             Self::Executor(ExecutorError::Unsupported(_)) => ExitClass::Unavailable,
             Self::Executor(ExecutorError::OperatingSystem(_) | ExecutorError::Daemon(_)) => {
                 ExitClass::OsError
             }
             Self::Executor(_) => ExitClass::Software,
             Self::ServiceFailed(_) => ExitClass::TemporaryFailure,
+        }
+    }
+}
+
+/// Classify why a service's runtime directory cannot be used.
+fn runtime_exit_class(error: &io::Error) -> ExitClass {
+    match error.kind() {
+        io::ErrorKind::InvalidInput => ExitClass::Configuration,
+        io::ErrorKind::PermissionDenied => ExitClass::Permission,
+        // Another supervisor holds it, which may end.
+        io::ErrorKind::AlreadyExists => ExitClass::TemporaryFailure,
+        _ => ExitClass::CantCreate,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use immortal_core::{config::ConfigError, executor::ExecutorError, exit::ExitClass};
+
+    use super::ActionError;
+
+    /// Regression: a configuration file that does not exist was reported as an
+    /// invalid one.
+    #[test]
+    fn a_missing_configuration_file_is_not_an_invalid_one() {
+        for (kind, expected) in [
+            (io::ErrorKind::NotFound, ExitClass::NotFound),
+            (io::ErrorKind::PermissionDenied, ExitClass::Permission),
+            (io::ErrorKind::IsADirectory, ExitClass::Configuration),
+        ] {
+            let error = ActionError::Config(ConfigError::Io(kind.into()));
+            assert_eq!(error.exit_class(), expected);
+        }
+        let invalid = ActionError::Config(ConfigError::MissingVersion);
+        assert_eq!(invalid.exit_class(), ExitClass::Configuration);
+    }
+
+    #[test]
+    fn a_definition_or_runtime_directory_to_correct_is_no_system_failure() {
+        for (kind, definition, runtime) in [
+            (
+                io::ErrorKind::NotFound,
+                ExitClass::Configuration,
+                ExitClass::CantCreate,
+            ),
+            (
+                io::ErrorKind::InvalidInput,
+                ExitClass::Configuration,
+                ExitClass::Configuration,
+            ),
+            (
+                io::ErrorKind::PermissionDenied,
+                ExitClass::Permission,
+                ExitClass::Permission,
+            ),
+            (
+                io::ErrorKind::AlreadyExists,
+                ExitClass::Configuration,
+                ExitClass::TemporaryFailure,
+            ),
+        ] {
+            let error = ActionError::Executor(ExecutorError::Definition(kind.into()));
+            assert_eq!(error.exit_class(), definition);
+            let error = ActionError::Executor(ExecutorError::Runtime(kind.into()));
+            assert_eq!(error.exit_class(), runtime);
         }
     }
 }

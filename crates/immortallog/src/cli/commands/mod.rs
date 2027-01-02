@@ -24,7 +24,10 @@ pub fn new() -> Command {
                 .required(true)
                 .help("Append stdin to FILE"),
         )
-        .arg(limit("max-bytes", "Rotate before a write exceeds BYTES"))
+        .arg(limit(
+            "max-bytes",
+            "Rotate before the next whole line would exceed BYTES",
+        ))
         .arg(limit("max-age", "Rotate a nonempty file after SECONDS"))
         .arg(
             Arg::new("keep")

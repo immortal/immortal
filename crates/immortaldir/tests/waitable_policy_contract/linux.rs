@@ -78,11 +78,13 @@ fn run_scenarios(scratch: &Scratch) -> Result<(), Box<dyn Error>> {
     fs::create_dir(&definitions)?;
     fs::set_permissions(&definitions, fs::Permissions::from_mode(0o755))?;
     let marker = scratch.0.join("ran");
+    let supervisor = scratch.0.join("supervisor.pid");
     fs::write(
         definitions.join("finite.yml"),
         format!(
-            "---\nversion: 2\ncommand: [/bin/sh, -c, 'printf ran > {}; sleep 2']\nrestart:\n  policy: never\n  exit_when_done: true\n",
-            marker.display()
+            "---\nversion: 2\ncommand: [/bin/sh, -c, 'printf ran > {}; sleep 2']\nrestart:\n  policy: never\npid_files:\n  supervisor: {}\n",
+            marker.display(),
+            supervisor.display()
         ),
     )?;
     let mut failed = false;
@@ -108,6 +110,11 @@ fn run_scenarios(scratch: &Scratch) -> Result<(), Box<dyn Error>> {
             cli.env("LD_PRELOAD", &library);
         }
         let status = command(&mut cli, BOUND)?;
+        // The supervisor outlives the pass, so it is ended here once its
+        // program has run; every process it leaves is then adopted and reaped.
+        if mode == "reconcile" && status.success() {
+            end_supervisor(&marker, &supervisor)?;
+        }
         let events = Orphans::drain()?;
         let output = fs::read_to_string(&log)?;
         eprintln!("immortaldir {mode}: {status}; adopted={events:?}; {output}");
@@ -134,6 +141,19 @@ fn run_scenarios(scratch: &Scratch) -> Result<(), Box<dyn Error>> {
     } else {
         Ok(())
     }
+}
+
+fn end_supervisor(marker: &Path, pid_file: &Path) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + BOUND;
+    while !marker.exists() {
+        if Instant::now() >= deadline {
+            return Err("the reconciled program never ran".into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let process = ProcessId::try_from(fs::read_to_string(pid_file)?.trim().parse::<i32>()?)?;
+    signal_child(process, ProcessSignal::Terminate)?;
+    Ok(())
 }
 
 struct Orphans;

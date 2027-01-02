@@ -78,6 +78,50 @@ fn main() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    // A name whose control socket path cannot exist is an invalid definition
+    // in a dry and in a real pass, and the real pass records nothing for it.
+    fs::remove_file(definitions.join("broken.yml"))?;
+    fs::remove_file(definitions.join("api.yml"))?;
+    let long = definitions.join(format!("{}.yml", "n".repeat(200)));
+    fs::write(&long, "version: 2\ncommand: [/bin/true]\n")?;
+    for dry in [true, false] {
+        let mut arguments = vec![
+            OsStr::new("--runtime-dir"),
+            runtime.as_os_str(),
+            OsStr::new("--once"),
+            definitions.as_os_str(),
+        ];
+        if dry {
+            arguments.push(OsStr::new("--dry-run"));
+        }
+        let rejected = run(binary, &arguments)?;
+        require_status(
+            rejected.status,
+            ExitClass::Configuration,
+            "a name too long for its control socket",
+        )?;
+        if !String::from_utf8_lossy(&rejected.stderr).contains("the service name is too long") {
+            return Err("a name that is too long was not explained".into());
+        }
+    }
+    fs::remove_file(long)?;
+
+    let absent = root.path().join("absent");
+    let unsafe_root = run(
+        binary,
+        &[
+            OsStr::new("--runtime-dir"),
+            absent.as_os_str(),
+            OsStr::new("--once"),
+            definitions.as_os_str(),
+        ],
+    )?;
+    require_status(
+        unsafe_root.status,
+        ExitClass::Configuration,
+        "missing runtime root",
+    )?;
+
     let invalid = run(binary, &[])?;
     require_status(invalid.status, ExitClass::Usage, "missing directory")
 }
@@ -176,7 +220,9 @@ struct TestDirectory(PathBuf);
 impl TestDirectory {
     fn new() -> Result<Self, Box<dyn Error>> {
         let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        // The temporary directory of macOS is so deep that no control socket
+        // path fits below it.
+        let path = Path::new("/var/tmp").join(format!(
             "immortaldir-routing-{}-{sequence}",
             std::process::id()
         ));

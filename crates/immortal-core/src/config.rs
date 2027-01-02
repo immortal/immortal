@@ -78,6 +78,30 @@ pub fn parse_file(path: &Path) -> Result<ServiceConfig, ConfigError> {
 /// Returns the same parse, validation, resolution, and filesystem errors as
 /// [`parse_file`], without reopening a path already read by a safe scanner.
 pub(crate) fn parse_bytes_at(bytes: &[u8], path: &Path) -> Result<ServiceConfig, ConfigError> {
+    let config = parse_record_at(bytes, path)?;
+    paths::validate_resolved(&config)?;
+    // A supervisor is launched with the normalized form, which can be several
+    // times the size of a compact source and has to be read back.
+    let normalized = emit_config(&config)?.len();
+    if normalized > MAX_CONFIG_BYTES {
+        return Err(ConfigError::Validation(vec![format!(
+            "the definition takes {normalized} bytes with every list item on its own line, \
+             and {MAX_CONFIG_BYTES} are possible"
+        )]));
+    }
+    Ok(config)
+}
+
+/// Parse a definition that was accepted before, without asking whether it
+/// could still run.
+///
+/// A record says what a supervisor was given. That stays true when its working
+/// directory is gone, which [`parse_bytes_at`] rightly refuses for a new start.
+///
+/// # Errors
+///
+/// Returns the same errors as [`parse_bytes_at`], except those about the host.
+pub(crate) fn parse_record_at(bytes: &[u8], path: &Path) -> Result<ServiceConfig, ConfigError> {
     let mut config = parse_bytes(bytes)?;
     let absolute_source = if path.is_absolute() {
         path.to_owned()
@@ -90,8 +114,23 @@ pub(crate) fn parse_bytes_at(bytes: &[u8], path: &Path) -> Result<ServiceConfig,
         ])
     })?;
     resolve_paths(&mut config, base)?;
-    paths::validate_resolved(&config)?;
+    // Two spellings of one path are equal only once they are resolved.
+    validate::validate(&config)?;
     Ok(config)
+}
+
+/// Check what only the host that will run a definition can tell: its account.
+///
+/// # Errors
+///
+/// Returns a validation error when `user` names no account here.
+pub fn validate_host(config: &ServiceConfig) -> Result<(), ConfigError> {
+    let Some(user) = config.user.as_deref() else {
+        return Ok(());
+    };
+    crate::platform::resolve_account(user)
+        .map(|_account| ())
+        .map_err(|error| ConfigError::Validation(vec![format!("user: {error}")]))
 }
 
 /// Parse, normalize, and validate an in-memory service definition.
@@ -125,7 +164,7 @@ pub fn parse_str(source: &str) -> Result<ServiceConfig, ConfigError> {
 
     let documents: Vec<IgnoredAny> =
         serde_saphyr::from_multiple_with_options(source, document::yaml_options())
-            .map_err(|error| ConfigError::Parse(error.to_string()))?;
+            .map_err(|error| document::parse_error(&error))?;
     if documents.len() != 1 {
         return Err(ConfigError::Parse(
             "configuration must contain exactly one YAML document".to_owned(),
@@ -134,7 +173,7 @@ pub fn parse_str(source: &str) -> Result<ServiceConfig, ConfigError> {
 
     let header: document::VersionHeader =
         serde_saphyr::from_str_with_options(source, document::yaml_options())
-            .map_err(|error| ConfigError::Parse(error.to_string()))?;
+            .map_err(|error| document::parse_error(&error))?;
     let config = match header.version {
         None => return Err(ConfigError::MissingVersion),
         Some(2) => document::parse_current(source)?,

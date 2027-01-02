@@ -32,7 +32,10 @@ pub(crate) struct AccountIdentity {
 /// Resolve one account name and its complete group list before any fork.
 pub(crate) fn resolve(name: &str) -> io::Result<AccountIdentity> {
     let user = User::from_name(name).map_err(errno_to_io)?.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "configured account does not exist")
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("account `{name}` does not exist"),
+        )
     })?;
     let supplementary_groups = supplementary_groups(name, user.gid)?;
     Ok(AccountIdentity {

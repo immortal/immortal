@@ -20,7 +20,7 @@
 //! defeat supervisor-loss detection. [`RequestStream`]'s `Drop` aborts it on
 //! every return path so no new exit can forget to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -29,7 +29,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::signal::unix::{Signal as ChildSignal, SignalKind, signal as listen_for_signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at, timeout_at};
 
 use crate::readiness::ReadinessError;
 use crate::supervisor::Generation;
@@ -37,11 +37,11 @@ use crate::supervisor::Generation;
 use super::dispatch::handle_broker_request;
 use super::error::{ProcessBrokerError, ProcessBrokerErrorKind};
 use super::logging::BrokerLogging;
-use super::reap::{disarm_generation_guard, forward_child_events, retire_completed_group};
+use super::reap::{collect_child_events, disarm_generation_guard, retire_completed_group};
 use super::retiring::RetiringGroups;
 use super::state::{
     BrokerGeneration, BrokerOwnedProcess, BrokerRuntimeState, LifetimeObservation, LifetimeState,
-    ReadinessObservation,
+    READINESS_SETTLE, ReadinessObservation,
 };
 use super::supervisor_loss::cleanup_after_supervisor_loss;
 use super::types::BrokerLifetimePlan;
@@ -138,6 +138,7 @@ pub(super) async fn run_broker(
         lifetime_sender,
         processes: BTreeMap::new(),
         readiness_sender,
+        awaiting_readiness: BTreeSet::new(),
         retiring: RetiringGroups::default(),
         subreaper_active,
     };
@@ -194,32 +195,112 @@ async fn supervise_generations(
                 if signal.is_none() {
                     return Err(ProcessBrokerError(ProcessBrokerErrorKind::SignalStreamClosed));
                 }
-                forward_child_events(&mut session.writer, state).await?;
+                forward_reaped_children(
+                    &mut session.writer,
+                    &mut session.readiness_events,
+                    state,
+                ).await?;
             }
             _ = session.child_reap.tick(), if !state.processes.is_empty()
                 || state.subreaper_active
                 || !state.retiring.is_empty() => {
-                forward_child_events(&mut session.writer, state).await?;
+                forward_reaped_children(
+                    &mut session.writer,
+                    &mut session.readiness_events,
+                    state,
+                ).await?;
             }
             Some(observation) = session.readiness_events.recv() => {
-                if state.generations.contains_key(&observation.generation) {
-                    let event = match observation.result {
-                        Ok(()) => BrokerEvent::GenerationReady {
-                            generation: observation.generation,
-                        },
-                        Err(error) => BrokerEvent::ReadinessFailed {
-                            generation: observation.generation,
-                            failure: readiness_failure(&error),
-                        },
-                    };
-                    write_event(&mut session.writer, &event).await?;
-                }
+                forward_readiness(&observation, &mut session.writer, state).await?;
             }
             Some(observation) = session.lifetime_events.recv() => {
                 handle_lifetime_observation(observation, &mut session.writer, state).await?;
             }
         }
     }
+}
+
+async fn forward_readiness<W>(
+    observation: &ReadinessObservation,
+    writer: &mut W,
+    state: &mut BrokerRuntimeState,
+) -> Result<(), ProcessBrokerError>
+where
+    W: AsyncWrite + Unpin,
+{
+    let generation = observation.generation;
+    state.awaiting_readiness.remove(&generation);
+    if !state.generations.contains_key(&generation) {
+        return Ok(());
+    }
+    let event = match &observation.result {
+        Ok(()) => BrokerEvent::GenerationReady { generation },
+        Err(error) => BrokerEvent::ReadinessFailed {
+            generation,
+            failure: readiness_failure(error),
+        },
+    };
+    write_event(writer, &event).await
+}
+
+/// Forward every pending reap, each after the readiness its generation declared.
+///
+/// A short service can write its token and exit before the token was read. Its
+/// reap would then arrive first and look like an exit without readiness, so it
+/// is held back for a moment until the outcome is known. Only a declaration is
+/// forwarded: that a service ended without one is what its exit already says.
+/// A generation that outlives its launcher is not waited for.
+async fn forward_reaped_children<W>(
+    writer: &mut W,
+    readiness: &mut mpsc::Receiver<ReadinessObservation>,
+    state: &mut BrokerRuntimeState,
+) -> Result<(), ProcessBrokerError>
+where
+    W: AsyncWrite + Unpin,
+{
+    let events = collect_child_events(state)?;
+    // Generations which ended in this batch and were not reported yet. All of
+    // them are retired already, so each can only be told ready from here.
+    let mut ended: BTreeSet<Generation> = events
+        .iter()
+        .filter_map(|event| match event {
+            BrokerEvent::Child { generation, event }
+                if event.is_terminal() && !state.generations.contains_key(generation) =>
+            {
+                Some(*generation)
+            }
+            _ => None,
+        })
+        .collect();
+    let deadline = Instant::now() + READINESS_SETTLE;
+    for event in events {
+        if let BrokerEvent::Child { generation, event } = &event
+            && event.is_terminal()
+            && ended.contains(generation)
+        {
+            while state.awaiting_readiness.contains(generation) {
+                let Ok(Some(observation)) = timeout_at(deadline, readiness.recv()).await else {
+                    break;
+                };
+                let observed = observation.generation;
+                if !ended.contains(&observed) {
+                    forward_readiness(&observation, writer, state).await?;
+                    continue;
+                }
+                state.awaiting_readiness.remove(&observed);
+                if observation.result.is_ok() {
+                    let ready = BrokerEvent::GenerationReady {
+                        generation: observed,
+                    };
+                    write_event(writer, &ready).await?;
+                }
+            }
+            state.awaiting_readiness.remove(generation);
+            ended.remove(generation);
+        }
+        write_event(writer, &event).await?;
+    }
+    Ok(())
 }
 
 async fn handle_lifetime_observation<W>(

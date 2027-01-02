@@ -169,12 +169,12 @@ fn prove_stable_failures(binary: &Path, directory: &Path) -> Result<(), Box<dyn 
         b"range",
     )?;
     let range_output = run(binary, &[OsStr::new("archives"), range_live.as_os_str()])?;
-    require_status(
-        range_output.status,
-        ExitClass::Data,
-        "unrepresentable archive timestamp",
-    )?;
-    require_diagnostic(&range_output, "outside the supported UTC range")?;
+    if !range_output.status.success() {
+        return Err("a name with an impossible time failed the whole listing".into());
+    }
+    if String::from_utf8(range_output.stdout)?.contains("range.log.@") {
+        return Err("a name with an impossible time was listed as an archive".into());
+    }
 
     // macOS APFS and HFS+ reject filenames containing invalid UTF-8, so a
     // non-UTF-8 archive path cannot exist there. Exercise that rejection only on

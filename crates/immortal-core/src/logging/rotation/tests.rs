@@ -4,6 +4,7 @@ use std::{
     error::Error,
     fs,
     io::Write,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -19,6 +20,8 @@ use super::{RotatingFile, RotationPolicy, archive_path_is_available, archives, u
 const RACE_ITERATIONS: u32 = 3_000;
 /// Archive-shaped files created per churn round by the racing thread.
 const ARCHIVE_CHURN: u32 = 16;
+
+mod delivery;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 struct TestDirectory(PathBuf);
@@ -57,14 +60,14 @@ fn rotation_syncs_and_enforces_archive_count() -> Result<(), Box<dyn Error>> {
             ..RotationPolicy::default()
         },
     )?;
-    for bytes in [b"aaa".as_slice(), b"bbb", b"ccc", b"ddd"] {
+    for bytes in [b"aa\n".as_slice(), b"bb\n", b"cc\n", b"dd\n"] {
         sink.write_all(bytes)?;
     }
     sink.sync()?;
 
-    assert_eq!(fs::read(&path)?, b"ddd");
+    assert_eq!(fs::read(&path)?, b"dd\n");
     let archives = archive_contents(directory.path(), "api.log")?;
-    assert_eq!(archives, [b"bbb".to_vec(), b"ccc".to_vec()]);
+    assert_eq!(archives, [b"bb\n".to_vec(), b"cc\n".to_vec()]);
     Ok(())
 }
 
@@ -81,12 +84,12 @@ fn rotation_enforces_total_archive_bytes() -> Result<(), Box<dyn Error>> {
             ..RotationPolicy::default()
         },
     )?;
-    sink.write_all(b"aaa")?;
-    sink.write_all(b"bbb")?;
-    sink.write_all(b"ccc")?;
+    sink.write_all(b"aa\n")?;
+    sink.write_all(b"bb\n")?;
+    sink.write_all(b"cc\n")?;
 
     let archives = archive_contents(directory.path(), "api.log")?;
-    assert_eq!(archives, [b"bbb".to_vec()]);
+    assert_eq!(archives, [b"bb\n".to_vec()]);
     Ok(())
 }
 
@@ -153,7 +156,7 @@ fn archive_catalog_uses_exact_ownership_and_numeric_order() -> Result<(), Box<dy
         "api.log.@+3.4.5",
         "api.log.@3.+4.5",
         "api.log.@3.4.+5",
-        "api.log.@340282366920938463463374607431768211456.4.5",
+        "api.log.@18446744073709551616.4.5",
     ] {
         fs::write(directory.path().join(unrelated), b"unowned")?;
     }
@@ -374,5 +377,44 @@ fn archives_tolerates_a_concurrent_remover() -> Result<(), Box<dyn Error>> {
     stop.store(true, Ordering::Relaxed);
     churn.join().map_err(|_| "churn thread panicked")?;
     outcome?;
+    Ok(())
+}
+
+/// Regression: rotation replaced a restricted log with a world-readable one.
+#[test]
+fn rotation_and_reopening_keep_the_mode_of_the_log() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.path().join("api.log");
+    fs::write(&path, b"")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
+    let mut sink = RotatingFile::open(
+        &path,
+        RotationPolicy {
+            max_bytes: Some(3),
+            keep: Some(2),
+            ..RotationPolicy::default()
+        },
+    )?;
+    sink.write_all(b"aa\n")?;
+    sink.write_all(b"bb\n")?;
+    assert_eq!(archives(&path)?.len(), 1);
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o640);
+    fs::remove_file(&path)?;
+    sink.write_all(b"c\n")?;
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o640);
+    Ok(())
+}
+
+/// Regression: opening a FIFO waited for a reader and stopped the service.
+#[test]
+fn a_fifo_is_refused_instead_of_waited_for() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.path().join("fifo");
+    let created = std::process::Command::new("mkfifo").arg(&path).status()?;
+    assert!(created.success());
+    let error = RotatingFile::open(&path, RotationPolicy::default())
+        .err()
+        .ok_or("a FIFO was accepted as a log file")?;
+    assert!(error.to_string().contains("not a regular file"));
     Ok(())
 }

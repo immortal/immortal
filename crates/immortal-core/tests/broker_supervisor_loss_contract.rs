@@ -58,7 +58,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 ///
 /// One member of the tracked group closed the lifetime descriptor and outlives
 /// the descriptor's closure. The broker must wait for that member to exit and
-/// reap it rather than exit at closure and hand it to this process.
+/// reap it rather than exit at closure and hand it to this process. The hook
+/// itself leaves a member behind, which is killed once the hook has ended, as
+/// under a supervisor; it used to outlive the broker.
 fn lifetime_closure_drains_the_tracked_group() -> Result<(), Box<dyn Error>> {
     let paths = LossPaths::new("descriptor")?;
     let endpoint = start_process_broker_with_lifetime(cleanup_plan(&paths)?)?;
@@ -124,7 +126,7 @@ fn cleanup_plan(paths: &LossPaths) -> io::Result<BrokerLifetimePlan> {
     );
     let mut stop = ProcessCommand::new("/bin/sh");
     stop.argument("-c")
-        .argument(": > \"$STOP\"")
+        .argument(": > \"$STOP\"; /bin/sleep 30 &")
         .environment(environment);
     BrokerLifetimePlan::new(stop, STARTUP_TIMEOUT, EVENT_TIMEOUT)
 }

@@ -17,7 +17,7 @@ mod shutdown;
 
 pub use self::error::LoggingError;
 pub use self::plan::{BackpressurePolicy, FileRoutePlan, LoggerStage, LoggingPlan, OutputStream};
-pub use self::rotation::{Archive, RotatingFile, RotationPolicy, archives};
+pub use self::rotation::{Archive, MAX_ROTATED_NAME_BYTES, RotatingFile, RotationPolicy, archives};
 pub use self::runtime::{LoggerStageStatus, LoggingRuntime, PipeId, PipelineHealth};
 pub use self::shutdown::{LoggingShutdown, LoggingShutdownEffect, LoggingShutdownPhase};
 

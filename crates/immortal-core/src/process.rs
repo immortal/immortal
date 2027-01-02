@@ -54,6 +54,7 @@ pub use self::broker::{
     ProcessBrokerEndpoint, ProcessBrokerError, ProcessBrokerEvent, ReadinessFailure,
     start_process_broker, start_process_broker_with_lifetime,
 };
+pub(crate) use self::broker_protocol::{MAX_ARGUMENTS, MAX_ENVIRONMENT};
 pub(crate) use self::child_policy::prepare_child_policy;
 pub use self::child_policy::{children_are_waitable, ensure_waitable_children, signal_child};
 pub use self::command::{

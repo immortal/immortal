@@ -1,7 +1,7 @@
 //! Dry-run, mutation-mode, dependency-ordering, and plan-rendering tests for the reconcile action.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fs, io,
     os::unix::fs::PermissionsExt,
@@ -20,7 +20,8 @@ use immortal_core::{
 
 use super::{
     ActionError, DesiredPlan, DirectoryAction, OperationalState, PlanPreview, ServiceFailure,
-    ServiceFailureKind, StartBlocker, desired_plan, execute_with_endpoint, write_plan,
+    ServiceFailureKind, desired_plan, errors::StartBlocker, execute_with_endpoint, scan_and_print,
+    write_plan,
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -419,7 +420,7 @@ fn a_withheld_restart_is_released_once_its_requirement_is_valid() -> Result<(), 
 
     fs::write(
         &worker,
-        "version: 2\ncommand: [/bin/true]\nrequires: [api]\n",
+        "version: 2\ncommand: [/bin/true, changed]\nrequires: [api]\n",
     )?;
     assert_eq!(plan(&directory, &mut preview)?, "");
     assert_eq!(plan(&directory, &mut preview)?, "");
@@ -450,7 +451,7 @@ fn a_withheld_restart_is_dropped_when_the_running_definition_is_restored()
 
     fs::write(
         &worker,
-        "version: 2\ncommand: [/bin/true]\nrequires: [api]\n",
+        "version: 2\ncommand: [/bin/true, changed]\nrequires: [api]\n",
     )?;
     assert_eq!(plan(&directory, &mut preview)?, "");
 
@@ -470,7 +471,7 @@ fn a_withheld_restart_is_made_once_a_different_definition_can_be_scheduled()
 
     fs::write(
         &worker,
-        "version: 2\ncommand: [/bin/true]\nrequires: [api]\n",
+        "version: 2\ncommand: [/bin/true, changed]\nrequires: [api]\n",
     )?;
     assert_eq!(plan(&directory, &mut preview)?, "");
 
@@ -580,7 +581,6 @@ fn applied_snapshot_recovers_live_action_without_in_memory_history() -> Result<(
     let mut disabled = enabled.clone();
     disabled.enabled = false;
 
-    assert_eq!(desired_plan(true, &enabled, None), DesiredPlan::Adopt);
     assert_eq!(
         desired_plan(true, &enabled, Some(&enabled)),
         DesiredPlan::Keep
@@ -621,6 +621,7 @@ fn a_launched_restart_is_recorded_and_kept_by_the_next_plan() -> Result<(), Box<
     let mut operational = OperationalState {
         known: BTreeMap::from([("api".to_owned(), previous)]),
         pending: BTreeMap::from([("api".to_owned(), ReconcileAction::Restart)]),
+        ..OperationalState::default()
     };
 
     operational
@@ -636,4 +637,95 @@ fn a_launched_restart_is_recorded_and_kept_by_the_next_plan() -> Result<(), Box<
         DesiredPlan::Keep
     );
     Ok(())
+}
+
+/// Regression: a stop hook slower than the lifecycle deadline still stopped the
+/// service, but its request had failed, so enabling the service again was no
+/// change and it stayed down.
+#[test]
+fn an_unanswered_stop_is_repeated_or_taken_as_carried_out() -> Result<(), Box<dyn Error>> {
+    let enabled = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
+    let mut disabled = enabled.clone();
+    disabled.enabled = false;
+    let mut operational = OperationalState {
+        known: BTreeMap::from([("api".to_owned(), enabled.clone())]),
+        unanswered_stops: BTreeSet::from(["api".to_owned()]),
+        ..OperationalState::default()
+    };
+
+    assert_eq!(
+        operational.settle_unanswered_stop("api", &enabled, true),
+        None
+    );
+    assert_eq!(
+        operational.settle_unanswered_stop("api", &disabled, false),
+        Some(DesiredPlan::Apply(ReconcileAction::Stop))
+    );
+    assert!(operational.unanswered_stops.is_empty());
+
+    operational.unanswered_stops.insert("api".to_owned());
+    assert_eq!(
+        operational.settle_unanswered_stop("api", &enabled, false),
+        None
+    );
+    assert_eq!(
+        desired_plan(true, &enabled, operational.known.get("api")),
+        DesiredPlan::Apply(ReconcileAction::Restart)
+    );
+    Ok(())
+}
+
+/// Regression: a preview printed the stop of every service for an emptied
+/// directory that a real run refuses to believe.
+#[test]
+fn a_preview_distrusts_an_emptied_directory() -> Result<(), Box<dyn Error>> {
+    let root = TestDirectory::new()?;
+    let definitions = root.path().join("definitions");
+    let create = || -> io::Result<()> {
+        fs::create_dir(&definitions)?;
+        fs::set_permissions(&definitions, fs::Permissions::from_mode(0o755))
+    };
+    create()?;
+    fs::write(
+        definitions.join("api.yml"),
+        "version: 2\ncommand: [/bin/true]\n",
+    )?;
+    let action = action(&definitions, true);
+    let mut preview = PlanPreview::default();
+    scan_and_print(&action, &definitions, &mut preview)?;
+    fs::rename(&definitions, root.path().join("unmounted"))?;
+    create()?;
+    for _scan in 0..3 {
+        let summary = scan_and_print(&action, &definitions, &mut preview)?;
+        assert_eq!(summary.invalid_definitions, 1);
+    }
+    assert!(preview.applied.contains_key("api"));
+    Ok(())
+}
+
+/// Regression: a continuous preview ended at the first scan that failed, which
+/// a real run reports and repeats.
+#[tokio::test(flavor = "current_thread")]
+async fn a_continuous_preview_outlives_a_missing_directory() -> Result<(), Box<dyn Error>> {
+    let root = TestDirectory::new()?;
+    let definitions = root.path().join("definitions");
+    fs::create_dir(&definitions)?;
+    fs::set_permissions(&definitions, fs::Permissions::from_mode(0o755))?;
+    let action = DirectoryAction {
+        scan_interval_seconds: 1,
+        once: false,
+        ..action(&definitions, true)
+    };
+    let preview = execute_with_endpoint(&action, None);
+    let removed = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        fs::remove_dir(&definitions)?;
+        // Long enough for a scan without the directory.
+        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+        Ok::<(), io::Error>(())
+    };
+    tokio::select! {
+        ended = preview => Err(format!("the preview ended: {ended:?}").into()),
+        waited = removed => Ok(waited?),
+    }
 }

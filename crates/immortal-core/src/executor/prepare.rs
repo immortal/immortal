@@ -8,8 +8,9 @@
 use std::{ffi::OsString, io, path::Path, time::Duration};
 
 use super::{
-    BrokerFileRoute, BrokerLifetimePlan, BrokerLoggerId, BrokerLoggingPlan, ExecutorError,
-    FileLogConfig, LoggingPlan, ProcessCommand, RestartPolicy, ServiceConfig,
+    BrokerFileRoute, BrokerLifetimePlan, BrokerLoggerId, BrokerLoggingPlan, ChildResult,
+    ExecutorError, FileLogConfig, Generation, LoggingPlan, ProcessCommand, RestartPolicy,
+    ServiceConfig, completion::post_exit_command,
 };
 
 pub(super) fn prepare_execution(
@@ -17,6 +18,69 @@ pub(super) fn prepare_execution(
     controlled: bool,
 ) -> Result<PreparedLaunch, ExecutorError> {
     validate_supported(config, controlled)?;
+    prepare_commands(config).map_err(ExecutorError::Definition)
+}
+
+/// Check that every command of `config` can be prepared for execution here.
+///
+/// A supervisor does the same before it starts and refuses to run when it
+/// fails. A caller about to end one supervisor for the next asks first.
+///
+/// # Errors
+///
+/// Returns an error for an unusable account or PID file, an executable that is
+/// not in `PATH`, or a command too large to be started.
+pub fn check_commands(config: &ServiceConfig) -> io::Result<()> {
+    validate_pid_files(config)?;
+    let execution = prepare_processes(config)?;
+    let logger = config
+        .logging
+        .logger
+        .as_ref()
+        .map(|command| ProcessCommand::from_lifecycle(command, &execution.service))
+        .transpose()?;
+    check_sizes(&execution, logger.as_ref())
+}
+
+fn prepare_commands(config: &ServiceConfig) -> io::Result<PreparedLaunch> {
+    validate_pid_files(config)?;
+    let execution = prepare_processes(config)?;
+    let (logging, loggers) = prepare_logging(config, &execution.service)?;
+    check_sizes(&execution, logging.logger.as_ref())?;
+    Ok(PreparedLaunch {
+        execution,
+        loggers,
+        logging,
+    })
+}
+
+/// Every other command shares the environment of the service, so that is the
+/// largest unless a hook has a long argument list of its own.
+fn check_sizes(execution: &PreparedExecution, logger: Option<&ProcessCommand>) -> io::Result<()> {
+    // The hook is told how the service ended; these are the longest values.
+    let post_exit = execution.post_exit.as_ref().map(|hook| {
+        post_exit_command(
+            hook,
+            Generation::from_protocol(u64::MAX),
+            ChildResult::LifetimeFailed,
+            true,
+            true,
+        )
+    });
+    [
+        Some(&execution.service),
+        execution.condition.as_ref(),
+        post_exit.as_ref(),
+        execution.descriptor_stop.as_ref(),
+        execution.descriptor_reload.as_ref(),
+        logger,
+    ]
+    .into_iter()
+    .flatten()
+    .try_for_each(ProcessCommand::check_size)
+}
+
+fn prepare_processes(config: &ServiceConfig) -> io::Result<PreparedExecution> {
     let service = ProcessCommand::from_service(config, std::env::vars_os())?;
     let condition = config
         .start_condition
@@ -38,17 +102,12 @@ pub(super) fn prepare_execution(
         .as_ref()
         .map(|tracking| ProcessCommand::from_lifecycle(&tracking.reload.command, &service))
         .transpose()?;
-    let (logging, loggers) = prepare_logging(config, &service)?;
-    Ok(PreparedLaunch {
-        loggers,
-        logging,
-        execution: PreparedExecution {
-            condition,
-            descriptor_reload,
-            descriptor_stop,
-            post_exit,
-            service,
-        },
+    Ok(PreparedExecution {
+        condition,
+        descriptor_reload,
+        descriptor_stop,
+        post_exit,
+        service,
     })
 }
 
@@ -69,7 +128,7 @@ pub(super) struct PreparedExecution {
 pub(super) fn prepare_logging(
     config: &ServiceConfig,
     service: &ProcessCommand,
-) -> Result<(BrokerLoggingPlan, Vec<BrokerLoggerId>), ExecutorError> {
+) -> io::Result<(BrokerLoggingPlan, Vec<BrokerLoggerId>)> {
     let plan = LoggingPlan::from_config(&config.logging)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     if plan.local_files.is_empty() && plan.logger.is_none() {
@@ -173,15 +232,54 @@ pub(super) fn broker_lifetime_plan(
     )?))
 }
 
+/// Refuse a PID file that could never be written, before anything is started.
+///
+/// # Errors
+///
+/// Returns the path and what is wrong with it.
+fn validate_pid_files(config: &ServiceConfig) -> io::Result<()> {
+    for path in [&config.pid_files.supervisor, &config.pid_files.main]
+        .into_iter()
+        .flatten()
+    {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let problem = match parent.metadata() {
+            Ok(metadata) if !metadata.is_dir() => Some((
+                io::ErrorKind::NotADirectory,
+                "its parent is not a directory".to_owned(),
+            )),
+            Ok(_) if path.is_dir() => {
+                Some((io::ErrorKind::IsADirectory, "it is a directory".to_owned()))
+            }
+            Ok(_) => None,
+            Err(error) => Some((error.kind(), format!("its directory: {error}"))),
+        };
+        if let Some((kind, problem)) = problem {
+            return Err(io::Error::new(
+                kind,
+                format!("unable to use PID file {}: {problem}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_supported(
     config: &ServiceConfig,
     controlled: bool,
 ) -> Result<(), ExecutorError> {
     if !config.enabled {
-        return Err(ExecutorError::Unsupported("disabled service execution"));
+        return Err(ExecutorError::Unsupported(
+            "the definition is disabled (`enabled: false`)",
+        ));
     }
     if !config.requires.is_empty() {
-        return Err(ExecutorError::Unsupported("dependencies"));
+        return Err(ExecutorError::Unsupported(
+            "`requires` is resolved by immortaldir; run this definition with it or remove `requires`",
+        ));
     }
     if !controlled
         && !config.restart.exit_when_done
@@ -191,7 +289,7 @@ pub(super) fn validate_supported(
         )
     {
         return Err(ExecutorError::Unsupported(
-            "a persistent childless Down state before the control loop is enabled",
+            "without a control socket this restart policy needs `exit_when_done: true`",
         ));
     }
     Ok(())

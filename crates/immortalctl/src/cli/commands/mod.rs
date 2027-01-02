@@ -8,6 +8,8 @@ use clap::{
         PossibleValuesParser,
         styling::{AnsiColor, Effects, Styles},
     },
+    error::ErrorKind,
+    parser::ValueSource,
 };
 
 const SIGNALS: [&str; 13] = [
@@ -68,7 +70,7 @@ pub fn new() -> Command {
         ))
         .subcommand(service_command(
             "exit",
-            "Exit a supervisor without stopping a followed process",
+            "Exit a supervisor and leave its service running",
         ))
         .subcommand(service_command(
             "halt",
@@ -112,7 +114,47 @@ where
             normalized.push(argument);
         }
     }
-    new().try_get_matches_from(normalized)
+    let matches = new().try_get_matches_from(normalized)?;
+    check_selection(&matches)?;
+    Ok(matches)
+}
+
+/// Refuse combinations in words that name what was typed, not the hidden
+/// options the single-dash aliases are translated to.
+fn check_selection(matches: &ArgMatches) -> Result<(), Error> {
+    let conflict = |message: String| Err(new().error(ErrorKind::ArgumentConflict, message));
+    let signals = matches
+        .get_many::<String>("legacy-signal")
+        .map_or(0, Iterator::count);
+    let target = matches.get_one::<String>("legacy-target");
+    match (signals, target) {
+        (0, Some(word)) => {
+            return Err(new().error(
+                ErrorKind::InvalidSubcommand,
+                format!(
+                    "`{word}` is not a command; to see one service use `immortalctl status SERVICE`"
+                ),
+            ));
+        }
+        (1, None) => {
+            return Err(new().error(
+                ErrorKind::MissingRequiredArgument,
+                "a signal alias needs a service, as in `immortalctl -t SERVICE`",
+            ));
+        }
+        (2.., _) => return conflict("only one signal alias can be used at a time".to_owned()),
+        _ => {}
+    }
+    if both_on_command_line(matches, "runtime-dir", "runtime-scope") {
+        return conflict("use either `--runtime-dir` or `--runtime-scope`".to_owned());
+    }
+    Ok(())
+}
+
+fn both_on_command_line(matches: &ArgMatches, first: &str, second: &str) -> bool {
+    [first, second]
+        .iter()
+        .all(|id| matches.value_source(id) == Some(ValueSource::CommandLine))
 }
 
 /// Map a Go-era single-dash signal spelling onto its canonical signal name.
@@ -153,6 +195,7 @@ fn arg_help() -> Arg {
         .long("help")
         .help("Print help")
         .action(ArgAction::Help)
+        .global(true)
 }
 
 fn arg_legacy_signal() -> Arg {
@@ -161,7 +204,6 @@ fn arg_legacy_signal() -> Arg {
         .hide(true)
         .value_parser(PossibleValuesParser::new(SIGNALS))
         .action(ArgAction::Append)
-        .requires("legacy-target")
 }
 
 fn arg_legacy_target() -> Arg {
@@ -169,7 +211,6 @@ fn arg_legacy_target() -> Arg {
         .value_name("SERVICE")
         .hide(true)
         .num_args(0..=1)
-        .requires("legacy-signal")
 }
 
 fn arg_runtime_dir() -> Arg {
@@ -179,7 +220,6 @@ fn arg_runtime_dir() -> Arg {
         .value_hint(ValueHint::DirPath)
         .env("IMMORTAL_SDIR")
         .help("Discover supervisors only under DIR instead of automatic system/user roots")
-        .conflicts_with("runtime-scope")
         .global(true)
 }
 
@@ -210,7 +250,7 @@ fn arg_color() -> Arg {
         .value_name("WHEN")
         .value_parser(["auto", "always", "never"])
         .default_value("auto")
-        .help("Control colors in command output")
+        .help("Color the state and the result in the table; auto does so on a terminal")
         .global(true)
 }
 
@@ -263,6 +303,7 @@ fn service_command(name: &'static str, about: &'static str) -> Command {
 fn command_signal() -> Command {
     Command::new("signal")
         .about("Send a Unix signal to a supervised service")
+        .override_usage("immortalctl signal [OPTIONS] <SIGNAL> <SERVICE|--all>")
         .arg(
             Arg::new("signal")
                 .value_name("SIGNAL")
@@ -401,7 +442,7 @@ mod tests {
 
     #[test]
     fn runtime_root_override_conflicts_with_automatic_scope() {
-        let result = new().try_get_matches_from([
+        let result = try_get_matches_from([
             "immortalctl",
             "--runtime-dir",
             "/tmp/immortal",
@@ -558,6 +599,30 @@ mod tests {
         }
     }
 
+    /// Regression: only the bare command knew its help options, so asking any
+    /// subcommand for help was a usage error.
+    #[test]
+    fn every_subcommand_displays_help() {
+        for name in [
+            "status", "start", "stop", "restart", "once", "exit", "halt", "signal",
+        ] {
+            for spelling in ["-h", "--help"] {
+                let error = try_get_matches_from(["immortalctl", name, spelling]).err();
+                assert_eq!(
+                    error.as_ref().map(clap::Error::kind),
+                    Some(ErrorKind::DisplayHelp),
+                    "{name} {spelling}"
+                );
+                assert!(
+                    error.is_some_and(|error| error
+                        .to_string()
+                        .contains(&format!("immortalctl {name} "))),
+                    "{name} {spelling} must describe its own usage"
+                );
+            }
+        }
+    }
+
     /// The signal itself stays reachable through its explicit spelling.
     #[test]
     fn hup_remains_available_as_an_explicit_signal() -> Result<(), Box<dyn Error>> {
@@ -571,5 +636,44 @@ mod tests {
             Some("hup")
         );
         Ok(())
+    }
+
+    /// Regression: these errors named the hidden `--legacy-signal` option, which
+    /// nobody had typed, or ended with an internal-failure status.
+    #[test]
+    fn wrong_selections_are_explained_in_the_words_that_were_typed() {
+        for (arguments, kind, words) in [
+            (
+                ["immortalctl", "api"].as_slice(),
+                ErrorKind::InvalidSubcommand,
+                "immortalctl status SERVICE",
+            ),
+            (
+                &["immortalctl", "-t"],
+                ErrorKind::MissingRequiredArgument,
+                "needs a service",
+            ),
+            (
+                &["immortalctl", "-c", "-t", "api"],
+                ErrorKind::ArgumentConflict,
+                "only one signal alias",
+            ),
+            (
+                &[
+                    "immortalctl",
+                    "--runtime-dir",
+                    "/r",
+                    "--runtime-scope",
+                    "user",
+                ],
+                ErrorKind::ArgumentConflict,
+                "--runtime-scope",
+            ),
+        ] {
+            let error = try_get_matches_from(arguments).err();
+            assert_eq!(error.as_ref().map(clap::Error::kind), Some(kind));
+            let text = error.map(|error| error.to_string()).unwrap_or_default();
+            assert!(text.contains(words) && !text.contains("legacy"), "{text}");
+        }
     }
 }

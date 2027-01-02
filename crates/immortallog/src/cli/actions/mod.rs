@@ -63,12 +63,10 @@ pub enum ActionError {
     Adapter(io::Error),
     /// Archive discovery or output failed.
     Archives(io::Error),
-    /// Archive timestamp exceeds the UTC formatter's supported range.
-    TimestampRange(u128),
     /// Archive timestamp could not be converted to UTC.
     Timestamp {
         /// Raw timestamp from the archive name.
-        unix_nanoseconds: u128,
+        unix_nanoseconds: u64,
         /// Conversion failure.
         source: jiff::Error,
     },
@@ -83,10 +81,6 @@ impl Display for ActionError {
         match self {
             Self::Adapter(error) => write!(formatter, "logging adapter failed: {error}"),
             Self::Archives(error) => write!(formatter, "archive inspection failed: {error}"),
-            Self::TimestampRange(unix_nanoseconds) => write!(
-                formatter,
-                "archive timestamp {unix_nanoseconds} is outside the supported UTC range"
-            ),
             Self::Timestamp {
                 unix_nanoseconds,
                 source,
@@ -106,7 +100,7 @@ impl Error for ActionError {
             Self::Adapter(error) | Self::Archives(error) => Some(error),
             Self::Timestamp { source, .. } => Some(source),
             Self::Json(error) => Some(error),
-            Self::TimestampRange(_) | Self::NonUtf8Path => None,
+            Self::NonUtf8Path => None,
         }
     }
 }
@@ -116,13 +110,16 @@ impl ActionError {
     #[must_use]
     pub fn exit_class(&self) -> ExitClass {
         match self {
+            Self::Adapter(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                ExitClass::Permission
+            }
             Self::Adapter(_) => ExitClass::IoError,
             Self::Archives(error) => match error.kind() {
                 io::ErrorKind::NotFound => ExitClass::NotFound,
                 io::ErrorKind::PermissionDenied => ExitClass::Permission,
                 _ => ExitClass::IoError,
             },
-            Self::TimestampRange(_) | Self::Timestamp { .. } | Self::NonUtf8Path => ExitClass::Data,
+            Self::Timestamp { .. } | Self::NonUtf8Path => ExitClass::Data,
             Self::Json(error) => {
                 if error.is_io() {
                     ExitClass::IoError

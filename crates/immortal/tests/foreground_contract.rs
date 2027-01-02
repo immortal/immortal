@@ -247,8 +247,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "relative/runtime",
             ],
         )?,
-        ExitClass::OsError,
+        ExitClass::Configuration,
         "checked daemon initialization failure",
+    )?;
+    let stranger = ConfigFile::new(
+        "stranger",
+        "version: 2\ncommand: [/bin/true]\nuser: immortal-no-such-user\n",
+    )?;
+    assert_status(
+        run(binary, ["--check-config", "--config", stranger.path_str()?])?,
+        ExitClass::Configuration,
+        "check of a definition for an unknown account",
     )?;
     assert_status(
         run(binary, ["--log-file", "/tmp/removed.log", TRUE_PROGRAM])?,

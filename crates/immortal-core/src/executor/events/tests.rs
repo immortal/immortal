@@ -9,6 +9,8 @@
 //! waited for rather than ending supervision. Events for a task no state owns
 //! stay protocol faults.
 
+mod failed_starts;
+
 use std::{error::Error, time::Duration};
 
 use tokio::time::Instant as TokioInstant;
@@ -324,6 +326,7 @@ async fn a_lifecycle_hook_is_kept_until_its_reap() -> Result<(), Box<dyn Error>>
         kind: LifecycleHookKind::Reload,
         previous_desired: DesiredState::Up,
         response: None,
+        resume_paused: false,
         resume_ready: true,
         state,
         task,
@@ -406,6 +409,7 @@ async fn job_control_events_do_not_disturb_a_lifecycle_hook_being_killed()
         kind: LifecycleHookKind::Reload,
         previous_desired: DesiredState::Up,
         response: None,
+        resume_paused: false,
         resume_ready: true,
         state: LifecycleHookState::Killing,
         task,

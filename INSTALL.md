@@ -13,10 +13,9 @@ This guide installs, upgrades, and removes Immortal on Linux, FreeBSD, and macOS
 Run the commands in the platform sections as root, from the unpacked archive or
 the source checkout.
 
-Become root with `sudo -i`, then change to that directory again. Plain `sudo` on
-macOS keeps the home directory of the calling user. `immortalctl` refuses to search
-it as root, so it still controls the system services but reports a partial failure
-and exits `79`. `sudo -H immortalctl status` avoids that for a single command.
+Become root with `sudo -i`, then change to that directory again. `sudo` works for
+a single command too; root's own home is used even where `sudo` keeps the
+caller's `HOME`, as on macOS.
 
 ## Get a release archive
 
@@ -113,7 +112,8 @@ and `immortallog` belong together in the system administrator path;
 `immortalctl` may also be installed in a normal user path. A supervisor runs
 its default file adapter from its own directory, so `immortallog` must sit
 beside `immortal` unless every definition names a `log_adapter`; otherwise a
-service with a local `log` file never starts while its logger retries.
+service with a local `log` file never starts while its logger retries. Stop and
+halt work in that state, and `immortaldir` applies a corrected definition.
 
 ```sh
 install -d -m 0755 /usr/local/sbin /usr/local/bin
@@ -153,15 +153,16 @@ directory while the old installation keeps running, then validate every
 converted file and preview the directory plan without mutating runtime state:
 
 ```sh
-for definition in /usr/local/etc/immortal/*.yml; do
+definitions=/usr/local/etc/immortal   # /etc/immortal on Linux
+for definition in "$definitions"/*.yml; do
   immortal --config "$definition" --check-config > /dev/null ||
     echo "invalid: $definition"
 done
-immortaldir --once --dry-run /usr/local/etc/immortal
+immortaldir --once --dry-run "$definitions"
 ```
 
 Run the check on the target host: validation confirms host state such as an
-existing `working_directory`, and `--check-config` exits `78` for an invalid
+existing `working_directory` and `user`, and `--check-config` exits `78` for an invalid
 definition. The dry-run previews the plan a real pass would apply, without
 touching runtime state: it withholds the start of a service whose requirement
 is missing or invalid, exits `79` when a service could not be scheduled, and
@@ -197,7 +198,7 @@ contracts which were deliberately replaced.
 | `require` | `requires` plus readiness | Dependencies are validated as a graph and gate on Ready. |
 | `require_cmd` | `start_condition` | Use exact argv, a deadline, and independent backoff instead of an implicit unbounded shell command. |
 | `post_exit` | `post_exit` command hook | Use exact argv and a deadline; read result context from the documented environment. |
-| `log`, `stderr`, `logger` | `log` plus `logger` | `log` retains local files; one top-level logger argv receives both streams. |
+| `log`, `stderr`, `logger` | `log` plus `logger` | `log` retains local files; one top-level logger argv receives both streams. Both now run as `user`, which must be able to write to the log directory: `install -d -o www /var/log/api`. |
 | `pid.parent`, `pid.child` | `pid_files.supervisor`, `pid_files.main` | These files are atomic observation output, never process identity. |
 | `pid.follow` | foreground or descriptor tracking | There is intentionally no PID-adoption translation. |
 
@@ -263,8 +264,9 @@ log:
 
 `max_retries: 3` permits the initial start plus three restarts. Its default
 terminal behavior is a persistent `Failed` supervisor; add
-`exit_when_done: true` when the supervisor should instead clean up and exit
-with a failure status after exhausting the limit.
+`exit_when_done: true` when a supervisor started by `immortal` should instead
+clean up and exit with a failure status after exhausting the limit.
+`immortaldir` ignores that field and keeps the supervisor.
 
 `immortal --check-config` validates and emits canonical v2 only; it does not
 guess at an unversioned definition or modify its input. It accepts `env` as an
@@ -466,6 +468,9 @@ sysrc immortaldir_enable=YES
 sysrc immortaldir_definitions=/usr/local/etc/immortal
 sysrc immortaldir_runtime_dir=/var/run/immortal
 sysrc immortaldir_supervisor=/usr/local/sbin/immortal
+sysrc immortaldir_manager=/usr/local/sbin/immortaldir
+sysrc immortaldir_pidfile=/var/run/immortaldir.pid
+sysrc immortaldir_restart_delay=1
 ```
 
 The pre-start hook recreates the runtime root with mode `0755` after boot. The

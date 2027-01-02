@@ -1,5 +1,8 @@
 //! Discovery, contact, lifecycle, and output-rendering tests for the control action.
 
+mod rendering;
+mod short_jobs;
+
 use std::{
     error::Error,
     fs, io,
@@ -16,18 +19,20 @@ use immortal_core::control::{
 };
 use immortal_core::exit::ExitClass;
 use immortal_core::process::{SpawnFailure, SpawnStage};
+use immortal_core::runtime::RuntimeService;
 use immortal_core::status::{
     LastResult, LoggerLastResult, LoggerStatus, ServiceState, SpawnDetail, StatusSnapshot,
 };
 use immortal_core::supervisor::{Generation, StateMachine};
 use tokio::time::sleep;
 
-use super::WaitOutcome;
 use super::{
-    ActionError, ControlAction, DiscoveryRoot, OutputFormat, OutputRecord, RuntimeDiscovery,
-    RuntimeOrigin, RuntimeScope, ScopedService, Target, contact, discover_from_roots,
-    discovery_roots_with, exchange, operation_outcome, record, render_output, reply_error,
-    reply_timeout, select_targets,
+    super::{ColorMode, OutputFormat},
+    ActionError, ControlAction, DiscoveryRoot, Initial, OutputRecord, RuntimeDiscovery,
+    RuntimeOrigin, RuntimeScope, ScopedService, Target, WaitOutcome, abandoned, contact,
+    discover_from_roots, discovery_roots_with, exchange, operation_outcome,
+    output::render_output,
+    record, reply_error, reply_timeout, select_targets,
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -147,7 +152,10 @@ fn automatic_roots_isolate_an_unsafe_peer_root() -> Result<(), Box<dyn Error>> {
 fn automatic_roots_isolate_user_path_resolution_failure() {
     let (roots, error) =
         discovery_roots_with(&RuntimeDiscovery::Automatic(RuntimeScope::All), || {
-            Err(io::Error::new(io::ErrorKind::NotFound, "missing home"))
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "missing home",
+            ))
         });
     assert!(error.is_some());
     assert_eq!(roots.len(), 1);
@@ -166,6 +174,7 @@ async fn contact_sends_typed_request_and_receives_status() -> Result<(), Box<dyn
     let action = ControlAction {
         discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
         output: OutputFormat::Table,
+        color: ColorMode::Never,
         no_header: false,
         wait_timeout: Duration::from_secs(1),
         no_wait: false,
@@ -213,6 +222,7 @@ async fn contact_sends_typed_request_and_receives_status() -> Result<(), Box<dyn
             starts: Some(0),
             failures: Some(0),
             last_result: None,
+            completed: Some(false),
             backoff_seconds: None,
             logger: Some("n/a".to_owned()),
             logger_last_result: None,
@@ -235,6 +245,7 @@ async fn contact_reports_missing_socket() -> Result<(), Box<dyn Error>> {
     let action = ControlAction {
         discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
         output: OutputFormat::Table,
+        color: ColorMode::Never,
         no_header: false,
         wait_timeout: Duration::from_secs(1),
         no_wait: false,
@@ -255,6 +266,7 @@ async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>
     let action = ControlAction {
         discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
         output: OutputFormat::Table,
+        color: ColorMode::Never,
         no_header: false,
         wait_timeout: Duration::from_secs(1),
         no_wait: true,
@@ -318,6 +330,7 @@ async fn restart_waits_for_a_new_ready_generation() -> Result<(), Box<dyn Error>
     let action = ControlAction {
         discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
         output: OutputFormat::Table,
+        color: ColorMode::Never,
         no_header: false,
         wait_timeout: Duration::from_secs(1),
         no_wait: false,
@@ -385,6 +398,7 @@ async fn a_stop_answered_after_the_default_deadline_completes() -> Result<(), Bo
     let action = ControlAction {
         discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
         output: OutputFormat::Table,
+        color: ColorMode::Never,
         no_header: false,
         wait_timeout: Duration::from_secs(30),
         no_wait: false,
@@ -435,6 +449,7 @@ async fn lifecycle_wait_has_a_hard_deadline() -> Result<(), Box<dyn Error>> {
     let action = ControlAction {
         discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
         output: OutputFormat::Table,
+        color: ColorMode::Never,
         no_header: false,
         wait_timeout: Duration::from_millis(1),
         no_wait: false,
@@ -581,6 +596,7 @@ fn structured_status_renders_as_table_and_json() -> Result<(), Box<dyn Error>> {
         std::slice::from_ref(&output_record),
         OutputFormat::Json,
         false,
+        false,
     )?;
     let value: serde_json::Value = serde_json::from_slice(&json)?;
     let first = value
@@ -599,7 +615,13 @@ fn structured_status_renders_as_table_and_json() -> Result<(), Box<dyn Error>> {
     );
 
     let mut table = Vec::new();
-    render_output(&mut table, &[output_record], OutputFormat::Table, false)?;
+    render_output(
+        &mut table,
+        &[output_record],
+        OutputFormat::Table,
+        false,
+        false,
+    )?;
     let table = String::from_utf8(table)?;
     assert!(table.starts_with("SCOPE\tSERVICE\tRESULT\tSUPERVISOR"));
     assert!(table.contains("\"argument with spaces\""));
@@ -684,6 +706,7 @@ fn record_explains_spawn_and_logger_failures() -> Result<(), Box<dyn Error>> {
         std::slice::from_ref(&explained),
         OutputFormat::Json,
         false,
+        false,
     )?;
     let value: serde_json::Value = serde_json::from_slice(&json)?;
     let first = value
@@ -699,7 +722,7 @@ fn record_explains_spawn_and_logger_failures() -> Result<(), Box<dyn Error>> {
     }
 
     let mut output = Vec::new();
-    render_output(&mut output, &[explained], OutputFormat::Table, false)?;
+    render_output(&mut output, &[explained], OutputFormat::Table, false, false)?;
     let table = String::from_utf8(output)?;
     let mut lines = table.lines();
     let header: Vec<&str> = lines.next().ok_or("missing header")?.split('\t').collect();
@@ -724,7 +747,7 @@ fn record_explains_spawn_and_logger_failures() -> Result<(), Box<dyn Error>> {
     assert_eq!(plain.logger_last_result, None);
     assert_eq!(plain.message, "state=down");
     let mut json = Vec::new();
-    render_output(&mut json, &[plain], OutputFormat::Json, false)?;
+    render_output(&mut json, &[plain], OutputFormat::Json, false, false)?;
     let value: serde_json::Value = serde_json::from_slice(&json)?;
     assert_eq!(
         value
@@ -754,15 +777,8 @@ fn snapshot(state: ServiceState) -> StatusSnapshot {
 fn a_settled_supervisor_abandons_a_start_goal_immediately() {
     for operation in [Operation::Start, Operation::Restart, Operation::Once] {
         for state in [ServiceState::Failed, ServiceState::Exited] {
-            let mut saw_once_generation = false;
             assert_eq!(
-                operation_outcome(
-                    operation,
-                    None,
-                    None,
-                    &snapshot(state),
-                    &mut saw_once_generation
-                ),
+                operation_outcome(operation, Initial::default(), None, &snapshot(state),),
                 WaitOutcome::Abandoned,
                 "{operation:?} in {state:?} must not wait out the deadline"
             );
@@ -778,15 +794,8 @@ fn a_settled_supervisor_satisfies_a_stop_goal() {
         ServiceState::Exited,
         ServiceState::Down,
     ] {
-        let mut saw_once_generation = false;
         assert_eq!(
-            operation_outcome(
-                Operation::Stop,
-                None,
-                None,
-                &snapshot(state),
-                &mut saw_once_generation
-            ),
+            operation_outcome(Operation::Stop, Initial::default(), None, &snapshot(state),),
             WaitOutcome::Completed,
             "stop in {state:?} must complete"
         );
@@ -802,41 +811,50 @@ fn a_working_supervisor_keeps_the_client_waiting() {
         ServiceState::Backoff,
         ServiceState::WaitingCondition,
     ] {
-        let mut saw_once_generation = false;
         assert_eq!(
-            operation_outcome(
-                Operation::Start,
-                None,
-                None,
-                &snapshot(state),
-                &mut saw_once_generation
-            ),
+            operation_outcome(Operation::Start, Initial::default(), None, &snapshot(state),),
             WaitOutcome::Pending,
             "start in {state:?} must keep polling"
         );
     }
-    let mut saw_once_generation = false;
     assert_eq!(
         operation_outcome(
             Operation::Start,
-            None,
+            Initial::default(),
             None,
             &snapshot(ServiceState::Ready),
-            &mut saw_once_generation
         ),
         WaitOutcome::Completed
     );
 }
 
-/// The abandoned failure is definite, not the retryable timeout class.
+/// The abandoned failure is definite, not the retryable timeout class, and
+/// carries the status that explains it.
 #[test]
 fn an_abandoned_lifecycle_is_reported_as_unavailable() {
-    assert_eq!(
-        ActionError::LifecycleAbandoned(ServiceState::Failed).exit_class(),
-        ExitClass::Unavailable
+    let mut status = snapshot(ServiceState::Failed);
+    status.last_result = Some(LastResult::Exited(7));
+    let service = ScopedService {
+        origin: RuntimeOrigin::User,
+        service: RuntimeService {
+            name: "api".to_owned(),
+            directory: PathBuf::from("/tmp/api"),
+            socket: PathBuf::from("/tmp/api/immortal.sock"),
+            owner_uid: 1,
+        },
+    };
+    let (record, class) = abandoned(
+        &service,
+        Response {
+            code: ResponseCode::Ok,
+            generation: None,
+            message: "state=failed".to_owned(),
+            status: Some(status),
+        },
     );
-    assert_ne!(
-        ActionError::LifecycleAbandoned(ServiceState::Failed).exit_class(),
-        ActionError::LifecycleTimeout.exit_class()
-    );
+    assert_eq!(class, Some(ExitClass::Unavailable));
+    assert_ne!(class, Some(ActionError::LifecycleTimeout.exit_class()));
+    assert_eq!(record.result, "unavailable");
+    assert_eq!(record.last_result.as_deref(), Some("exit:7"));
+    assert!(record.message.contains("settled in `failed`"));
 }

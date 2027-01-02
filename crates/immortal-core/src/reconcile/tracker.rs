@@ -27,6 +27,9 @@ use crate::config::ServiceConfig;
 pub struct DesiredStateTracker {
     pub(in crate::reconcile) desired: BTreeMap<String, ServiceConfig>,
     pub(in crate::reconcile) absent_scans: BTreeMap<String, usize>,
+    /// Services known by name only, because their record could not be read.
+    /// They are left alone, but the deletion of their definition is noticed.
+    pub(in crate::reconcile) unreadable: BTreeSet<String>,
     pub(in crate::reconcile) deletion_confirmations: NonZeroUsize,
 }
 
@@ -43,6 +46,7 @@ impl DesiredStateTracker {
         Self {
             desired: BTreeMap::new(),
             absent_scans: BTreeMap::new(),
+            unreadable: BTreeSet::new(),
             deletion_confirmations,
         }
     }
@@ -53,10 +57,19 @@ impl DesiredStateTracker {
         &self.desired
     }
 
+    /// Whether the definition of `name` was missing from the latest scan.
+    ///
+    /// Until its deletion is confirmed the service stays as it is, so nothing
+    /// may be started for it.
+    #[must_use]
+    pub fn is_missing(&self, name: &str) -> bool {
+        self.absent_scans.contains_key(name)
+    }
+
     /// Forget a confirmed deletion only after the supervisor and applied state
     /// have been removed successfully.
     pub fn acknowledge_deletion(&mut self, name: &str) {
-        if !self.desired.contains_key(name) {
+        if !self.desired.contains_key(name) && !self.unreadable.contains(name) {
             self.absent_scans.remove(name);
         }
     }
@@ -77,7 +90,8 @@ impl DesiredStateTracker {
             })
             .collect();
         let scan_incomplete = scan.problems.iter().any(|problem| {
-            matches!(&problem.kind, ScanProblemKind::Io(_)) && !is_candidate(&problem.path)
+            matches!(&problem.kind, ScanProblemKind::ReplacedByEmpty)
+                || (matches!(&problem.kind, ScanProblemKind::Io(_)) && !is_candidate(&problem.path))
         });
         let mut actions = BTreeMap::new();
 
@@ -85,12 +99,13 @@ impl DesiredStateTracker {
             let action = compare(self.desired.get(name), Some(&definition.config));
             self.desired.insert(name.clone(), definition.config.clone());
             self.absent_scans.remove(name);
+            self.unreadable.remove(name);
             actions.insert(name.clone(), action);
         }
 
         for name in &problem_names {
             self.absent_scans.remove(name);
-            if self.desired.contains_key(name) {
+            if self.desired.contains_key(name) || self.unreadable.contains(name) {
                 actions.entry(name.clone()).or_insert(ReconcileAction::Keep);
             }
         }
@@ -98,6 +113,7 @@ impl DesiredStateTracker {
         let missing: Vec<String> = self
             .desired
             .keys()
+            .chain(&self.unreadable)
             .filter(|name| !scan.definitions.contains_key(*name) && !problem_names.contains(*name))
             .cloned()
             .collect();
@@ -111,6 +127,7 @@ impl DesiredStateTracker {
             if *count >= self.deletion_confirmations.get() {
                 *count = self.deletion_confirmations.get();
                 self.desired.remove(&name);
+                self.unreadable.remove(&name);
                 actions.insert(name, ReconcileAction::Stop);
             } else {
                 actions.insert(name, ReconcileAction::Keep);

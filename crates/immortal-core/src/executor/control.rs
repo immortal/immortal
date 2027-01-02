@@ -18,7 +18,7 @@ use super::{
     PendingSignal, PreparedExecution, ProcessBrokerClient, ProcessBrokerError, ProcessBrokerEvent,
     ProcessCommand, ProcessMode, ProcessSignal, Response, ResponseCode, SERVICE_STOP_GRACE,
     ServiceConfig, Signal, SignalScope, StateMachine, StopCompletion, SupervisorState,
-    TerminationSignals, TransitionError, allocate_task, cancel_auxiliary, decide_request,
+    TerminationSignals, TransitionError, allocate_task, cancel_auxiliary, decide_request, ending,
     start_down_loggers,
 };
 
@@ -100,7 +100,9 @@ pub(super) async fn begin_supervisor_shutdown(
 ) -> Result<(), ExecutorError> {
     machine.set_desired(DesiredState::Halt);
     match machine.state() {
-        SupervisorState::WaitingCondition | SupervisorState::Backoff { .. } => {
+        SupervisorState::Initializing
+        | SupervisorState::WaitingCondition
+        | SupervisorState::Backoff { .. } => {
             machine.cancel_pending()?;
             *deadline = None;
         }
@@ -127,12 +129,6 @@ pub(super) async fn begin_supervisor_shutdown(
         | SupervisorState::Completed(_)
         | SupervisorState::Failed(_)
         | SupervisorState::Exited => {}
-        SupervisorState::Initializing => {
-            return Err(ExecutorError::Transition(TransitionError::Invalid {
-                state: SupervisorState::Initializing,
-                event: "supervisor_shutdown",
-            }));
-        }
     }
     Ok(())
 }
@@ -152,6 +148,9 @@ pub(super) async fn apply_control_command(
 
     let previous_desired = execution.machine.desired();
     let operation = command.request().operation;
+    // A generation that is stopping cannot satisfy a start; the next one can.
+    let was_stopping = matches!(execution.machine.state(), SupervisorState::Stopping(_));
+    let was_running = !was_stopping && execution.machine.state().live_generation().is_some();
     let decision = decide_request(service_name, &mut execution.machine, command.request());
     let mut response = decision.response;
     if response.code == ResponseCode::Ok
@@ -159,20 +158,41 @@ pub(super) async fn apply_control_command(
     {
         execution.goal_revision = execution.goal_revision.wrapping_add(1);
     }
+    // A start of a service that already runs changes nothing, its budget
+    // included.
+    if response.code == ResponseCode::Ok
+        && (operation == Operation::Restart
+            || (!was_running && matches!(operation, Operation::Start | Operation::Once)))
+    {
+        execution.tracker.renew();
+    }
+    // A generation being stopped for its own failure would end in the restart
+    // policy's decision, which is older than this request.
+    if response.code == ResponseCode::Ok
+        && was_stopping
+        && matches!(operation, Operation::Start | Operation::Once)
+        && execution.pending_stop.is_none()
+    {
+        execution.pending_stop = Some(StopCompletion::Restart);
+    }
     if operation == Operation::Status && response.code == ResponseCode::Ok {
-        response.status = Some(execution.status.snapshot(
+        let mut status = execution.status.snapshot(
             &execution.machine,
             &execution.tracker,
             execution.deadline,
             &execution.loggers,
-        ));
+        );
+        if execution.shutdown_requested {
+            status.desired = DesiredState::Halt;
+        }
+        response.status = Some(status);
     }
     if response.code == ResponseCode::Ok
         && matches!(
             operation,
             Operation::Start | Operation::Once | Operation::Restart
         )
-        && reset_failed_loggers(execution)
+        && reset_waiting_loggers(execution)
     {
         start_down_loggers(client, execution).await?;
     }
@@ -229,10 +249,7 @@ pub(super) async fn apply_standard_control(
         }
         ControlEffect::ExitSupervisor { leave_child: false } => {
             cancel_auxiliary(client, execution).await?;
-            if matches!(
-                execution.machine.state(),
-                SupervisorState::WaitingCondition | SupervisorState::Backoff { .. }
-            ) {
+            if execution.machine.state().awaits_start() {
                 execution.machine.cancel_pending()?;
                 if execution.auxiliary.is_idle() {
                     execution.deadline = None;
@@ -250,7 +267,6 @@ pub(super) async fn apply_standard_control(
             client.detach(generation).await?;
             execution.pending_detach = Some(PendingDetach {
                 generation,
-                previous_desired,
                 command,
                 success: response,
             });
@@ -299,8 +315,18 @@ pub(super) async fn apply_descriptor_control(
         mut response,
     } = accepted;
     let request = match effect {
+        // The launcher of a generation whose lifetime ended is already being
+        // stopped, without a hook; only what follows that stop changes.
+        ControlEffect::StopGroup { after, .. }
+            if matches!(execution.machine.state(), SupervisorState::Stopping(_)) =>
+        {
+            execution.pending_stop = Some(after);
+            let _ = command.respond(response);
+            return Ok(None);
+        }
         ControlEffect::StopGroup { generation, after } => {
             let resume_ready = generation_is_ready(execution.machine.state(), generation);
+            let resume_paused = is_paused(execution.machine.state());
             execution.machine.begin_stop(generation)?;
             LifecycleHookRequest {
                 after: Some(after),
@@ -309,6 +335,7 @@ pub(super) async fn apply_descriptor_control(
                 kind: LifecycleHookKind::Stop,
                 previous_desired,
                 response: Some(response),
+                resume_paused,
                 resume_ready,
             }
         }
@@ -323,6 +350,7 @@ pub(super) async fn apply_descriptor_control(
             kind: LifecycleHookKind::Reload,
             previous_desired,
             response: Some(response),
+            resume_paused: false,
             resume_ready: true,
         },
         ControlEffect::ExitSupervisor { leave_child: true } => {
@@ -364,6 +392,7 @@ pub(super) struct LifecycleHookRequest {
     pub(super) kind: LifecycleHookKind,
     pub(super) previous_desired: DesiredState,
     pub(super) response: Option<Response>,
+    pub(super) resume_paused: bool,
     pub(super) resume_ready: bool,
 }
 
@@ -408,6 +437,7 @@ pub(super) async fn begin_lifecycle_hook(
         kind: request.kind,
         previous_desired: request.previous_desired,
         response: request.response,
+        resume_paused: request.resume_paused,
         resume_ready: request.resume_ready,
         state: LifecycleHookState::Starting,
         task,
@@ -467,7 +497,12 @@ pub(super) async fn begin_descriptor_shutdown(
     })?;
     let previous_desired = execution.machine.desired();
     let resume_ready = generation_is_ready(execution.machine.state(), generation);
+    let resume_paused = is_paused(execution.machine.state());
     execution.machine.set_desired(DesiredState::Halt);
+    if matches!(execution.machine.state(), SupervisorState::Stopping(_)) {
+        execution.pending_stop = Some(StopCompletion::Halt);
+        return Ok(());
+    }
     execution.machine.begin_stop(generation)?;
     begin_lifecycle_hook(
         client,
@@ -481,10 +516,15 @@ pub(super) async fn begin_descriptor_shutdown(
             kind: LifecycleHookKind::Stop,
             previous_desired,
             response: None,
+            resume_paused,
             resume_ready,
         },
     )
     .await
+}
+
+pub(super) const fn is_paused(state: SupervisorState) -> bool {
+    matches!(state, SupervisorState::Paused { .. })
 }
 
 pub(super) fn generation_is_ready(state: SupervisorState, generation: Generation) -> bool {
@@ -500,10 +540,14 @@ pub(super) fn generation_is_ready(state: SupervisorState, generation: Generation
     )
 }
 
-pub(super) fn reset_failed_loggers(execution: &mut ExecutionContext) -> bool {
+/// Let an operator start retry every logger that failed or waits to be retried.
+pub(super) fn reset_waiting_loggers(execution: &mut ExecutionContext) -> bool {
     let mut reset = false;
     for logger in &mut execution.loggers {
-        if matches!(logger.state, LoggerExecutionState::Failed) {
+        if matches!(
+            logger.state,
+            LoggerExecutionState::Failed | LoggerExecutionState::Backoff { .. }
+        ) {
             logger.failure_streak = 0;
             logger.state = LoggerExecutionState::Down;
             reset = true;
@@ -522,6 +566,34 @@ pub(super) fn control_preflight_rejection(
             code: ResponseCode::Invalid,
             generation: execution.machine.state().generation(),
             message: "exit cannot detach a service with broker-owned logging pipelines".to_owned(),
+            status: None,
+        });
+    }
+    let state = execution.machine.state();
+    if operation == Operation::Exit && matches!(state, SupervisorState::Stopping(_)) {
+        return Some(Response {
+            code: ResponseCode::Conflict,
+            generation: state.generation(),
+            message: "the service is stopping and cannot be left running; wait or use halt"
+                .to_owned(),
+            status: None,
+        });
+    }
+    // A failed stop hook restores the goal, but not the shutdown it was run for.
+    if ending(&execution.machine, execution.shutdown_requested)
+        && matches!(
+            operation,
+            Operation::Start
+                | Operation::Once
+                | Operation::Restart
+                | Operation::Stop
+                | Operation::Exit
+        )
+    {
+        return Some(Response {
+            code: ResponseCode::Conflict,
+            generation: state.generation(),
+            message: "the supervisor is already shutting down".to_owned(),
             status: None,
         });
     }

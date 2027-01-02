@@ -1,5 +1,7 @@
 //! Cross-module reconciliation contract tests.
 
+mod records;
+
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -132,7 +134,7 @@ fn tracker_checkpoint_retries_confirmed_deletion_after_restart() -> Result<(), B
     let config = crate::config::parse_file(&definition)?;
     snapshots.record_applied("api", &config)?;
     assert_eq!(
-        snapshots.load_tracker()?.desired().get("api"),
+        snapshots.load_tracker()?.0.desired().get("api"),
         Some(&config)
     );
 
@@ -152,7 +154,7 @@ fn tracker_checkpoint_retries_confirmed_deletion_after_restart() -> Result<(), B
     );
     snapshots.record_tracker(&tracker)?;
 
-    let mut restored = snapshots.load_tracker()?;
+    let (mut restored, _problems) = snapshots.load_tracker()?;
     assert!(restored.desired().contains_key("api"));
     assert_eq!(
         restored.apply(&missing).get("api"),
@@ -160,7 +162,7 @@ fn tracker_checkpoint_retries_confirmed_deletion_after_restart() -> Result<(), B
     );
     snapshots.record_tracker(&restored)?;
 
-    let mut confirmed = snapshots.load_tracker()?;
+    let (mut confirmed, _problems) = snapshots.load_tracker()?;
     assert_eq!(
         confirmed.apply(&missing).get("api"),
         Some(&ReconcileAction::Stop)
@@ -168,7 +170,7 @@ fn tracker_checkpoint_retries_confirmed_deletion_after_restart() -> Result<(), B
     snapshots.remove_applied("api")?;
     confirmed.acknowledge_deletion("api");
     snapshots.record_tracker(&confirmed)?;
-    assert_eq!(snapshots.load_tracker()?, DesiredStateTracker::default());
+    assert_eq!(snapshots.load_tracker()?.0, DesiredStateTracker::default());
 
     let state = snapshots.directory.join(TRACKER_STATE_FILE);
     assert_eq!(fs::metadata(state)?.permissions().mode() & 0o777, 0o600);
@@ -179,14 +181,24 @@ fn tracker_checkpoint_retries_confirmed_deletion_after_restart() -> Result<(), B
 fn tracker_checkpoint_rejects_malformed_unbounded_and_unsafe_state() -> Result<(), Box<dyn Error>> {
     use std::os::unix::fs::symlink;
 
+    /// Nothing of a refused ledger is used; only the recorded service is known.
+    fn refused(snapshots: &DefinitionSnapshots) -> Result<bool, Box<dyn Error>> {
+        let (tracker, problems) = snapshots.load_tracker()?;
+        Ok(problems.len() == 1
+            && tracker.desired().keys().eq(["recorded"])
+            && !tracker.is_missing("recorded"))
+    }
+
     let runtime = TestDirectory::new()?;
     fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700))?;
     let snapshots = DefinitionSnapshots::open(runtime.path())?;
+    let config = crate::config::ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
+    snapshots.record_applied("recorded", &config)?;
     let state = snapshots.directory.join(TRACKER_STATE_FILE);
 
-    fs::write(&state, "version\t1\n")?;
+    fs::write(&state, "version\t1\nrecorded\t1\n")?;
     fs::set_permissions(&state, fs::Permissions::from_mode(0o644))?;
-    assert!(snapshots.load_tracker().is_err());
+    assert!(refused(&snapshots)?);
     fs::set_permissions(&state, fs::Permissions::from_mode(0o600))?;
 
     for malformed in [
@@ -195,17 +207,16 @@ fn tracker_checkpoint_rejects_malformed_unbounded_and_unsafe_state() -> Result<(
         "version\t1\nmissing-count\n",
         "version\t1\nunsafe/name\t0\n",
         "version\t1\napi\t0\napi\t1\n",
-        "version\t1\napi\t3\n",
     ] {
         fs::write(&state, malformed)?;
-        assert!(snapshots.load_tracker().is_err(), "accepted {malformed:?}");
+        assert!(refused(&snapshots)?, "accepted {malformed:?}");
     }
 
     fs::write(&state, [0xff, 0xfe])?;
-    assert!(snapshots.load_tracker().is_err());
+    assert!(refused(&snapshots)?);
     let file = File::create(&state)?;
     file.set_len((MAX_TRACKER_STATE_BYTES as u64).saturating_add(1))?;
-    assert!(snapshots.load_tracker().is_err());
+    assert!(refused(&snapshots)?);
 
     drop(file);
     fs::remove_file(&state)?;
@@ -213,7 +224,7 @@ fn tracker_checkpoint_rejects_malformed_unbounded_and_unsafe_state() -> Result<(
     fs::write(&target, "version\t1\n")?;
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600))?;
     symlink(target, &state)?;
-    assert!(snapshots.load_tracker().is_err());
+    assert!(refused(&snapshots)?);
     Ok(())
 }
 

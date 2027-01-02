@@ -2,11 +2,10 @@
 //!
 //! The cross-restart phase reads the persisted tracker from outside the running
 //! manager, which atomically replaces it on every pass. The snapshot reader
-//! fails closed with `InvalidData` when the file it opened is replaced before or
-//! during the read. That protects the manager's own startup read, but it is an
-//! expected transient for this concurrent observer, so the poll retries it and
-//! reports the last such error only at its deadline; persistently malformed
-//! state still fails the contract. The regression phase replaces the tracker
+//! refuses a file that is replaced before or during the read and reports it as
+//! a problem. Nothing of it is used, so the poll just reads again and reports
+//! the last problems only at its deadline; persistently malformed state still
+//! fails the contract. The regression phase replaces the tracker
 //! continuously while the poll runs and requires the confirmation to be seen.
 
 use std::{
@@ -44,9 +43,9 @@ const PRESENT_PHASE: Duration = Duration::from_secs(5);
 
 /// Wait until the persisted tracker confirms `name`'s deletion on the next scan.
 ///
-/// A tracker replaced while it is read fails with `InvalidData`; the poll
-/// retries it and reports it only when the deadline passes without a readable
-/// confirmation. Any other error fails at once.
+/// A tracker replaced while it is read is reported as a problem; the poll
+/// reads again and shows it only when the deadline passes without a readable
+/// confirmation. An error fails at once.
 pub(super) async fn wait_for_first_deletion_confirmation(
     runtime: &Path,
     name: &str,
@@ -62,23 +61,14 @@ async fn poll_deletion_confirmation(
     let deadline = tokio::time::Instant::now() + DEADLINE;
     loop {
         let snapshots = DefinitionSnapshots::open(runtime)?;
-        let unreadable = match snapshots.load_tracker() {
-            Ok(mut persisted) => {
-                if persisted.apply(&ScanResult::default()).get(name) == Some(&ReconcileAction::Stop)
-                {
-                    return Ok(());
-                }
-                None
-            }
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => Some(error),
-            Err(error) => return Err(error.into()),
-        };
+        let (mut persisted, problems) = snapshots.load_tracker()?;
+        if persisted.apply(&ScanResult::default()).get(name) == Some(&ReconcileAction::Stop) {
+            return Ok(());
+        }
         if tokio::time::Instant::now() >= deadline {
-            return Err(match unreadable {
-                Some(error) => format!("first deletion confirmation was unreadable: {error}"),
-                None => "first deletion confirmation was not persisted".to_owned(),
-            }
-            .into());
+            return Err(
+                format!("first deletion confirmation was not persisted: {problems:?}").into(),
+            );
         }
         sleep(interval).await;
     }
@@ -88,8 +78,8 @@ async fn poll_deletion_confirmation(
 ///
 /// The writer first checkpoints the service as present and then one absence,
 /// which the next scan confirms. The poll shares the contract's retry and only
-/// reads more often. Without the retry, the first read that races a replacement
-/// ends the poll with `InvalidData`. The writer stops when the poll returns and
+/// reads more often. A read that races a replacement must neither end the poll
+/// nor be taken for the confirmation. The writer stops when the poll returns and
 /// is bounded by the contract deadline.
 pub(super) fn prove_confirmation_poll_tolerates_replacement(
     root: &Path,

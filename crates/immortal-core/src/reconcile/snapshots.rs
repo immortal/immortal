@@ -9,29 +9,102 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as FmtWrite,
-    fs::{self, DirBuilder, File, Metadata, OpenOptions},
+    fs::{self, DirBuilder, File, Metadata, OpenOptions, TryLockError},
     io::{self, Read, Write},
-    num::NonZeroUsize,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use super::{
-    limits::{DEFAULT_DELETION_CONFIRMATIONS, DEFAULT_MAX_DEFINITIONS},
-    scan::metadata_changed,
-    tracker::DesiredStateTracker,
-};
+use super::{limits::MAX_RECORDED_SERVICES, scan::metadata_changed, tracker::DesiredStateTracker};
 use crate::{
-    config::{MAX_CONFIG_BYTES, ServiceConfig, emit_config, parse_bytes_at},
+    config::{MAX_CONFIG_BYTES, ServiceConfig, emit_config, parse_record_at},
+    platform::file_identity,
     service_name::is_safe_service_name,
 };
 
 const SNAPSHOT_DIRECTORY: &str = ".definitions";
 pub(in crate::reconcile) const TRACKER_STATE_FILE: &str = "tracker.state";
+const DIRECTORY_STATE_FILE: &str = "directory.state";
+const MAX_DIRECTORY_STATE_BYTES: usize = 256;
 const TRACKER_STATE_VERSION: usize = 1;
 pub(in crate::reconcile) const MAX_TRACKER_STATE_BYTES: usize = 2 * 1024 * 1024;
+/// Longest name whose state files, and the temporary ones beside them, fit in
+/// a 255-byte file name.
+const MAX_RECORDED_NAME_BYTES: usize = 200;
 static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
+
+/// Sole right to reconcile one runtime root, held while it exists.
+#[derive(Debug)]
+pub struct ManagerLock {
+    directory: File,
+    path: PathBuf,
+}
+
+impl ManagerLock {
+    /// Whether the locked directory is still the one at its path.
+    ///
+    /// A removed one holds no record any more, and neither does its lock keep
+    /// another manager away.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        match (self.directory.metadata(), fs::symlink_metadata(&self.path)) {
+            (Ok(held), Ok(current)) => file_identity(&held) == file_identity(&current),
+            _ => false,
+        }
+    }
+}
+
+impl Drop for ManagerLock {
+    fn drop(&mut self) {
+        let _ignored = self.directory.unlock();
+    }
+}
+
+/// A complete snapshot that is not visible under its name yet, and is removed
+/// again unless it gets published.
+#[derive(Debug)]
+pub struct StagedSnapshot {
+    temporary: PathBuf,
+    destination: PathBuf,
+    directory: PathBuf,
+}
+
+impl StagedSnapshot {
+    /// Give the snapshot its name, replacing an earlier one, and return it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a rename or parent-directory sync failure.
+    pub fn publish(self) -> io::Result<PathBuf> {
+        fs::rename(&self.temporary, &self.destination)
+            .and_then(|()| File::open(&self.directory)?.sync_all())
+            .map_err(|error| named(&self.destination, &error))?;
+        Ok(self.destination.clone())
+    }
+}
+
+impl Drop for StagedSnapshot {
+    fn drop(&mut self) {
+        // After a successful rename there is nothing left to remove.
+        let _ignored = fs::remove_file(&self.temporary);
+    }
+}
+
+/// The same failure, with the path it is about.
+fn named(path: &Path, error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+/// Whether a record was refused for what it is, rather than for a failure to
+/// read it. Reading it again would not help.
+#[must_use]
+pub fn record_is_damaged(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied
+    )
+}
 
 /// Secure store for immutable normalized definitions passed to new supervisors.
 #[derive(Debug)]
@@ -75,6 +148,47 @@ impl DefinitionSnapshots {
         })
     }
 
+    /// Take the sole right to reconcile this runtime root, until the returned
+    /// lock is dropped, and remove what an interrupted write left behind.
+    ///
+    /// Two managers would each halt what the other one launched.
+    ///
+    /// # Errors
+    ///
+    /// Returns `WouldBlock` while another manager holds the lock, or the
+    /// failure to open the snapshot directory.
+    pub fn lock(&self) -> io::Result<ManagerLock> {
+        let directory = File::open(&self.directory)?;
+        directory.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+            TryLockError::Error(error) => error,
+        })?;
+        for entry in fs::read_dir(&self.directory)?.flatten() {
+            let name = entry.file_name();
+            let name = name.as_encoded_bytes();
+            if name.starts_with(b".") && name.ends_with(b".tmp") {
+                let _ignored = fs::remove_file(entry.path());
+            }
+        }
+        Ok(ManagerLock {
+            directory,
+            path: self.directory.clone(),
+        })
+    }
+
+    /// Write what `name` is to be launched with, without publishing it yet.
+    ///
+    /// Everything that can fail for want of space or permission has then been
+    /// done before the running supervisor is ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsafe name, serialization, exclusive creation,
+    /// write, or sync failure.
+    pub fn stage(&self, name: &str, config: &ServiceConfig) -> io::Result<StagedSnapshot> {
+        self.stage_named(name, "launch", config)
+    }
+
     /// Atomically publish one normalized definition and return its stable path.
     ///
     /// # Errors
@@ -103,22 +217,46 @@ impl DefinitionSnapshots {
     /// Returns an error for an unsafe name, unsafe entry type/ownership/mode, or
     /// configuration parse and validation failure.
     pub fn load_applied(&self, name: &str) -> io::Result<Option<ServiceConfig>> {
-        let path = self.named_path(name, "applied")?;
+        self.load_named(name, "applied")
+    }
+
+    /// Load what the latest launch of `name` was given.
+    ///
+    /// It is published before the launch and recorded as applied only after it,
+    /// so a manager that ended in between finds here what really runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::load_applied`].
+    pub fn load_launched(&self, name: &str) -> io::Result<Option<ServiceConfig>> {
+        self.load_named(name, "launch")
+    }
+
+    fn load_named(&self, name: &str, kind: &str) -> io::Result<Option<ServiceConfig>> {
+        let path = self.named_path(name, kind)?;
         let Some(bytes) = self.read_owned_file(&path, MAX_CONFIG_BYTES)? else {
             return Ok(None);
         };
-        parse_bytes_at(&bytes, &path)
+        parse_record_at(&bytes, &path)
             .map(Some)
-            .map_err(io::Error::other)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
-    /// Remove applied state after a definition is stably deleted and halted.
+    /// Remove a service's state after its definition is stably deleted and its
+    /// supervisor halted.
+    ///
+    /// The mode of a file does not matter here: its contents are not used.
     ///
     /// # Errors
     ///
     /// Returns an error for an unsafe name or filesystem removal failure.
     pub fn remove_applied(&self, name: &str) -> io::Result<()> {
-        let path = self.named_path(name, "applied")?;
+        self.remove_named(name, "launch")?;
+        self.remove_named(name, "applied")
+    }
+
+    fn remove_named(&self, name: &str, kind: &str) -> io::Result<()> {
+        let path = self.named_path(name, kind)?;
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -127,7 +265,6 @@ impl DefinitionSnapshots {
         if metadata.file_type().is_symlink()
             || !metadata.is_file()
             || metadata.uid() != self.owner_uid
-            || metadata.mode() & 0o777 != 0o600
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -137,41 +274,88 @@ impl DefinitionSnapshots {
         fs::remove_file(path)
     }
 
-    /// Restore desired configurations and deletion confirmations after restart.
+    /// Restore desired configurations and deletion confirmations after restart,
+    /// with a description of every record that could not be used.
     ///
     /// Applied snapshots remain the configuration authority. The bounded tracker
-    /// ledger contributes only safe service names and consecutive-absence counts;
-    /// stale ledger entries without an applied snapshot are ignored.
+    /// ledger contributes only safe service names and consecutive-absence counts.
+    /// An entry launched but never recorded as applied keeps what it was launched
+    /// with, so its deletion is still noticed; one with neither is ignored.
+    ///
+    /// Damage stays with what it touches: a service with a bad record is known
+    /// by its name, and a bad ledger is rebuilt from the records, which costs at
+    /// most one deletion confirmation. Neither is trusted or followed.
     ///
     /// # Errors
     ///
-    /// Returns an error for unsafe snapshot entries, an oversized or malformed
-    /// ledger, duplicate names, unsupported versions, or invalid applied state.
-    pub fn load_tracker(&self) -> io::Result<DesiredStateTracker> {
-        let mut counts = self.load_tracker_counts()?;
-        for name in self.applied_names()? {
+    /// Returns an error when the snapshot directory cannot be read.
+    pub fn load_tracker(&self) -> io::Result<(DesiredStateTracker, Vec<String>)> {
+        let mut problems = Vec::new();
+        let ledger = self.directory.join(TRACKER_STATE_FILE);
+        let mut counts = match self.load_tracker_counts(&ledger) {
+            Err(error) if record_is_damaged(&error) => {
+                problems.push(format!("{}: rebuilt: {error}", ledger.display()));
+                BTreeMap::new()
+            }
+            counts => counts?,
+        };
+        for name in self.recorded_names(&mut problems)? {
             counts.entry(name).or_insert(0);
         }
 
-        let deletion_confirmations =
-            NonZeroUsize::new(DEFAULT_DELETION_CONFIRMATIONS).unwrap_or(NonZeroUsize::MIN);
-        let mut tracker = DesiredStateTracker::new(deletion_confirmations);
+        let mut tracker = DesiredStateTracker::default();
         for (name, count) in counts {
-            if count > deletion_confirmations.get() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "tracker absence count exceeds deletion threshold",
-                ));
-            }
-            let Some(config) = self.load_applied(&name)? else {
+            // A name too long for its state files never had any.
+            if name.len() > MAX_RECORDED_NAME_BYTES {
                 continue;
+            }
+            let recorded = match self.load_applied(&name) {
+                Ok(None) => self.load_launched(&name),
+                applied => applied,
             };
-            tracker.desired.insert(name.clone(), config);
+            match recorded {
+                Ok(Some(config)) => {
+                    tracker.desired.insert(name.clone(), config);
+                }
+                Ok(None) => continue,
+                Err(error) if record_is_damaged(&error) => {
+                    problems.push(format!("service `{name}`: unusable record: {error}"));
+                    tracker.unreadable.insert(name.clone());
+                }
+                Err(error) => return Err(error),
+            }
             if count > 0 {
+                let count = count.min(tracker.deletion_confirmations.get());
                 tracker.absent_scans.insert(name, count);
             }
         }
-        Ok(tracker)
+        Ok((tracker, problems))
+    }
+
+    /// The directory that last held a definition, as [`Self::record_directory`]
+    /// was told, or `None` without a usable record. While services are known,
+    /// its absence must not be taken for an unknown directory that is trusted.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure to read the record.
+    pub fn load_directory(&self) -> io::Result<Option<String>> {
+        let path = self.directory.join(DIRECTORY_STATE_FILE);
+        match self.read_owned_file(&path, MAX_DIRECTORY_STATE_BYTES) {
+            Ok(bytes) => Ok(bytes.and_then(|bytes| String::from_utf8(bytes).ok())),
+            Err(error) if record_is_damaged(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Remember which directory held definitions, for the next manager.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::record_tracker`].
+    pub fn record_directory(&self, identity: &str) -> io::Result<()> {
+        let destination = self.directory.join(DIRECTORY_STATE_FILE);
+        self.atomic_replace(&destination, "directory", identity.as_bytes())
     }
 
     /// Atomically checkpoint desired names and deletion confirmations.
@@ -186,7 +370,8 @@ impl DefinitionSnapshots {
     pub fn record_tracker(&self, tracker: &DesiredStateTracker) -> io::Result<()> {
         let mut names: BTreeSet<&str> = tracker.desired.keys().map(String::as_str).collect();
         names.extend(tracker.absent_scans.keys().map(String::as_str));
-        if names.len() > DEFAULT_MAX_DEFINITIONS {
+        names.extend(tracker.unreadable.iter().map(String::as_str));
+        if names.len() > MAX_RECORDED_SERVICES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "tracker service count exceeds definition limit",
@@ -214,9 +399,8 @@ impl DefinitionSnapshots {
         self.atomic_replace(&destination, "tracker", contents.as_bytes())
     }
 
-    fn load_tracker_counts(&self) -> io::Result<BTreeMap<String, usize>> {
-        let path = self.directory.join(TRACKER_STATE_FILE);
-        let Some(bytes) = self.read_owned_file(&path, MAX_TRACKER_STATE_BYTES)? else {
+    fn load_tracker_counts(&self, path: &Path) -> io::Result<BTreeMap<String, usize>> {
+        let Some(bytes) = self.read_owned_file(path, MAX_TRACKER_STATE_BYTES)? else {
             return Ok(BTreeMap::new());
         };
         let contents = std::str::from_utf8(&bytes).map_err(|error| {
@@ -260,7 +444,7 @@ impl DefinitionSnapshots {
                     "duplicate tracker state entry",
                 ));
             }
-            if counts.len() > DEFAULT_MAX_DEFINITIONS {
+            if counts.len() > MAX_RECORDED_SERVICES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "tracker service count exceeds definition limit",
@@ -270,27 +454,32 @@ impl DefinitionSnapshots {
         Ok(counts)
     }
 
-    fn applied_names(&self) -> io::Result<BTreeSet<String>> {
+    /// Names of every service with a record of its own.
+    fn recorded_names(&self, problems: &mut Vec<String>) -> io::Result<BTreeSet<String>> {
         let mut names = BTreeSet::new();
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
             let Some(file_name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let Some(name) = file_name.strip_suffix(".applied.yml") else {
+            let Some(name) = file_name
+                .strip_suffix(".applied.yml")
+                .or_else(|| file_name.strip_suffix(".launch.yml"))
+            else {
                 continue;
             };
             if !is_safe_service_name(name) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unsafe applied-state snapshot name",
+                problems.push(format!(
+                    "{}: ignored: not a service name",
+                    entry.path().display()
                 ));
+                continue;
             }
             names.insert(name.to_owned());
-            if names.len() > DEFAULT_MAX_DEFINITIONS {
+            if names.len() > MAX_RECORDED_SERVICES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "applied-state snapshot count exceeds definition limit",
+                    "snapshot count exceeds definition limit",
                 ));
             }
         }
@@ -365,13 +554,48 @@ impl DefinitionSnapshots {
     }
 
     fn publish_named(&self, name: &str, kind: &str, config: &ServiceConfig) -> io::Result<PathBuf> {
-        let contents = emit_config(config).map_err(io::Error::other)?;
+        self.stage_named(name, kind, config)?.publish()
+    }
+
+    fn stage_named(
+        &self,
+        name: &str,
+        kind: &str,
+        config: &ServiceConfig,
+    ) -> io::Result<StagedSnapshot> {
         let destination = self.named_path(name, kind)?;
-        self.atomic_replace(&destination, name, contents.as_bytes())?;
-        Ok(destination)
+        let contents = emit_config(config).map_err(io::Error::other)?;
+        if contents.len() > MAX_CONFIG_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the normalized definition exceeds the size limit",
+            ));
+        }
+        self.stage_contents(destination, name, contents.as_bytes())
     }
 
     fn atomic_replace(&self, destination: &Path, label: &str, contents: &[u8]) -> io::Result<()> {
+        self.stage_contents(destination.to_owned(), label, contents)?
+            .publish()
+            .map(|_destination| ())
+    }
+
+    fn stage_contents(
+        &self,
+        destination: PathBuf,
+        label: &str,
+        contents: &[u8],
+    ) -> io::Result<StagedSnapshot> {
+        self.write_staged(destination, label, contents)
+            .map_err(|error| named(&self.directory, &error))
+    }
+
+    fn write_staged(
+        &self,
+        destination: PathBuf,
+        label: &str,
+        contents: &[u8],
+    ) -> io::Result<StagedSnapshot> {
         let sequence = NEXT_SNAPSHOT.fetch_add(1, Ordering::Relaxed);
         let temporary =
             self.directory
@@ -382,17 +606,16 @@ impl DefinitionSnapshots {
             .create_new(true)
             .mode(0o600)
             .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-        let result = (|| -> io::Result<()> {
-            let mut file = options.open(&temporary)?;
-            file.write_all(contents)?;
-            file.sync_all()?;
-            fs::rename(&temporary, destination)?;
-            File::open(&self.directory)?.sync_all()
-        })();
-        if result.is_err() {
-            let _ignored = fs::remove_file(&temporary);
-        }
-        result
+        let mut file = options.open(&temporary)?;
+        // From here on, dropping the staged file removes it.
+        let staged = StagedSnapshot {
+            temporary,
+            destination,
+            directory: self.directory.clone(),
+        };
+        file.write_all(contents)?;
+        file.sync_all()?;
+        Ok(staged)
     }
 
     fn named_path(&self, name: &str, kind: &str) -> io::Result<PathBuf> {

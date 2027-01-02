@@ -3,7 +3,8 @@
 //! The handler copies stdin through the rotating core sink and optionally
 //! preserves the original bytes on stdout. Timestamping remains line-oriented
 //! without buffering unbounded records, and all writes are synchronized before
-//! successful completion.
+//! successful completion. Every chunk read is offered downstream even when the
+//! local copy fails, and a failed rotation is reported without ending the copy.
 
 use std::{
     io::{self, Read, Write},
@@ -20,7 +21,8 @@ const COPY_BUFFER_BYTES: usize = 64 * 1024;
 ///
 /// # Errors
 ///
-/// Returns an error for destination, input, output, sync, or rotation failure.
+/// Returns an error for destination, input, output, or sync failure, and at the
+/// end of input for a rotation that still fails.
 pub fn execute(action: &WriteAction) -> Result<(), ActionError> {
     let mut sink =
         RotatingFile::open(&action.file, action.rotation).map_err(ActionError::Adapter)?;
@@ -40,7 +42,9 @@ pub fn execute(action: &WriteAction) -> Result<(), ActionError> {
 trait LogSink {
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()>;
     fn write_parts(&mut self, parts: &[&[u8]]) -> io::Result<()>;
-    fn sync(&mut self) -> io::Result<()>;
+    fn follow_live_file(&mut self) {}
+    fn finish(&mut self) -> io::Result<()>;
+    fn take_warning(&mut self) -> Option<io::Error>;
 }
 
 impl LogSink for RotatingFile {
@@ -52,8 +56,16 @@ impl LogSink for RotatingFile {
         Self::write_parts(self, parts)
     }
 
-    fn sync(&mut self) -> io::Result<()> {
-        Self::sync(self)
+    fn follow_live_file(&mut self) {
+        Self::follow_live_file(self);
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        Self::finish(self)
+    }
+
+    fn take_warning(&mut self) -> Option<io::Error> {
+        Self::take_warning(self)
     }
 }
 
@@ -78,32 +90,39 @@ where
         let bytes = buffer
             .get(..count)
             .ok_or_else(|| io::Error::other("input returned an invalid byte count"))?;
-        if timestamp {
-            write_timestamped(sink, bytes, &mut line_start)?;
+        let written = if timestamp {
+            write_timestamped(sink, bytes, &mut line_start)
         } else {
-            sink.write_all(bytes)?;
-        }
+            sink.write_all(bytes)
+        };
+        // Standard output holds an unfinished line back until it is flushed,
+        // and would take it along if this process died.
         if let Some(output) = passthrough.as_deref_mut() {
             output.write_all(bytes)?;
+            output.flush()?;
         }
+        if let Some(warning) = sink.take_warning() {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "immortallog: log rotation failed and will be retried: {warning}"
+            );
+        }
+        written?;
     }
-    sink.sync()?;
-    if let Some(output) = passthrough {
-        output.flush()?;
-    }
-    Ok(())
+    sink.finish()
 }
 
 fn write_timestamped<S>(sink: &mut S, bytes: &[u8], line_start: &mut bool) -> io::Result<()>
 where
     S: LogSink,
 {
+    sink.follow_live_file();
     for segment in bytes.split_inclusive(|byte| *byte == b'\n') {
         if *line_start {
             let prefix = timestamp_prefix();
             sink.write_parts(&[prefix.as_bytes(), segment])?;
         } else {
-            sink.write_all(segment)?;
+            sink.write_parts(&[segment])?;
         }
         *line_start = segment.ends_with(b"\n");
     }
@@ -234,24 +253,63 @@ mod tests {
                 Ok(())
             }
 
-            fn sync(&mut self) -> io::Result<()> {
+            fn finish(&mut self) -> io::Result<()> {
                 if self.fail_sync {
                     Err(io::Error::other("injected sync failure"))
                 } else {
                     Ok(())
                 }
             }
+
+            fn take_warning(&mut self) -> Option<io::Error> {
+                None
+            }
         }
 
         let mut input = Cursor::new(b"record");
         let mut write_failure = BrokenSink { fail_sync: false };
-        assert!(
-            copy_stream::<_, _, io::Sink>(&mut input, &mut write_failure, None, false).is_err()
-        );
+        let mut output = Vec::new();
+        assert!(copy_stream(&mut input, &mut write_failure, Some(&mut output), false).is_err());
+        assert_eq!(output, b"record", "the logger still gets what was read");
 
         let mut input = Cursor::new(b"record");
         let mut sync_failure = BrokenSink { fail_sync: true };
         assert!(copy_stream::<_, _, io::Sink>(&mut input, &mut sync_failure, None, false).is_err());
+    }
+
+    /// Regression: a prompt or progress line stayed in this process until its
+    /// line ended, and was lost when the adapter was killed.
+    #[test]
+    fn an_unfinished_line_is_flushed_downstream_at_once() -> Result<(), Box<dyn Error>> {
+        #[derive(Default)]
+        struct Counting {
+            unflushed: usize,
+            flushes: usize,
+        }
+
+        impl Write for Counting {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.unflushed += bytes.len();
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.unflushed = 0;
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+
+        let mut input = io::Read::chain(Cursor::new(b"Progress: 10%"), Cursor::new(b" 20%"));
+        let mut output = Counting::default();
+        copy_stream(
+            &mut input,
+            &mut BrokenSink::default(),
+            Some(&mut output),
+            false,
+        )?;
+        assert_eq!((output.unflushed, output.flushes), (0, 2));
+        Ok(())
     }
 
     #[test]
@@ -313,8 +371,12 @@ mod tests {
             Ok(())
         }
 
-        fn sync(&mut self) -> io::Result<()> {
+        fn finish(&mut self) -> io::Result<()> {
             Ok(())
+        }
+
+        fn take_warning(&mut self) -> Option<io::Error> {
+            None
         }
     }
 }

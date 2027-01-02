@@ -311,6 +311,7 @@ pub(super) fn reload_hook(task: BrokerTaskId, state: LifecycleHookState) -> Life
         kind: LifecycleHookKind::Reload,
         previous_desired: DesiredState::Up,
         response: None,
+        resume_paused: false,
         resume_ready: true,
         state,
         task,

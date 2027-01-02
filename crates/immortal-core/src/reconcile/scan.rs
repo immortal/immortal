@@ -27,8 +27,10 @@ use std::{
 
 use super::limits::ScanLimits;
 use crate::{
-    config::{ConfigError, MAX_CONFIG_BYTES, ServiceConfig, parse_bytes_at},
-    platform::file_identity,
+    config::{ConfigError, MAX_CONFIG_BYTES, ServiceConfig, parse_bytes_at, validate_host},
+    platform::{FileIdentity, file_identity},
+    runtime::{MAX_CONTROL_SOCKET_PATH_BYTES, control_socket_path_bytes},
+    service_name::is_safe_service_name,
 };
 
 /// One valid desired service definition.
@@ -51,6 +53,12 @@ pub struct ScanProblem {
     pub kind: ScanProblemKind,
 }
 
+impl Display for ScanProblem {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.path.display(), self.kind)
+    }
+}
+
 /// Stable directory-scan problem category.
 #[derive(Debug)]
 pub enum ScanProblemKind {
@@ -68,8 +76,77 @@ pub enum ScanProblemKind {
     Io(io::Error),
     /// Candidate changed while its snapshot was being read.
     ChangedDuringRead,
+    /// The service's control socket path would be too long below the runtime
+    /// root, so no supervisor could be started or reached.
+    ControlPathTooLong {
+        /// Bytes the path would need.
+        bytes: usize,
+    },
+    /// The definitions directory was replaced by one without any definition.
+    ReplacedByEmpty,
     /// Candidate configuration is oversized, malformed, or invalid.
     Config(ConfigError),
+}
+
+impl Display for ScanProblemKind {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DefinitionLimit => {
+                formatter.write_str("more definitions than one directory may hold; skipped")
+            }
+            Self::UnsafeName => formatter
+                .write_str("a service name may hold only letters, digits, `.`, `_`, and `-`"),
+            Self::DuplicateName => formatter.write_str("another file already names this service"),
+            Self::Symlink => formatter.write_str("a definition may not be a symbolic link"),
+            Self::NotRegular => formatter.write_str("not a regular file"),
+            Self::Io(error) => write!(formatter, "unable to read the definition: {error}"),
+            Self::ChangedDuringRead => {
+                formatter.write_str("the file changed while it was read; the next scan retries")
+            }
+            Self::ControlPathTooLong { bytes } => write!(
+                formatter,
+                "the service name is too long: its control socket path needs {bytes} bytes and \
+                 {MAX_CONTROL_SOCKET_PATH_BYTES} are possible"
+            ),
+            Self::ReplacedByEmpty => formatter.write_str(
+                "the definitions directory was replaced by an empty one, as when its filesystem \
+                 is not mounted; the services are left as they are",
+            ),
+            Self::Config(error) => Display::fmt(error, formatter),
+        }
+    }
+}
+
+/// Which directory a path named at one moment.
+///
+/// The creation time tells a new directory from a removed one whose inode
+/// number it was given, where the filesystem records it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirectoryIdentity(FileIdentity, Option<SystemTime>);
+
+impl DirectoryIdentity {
+    /// Identify the directory `path` names now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path cannot be inspected or is no directory.
+    pub fn of(path: &Path) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Ok(Self(file_identity(&metadata), metadata.created().ok()))
+    }
+}
+
+impl Display for DirectoryIdentity {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        let created = self
+            .1
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        write!(formatter, "{} {created}", self.0)
+    }
 }
 
 /// Result of one complete authoritative directory scan.
@@ -79,6 +156,45 @@ pub struct ScanResult {
     pub definitions: BTreeMap<String, Definition>,
     /// Isolated problems which do not invalidate other services.
     pub problems: Vec<ScanProblem>,
+}
+
+impl ScanResult {
+    /// Refuse to take an empty directory for the deletion of every definition
+    /// when it is not the directory that held them.
+    ///
+    /// `previous` names the directory of the last scan that found any definition,
+    /// as [`DirectoryIdentity`] is displayed, and is updated by one that does.
+    pub fn distrust_empty_replacement(&mut self, directory: &Path, previous: &mut Option<String>) {
+        let Ok(current) = DirectoryIdentity::of(directory).map(|identity| identity.to_string())
+        else {
+            return;
+        };
+        if !self.definitions.is_empty() || !self.problems.is_empty() {
+            *previous = Some(current);
+        } else if previous.as_ref().is_some_and(|known| *known != current) {
+            self.problems.push(ScanProblem {
+                path: directory.to_owned(),
+                kind: ScanProblemKind::ReplacedByEmpty,
+            });
+        }
+    }
+
+    /// Turn every definition whose name does not fit below `runtime_root` into
+    /// a problem, before anything is recorded or launched for it.
+    pub fn reject_unreachable(&mut self, runtime_root: &Path) {
+        let problems = &mut self.problems;
+        self.definitions.retain(|name, definition| {
+            let bytes = control_socket_path_bytes(&runtime_root.join(name));
+            let fits = bytes <= MAX_CONTROL_SOCKET_PATH_BYTES;
+            if !fits {
+                problems.push(ScanProblem {
+                    path: definition.path.clone(),
+                    kind: ScanProblemKind::ControlPathTooLong { bytes },
+                });
+            }
+            fits
+        });
+    }
 }
 
 /// Failure to inspect the definitions directory itself.
@@ -197,7 +313,7 @@ pub fn canonical_definitions_directory(directory: &Path) -> Result<PathBuf, Scan
     if before.file_type().is_symlink() || !before.is_dir() {
         return Err(ScanError(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "definitions path must be a real directory, not a symlink",
+            "definitions path must be a directory itself, not a file or a symlink",
         )));
     }
     let canonical = fs::canonicalize(directory).map_err(ScanError)?;
@@ -239,13 +355,7 @@ pub(in crate::reconcile) fn is_candidate(path: &Path) -> bool {
 
 pub(in crate::reconcile) fn definition_name(path: &Path) -> Option<String> {
     let name = path.file_stem()?.to_str()?;
-    let safe = !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'));
-    safe.then(|| name.to_owned())
+    is_safe_service_name(name).then(|| name.to_owned())
 }
 
 fn read_definition(path: &Path) -> Result<ServiceConfig, ScanProblemKind> {
@@ -281,7 +391,9 @@ fn read_definition(path: &Path) -> Result<ServiceConfig, ScanProblemKind> {
     {
         return Err(ScanProblemKind::ChangedDuringRead);
     }
-    parse_bytes_at(&bytes, path).map_err(ScanProblemKind::Config)
+    let config = parse_bytes_at(&bytes, path).map_err(ScanProblemKind::Config)?;
+    validate_host(&config).map_err(ScanProblemKind::Config)?;
+    Ok(config)
 }
 
 pub(in crate::reconcile) fn metadata_changed(before: &Metadata, after: &Metadata) -> bool {

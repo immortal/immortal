@@ -11,6 +11,14 @@
 mod deletion_confirmation;
 #[path = "operational_contract/dependency_isolation.rs"]
 mod dependency_isolation;
+#[path = "operational_contract/finished_jobs.rs"]
+mod finished_jobs;
+#[path = "operational_contract/lost_supervisors.rs"]
+mod lost_supervisors;
+#[path = "operational_contract/replacements.rs"]
+mod replacements;
+#[path = "operational_contract/slow_stops.rs"]
+mod slow_stops;
 
 use std::{
     error::Error,
@@ -45,6 +53,10 @@ use self::{
         prove_confirmation_poll_tolerates_replacement, wait_for_first_deletion_confirmation,
     },
     dependency_isolation::prove_dependency_isolation,
+    finished_jobs::prove_finished_jobs,
+    lost_supervisors::prove_lost_supervisors,
+    replacements::prove_replacements,
+    slow_stops::prove_slow_stops,
 };
 
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -68,23 +80,73 @@ fn main() -> Result<(), Box<dyn Error>> {
         let result = prove_dependency_isolation(root.path());
         return root.finish(result);
     }
+    if arguments.get(1).map(String::as_str) == Some("--jobs-contract") {
+        let root = TestRoot::new()?;
+        let result = prove_finished_jobs(root.path());
+        return root.finish(result);
+    }
 
+    if arguments.get(1).map(String::as_str) == Some("--slow-stop-contract") {
+        let root = TestRoot::new()?;
+        let result = prove_slow_stops(root.path());
+        return root.finish(result);
+    }
+    if arguments.get(1).map(String::as_str) == Some("--lost-contract") {
+        let root = TestRoot::new()?;
+        let result = prove_lost_supervisors(root.path());
+        return root.finish(result);
+    }
+
+    if arguments.get(1).map(String::as_str) == Some("--replacements-contract") {
+        let root = TestRoot::new()?;
+        let result = prove_replacements(root.path());
+        return root.finish(result);
+    }
+
+    // Two stops outlast the lifecycle deadline, so this contract runs beside
+    // the others.
+    let mut slow_stops =
+        TestProcess::spawn_contract(&std::env::current_exe()?, "--slow-stop-contract")?;
     prove_cross_restart_in_subprocess()?;
     prove_dependency_isolation_in_subprocess()?;
-    prove_operational_lifecycle()
+    prove_finished_jobs_in_subprocess()?;
+    prove_lost_supervisors_in_subprocess()?;
+    prove_replacements_in_subprocess()?;
+    prove_operational_lifecycle()?;
+    slow_stops.wait_for_success_within("slow-stops contract", DEADLINE * 6)
 }
 
 fn prove_dependency_isolation_in_subprocess() -> Result<(), Box<dyn Error>> {
     let executable = std::env::current_exe()?;
-    let mut contract = TestProcess::spawn_dependency_contract(&executable)?;
+    let mut contract = TestProcess::spawn_contract(&executable, "--dependency-contract")?;
     // Four authoritative passes over a handful of services need more than one
     // phase deadline, so this contract owns a deadline covering all of them.
     contract.wait_for_success_within("dependency-isolation contract", DEADLINE * 4)
 }
 
+fn prove_finished_jobs_in_subprocess() -> Result<(), Box<dyn Error>> {
+    let executable = std::env::current_exe()?;
+    let mut contract = TestProcess::spawn_contract(&executable, "--jobs-contract")?;
+    // The first pass waits out the lifecycle deadline of a service whose
+    // logger is missing, so one phase deadline is not enough.
+    contract.wait_for_success_within("finished-jobs contract", DEADLINE * 4)
+}
+
+fn prove_lost_supervisors_in_subprocess() -> Result<(), Box<dyn Error>> {
+    let executable = std::env::current_exe()?;
+    let mut contract = TestProcess::spawn_contract(&executable, "--lost-contract")?;
+    contract.wait_for_success_within("lost-supervisors contract", DEADLINE * 4)
+}
+
+fn prove_replacements_in_subprocess() -> Result<(), Box<dyn Error>> {
+    let executable = std::env::current_exe()?;
+    let mut contract = TestProcess::spawn_contract(&executable, "--replacements-contract")?;
+    contract.wait_for_success_within("replacements contract", DEADLINE * 4)
+}
+
 fn prove_cross_restart_in_subprocess() -> Result<(), Box<dyn Error>> {
     let executable = std::env::current_exe()?;
-    let mut contract = TestProcess::spawn_restart_contract(&executable)?;
+    let mut contract = TestProcess::spawn_contract(&executable, "--restart-contract")?;
     contract.wait_for_success("cross-restart contract")
 }
 
@@ -102,7 +164,7 @@ fn run_manager(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         scan_interval_seconds: 30,
         supervisor_binary: std::env::current_exe()?,
         launch_concurrency: LaunchConcurrency::new(2)?,
-        once: false,
+        once: arguments.get(4).map(String::as_str) == Some("--once"),
         dry_run: false,
     };
     let tokio = Builder::new_current_thread().enable_all().build()?;
@@ -136,7 +198,7 @@ fn prove_cross_restart_deletion(root: &Path) -> Result<(), Box<dyn Error>> {
 
         let snapshots = DefinitionSnapshots::open(&runtime)?;
         if snapshots.load_applied("restart")?.is_some()
-            || !snapshots.load_tracker()?.desired().is_empty()
+            || !snapshots.load_tracker()?.0.desired().is_empty()
         {
             return Err("confirmed deletion state remained after supervisor cleanup".into());
         }
@@ -163,16 +225,9 @@ impl TestProcess {
             .map(|child| Self { child })
     }
 
-    fn spawn_restart_contract(executable: &Path) -> io::Result<Self> {
+    fn spawn_contract(executable: &Path, contract: &str) -> io::Result<Self> {
         Command::new(executable)
-            .arg("--restart-contract")
-            .spawn()
-            .map(|child| Self { child })
-    }
-
-    fn spawn_dependency_contract(executable: &Path) -> io::Result<Self> {
-        Command::new(executable)
-            .arg("--dependency-contract")
+            .arg(contract)
             .spawn()
             .map(|child| Self { child })
     }
@@ -302,6 +357,8 @@ fn prove_operational_lifecycle() -> Result<(), Box<dyn Error>> {
     let limit_endpoint = start_process_broker()?;
     let endpoint = start_process_broker()?;
     let locked_owner = RuntimeOwner::acquire(&runtime.join("locked"))?;
+    // A supervisor is alive while it holds its lock, whatever its socket does.
+    let broken_owner = RuntimeOwner::acquire(&runtime.join("broken"))?;
     let broken_control = bind_broken_control(&runtime)?;
     let tokio = Builder::new_current_thread().enable_all().build()?;
     let result = tokio.block_on(run_reconciliation_contract(
@@ -314,6 +371,7 @@ fn prove_operational_lifecycle() -> Result<(), Box<dyn Error>> {
         runtime,
     ));
     drop(tokio);
+    drop(broken_owner);
     if result.is_err() {
         // The contract's own cleanup may have failed with it, and this
         // process has no parent that could rescue its supervisors. Their

@@ -458,7 +458,11 @@ again with no hook: right after it continues, or right after the hook ends. The
 broker sends nothing more for that generation, so waiting for another answer
 would wait for ever. A stop hook that fails to stop such a generation is retried
 after the stop grace, a pending shutdown takes precedence, and a paused
-generation whose readiness is settled waits for nothing. An operator command
+generation whose readiness is settled waits for nothing. A generation that did not
+start or become ready reaches the restart policy as a result that no configured
+exit code matches, not as an invented exit status. The broker may reap several
+services at once; all of them are retired before the first is reported, so a
+declaration of any service of the same reap is forwarded, each before its exit. An operator command
 never ends supervision.
 Reaps follow the same rule for the same reason. A spawn which fails after the
 fork still leaves a process the broker must reap, so its `Child` event arrives
@@ -574,7 +578,12 @@ shutdown run the configured stop command as an isolated broker task and wait a
 separate bounded interval for EOF. HUP runs the reload command; every other raw
 signal and live-service `Exit` is rejected once descriptor tracking is selected.
 A hook failure, timeout, or missing EOF restores the logical live state rather
-than claiming Down. Readiness the generation reaches while its stop hook runs
+than claiming Down. That undoes an operator's request, whose sender is told. A TERM
+or INT has nobody to tell, so it stays requested and the hook is run again after
+the stop grace, never at once, which would spin on a hook that fails immediately;
+a generation that ends meanwhile lets the shutdown proceed. Between two attempts
+the supervisor still counts as shutting down. A launcher that job control holds is
+paused again after a failed hook, as its last reported event left it. Readiness the generation reaches while its stop hook runs
 is kept for that case, because the broker reports each readiness outcome only
 once. A lifetime that closes around a successful stop hook leaves only the launcher,
 which is stopped at once, whichever of the closure and the hook's success the
@@ -588,7 +597,8 @@ neither may overwrite or clear the other's. A stop hook replaces the group stop,
 so it clears the generation's deadline instead of letting it escalate to a group
 kill behind the hook. The immutable stop plan is copied once at the pre-Tokio
 broker boundary so unexpected supervisor EOF can use the same bounded cleanup
-contract without trusting a PID file.
+contract without trusting a PID file. That hook too has a guarded group, which is
+killed when the hook ends, so nothing it started outlives the broker.
 
 Logging separates two user intents. `log` selects zero, one, or two local files;
 its flat form combines stdout and stderr, while nested `stdout` and `stderr`
@@ -623,8 +633,9 @@ drain. If an upstream adapter exceeds its deadline, it receives bounded TERM
 then KILL escalation before the external logger is allowed to finish draining;
 only after every upstream writer is gone can the shared reader observe EOF.
 The external logger then receives its own drain and escalation interval before
-broker reaping. Failed or backing-off stages own no drainable child and
-normalize to Down. Permission denial, oversized lossless backpressure, split
+broker reaping. A stage in backoff gets one last start, since its pipe may hold output;
+a failed stage, or one whose last start fails, is Down, and nothing restarts a
+logger from then on. Permission denial, oversized lossless backpressure, split
 fan-in, tail drain, and TERM-resistant expiry are process contract-tested.
 
 ### Required `immortal/fork` contract
@@ -716,7 +727,11 @@ owner; bounded exhaustion and explicit operator recovery are contract-tested.
 Once the authenticated socket is bound, the controlled state machine remains
 `Initializing` while required logger stages start or back off. It publishes no
 service generation during that interval, then transitions exactly once to
-normal start processing or to bounded logger failure.
+normal start processing or to bounded logger failure. Like a condition or
+backoff wait, initialization is pending start work without a child, so stop,
+halt, and termination cancel it: loggers that never start must not make a
+supervisor impossible to end. One predicate on the state names these waits for
+every caller that cancels them.
 
 `immortal` resolves runtime identity before daemonization. An exact
 `--control-dir` is preserved unchanged; otherwise config launches derive a safe
@@ -764,7 +779,11 @@ desired names and consecutive absence counts atomically before mutations;
 applied snapshots remain configuration authority. It starts missing definitions,
 preserves unchanged and operator-stopped supervisors, applies valid changes,
 stops disabled services, and halts only confirmed deletions. Replacement waits
-for both control-socket disappearance and advisory-lock release. An active lock
+for advisory-lock release, a supervisor's last act. The lock is also the only
+proof of life: a supervisor that was killed cannot remove its socket, so a
+socket whose lock is free counts as no supervisor. The process broker
+shares that lock, so it is free only once the broker has ended the killed
+supervisor's service, and a replacement never runs beside the old copy. An active lock
 without a control socket is deferred and retried rather than guessed from PID
 metadata; an exited enabled supervisor is recreated after confirmed lock
 release. Typed failed mutations remain pending for later scans while independent
@@ -778,14 +797,56 @@ directory manager. A launcher's job control changes nothing. A definition is
 recorded as applied as soon as its launcher succeeds, because the new
 supervisor runs it from then on; `APPLIED` is still announced only once the
 service is Ready. A service slower than the lifecycle deadline is reported as
-an isolated failure but is not relaunched on every later scan.
-Confirmed deletions remain in the ledger until Halt, socket/lock disappearance,
-and applied-snapshot removal succeed. A black-box contract replaces
+an isolated failure but is not relaunched on every later scan. Supervisors
+launched here never exit when done. The manager restores every enabled service
+whose supervisor is gone, and a supervisor that left after its job would be
+indistinguishable from one that died; the resident supervisor is the record
+that the job ran. Status carries whether the service completed, so a finished
+job meets a requirement and an operator's stop does not.
+
+What a supervisor runs is known from the applied snapshot. The launch snapshot
+is published before each launch and the applied one recorded after it, so where
+the two differ the manager ended in between and the launch is what runs. Without
+either, the supervisor was started by hand; its command is all it reports about
+its configuration, and only the same command is taken for the definition. At the
+first sight of a service the reported command also overrules the records, which
+may describe an earlier supervisor; a disabled service without a supervisor has
+no records at all. A damaged record is evidence of nothing: its service is known
+by name only, and a running supervisor is replaced. Records are parsed without
+asking whether they could run now, because a working directory that is gone does
+not change what was launched. A damaged ledger is rebuilt from the records.
+
+A replacement has one window in which the service is down, from Halt to launch.
+Everything that can fail or wait is done outside it: requirements, the binary,
+the preparation of every command as the supervisor itself will do it, and a staged snapshot that is only renamed into place inside. It is published
+after the lock is free, never before, since a launch snapshot that differs from
+the applied one means that it runs. Replacements of a batch are serial, each
+launched at once, so that a request to end is honoured between two of them and
+never leaves a halted service behind. Whether the service is still wanted is asked
+again right before its Halt, because an operator may have stopped it meanwhile.
+
+The identity of the directory that last held a definition is kept beside the
+ledger. An empty directory with another identity is no evidence of deletion, and
+a manager that remembered it only in memory would delete every service after its
+own restart. While no service is known there is nothing to protect, and an empty
+directory is accepted.
+
+One manager holds an advisory lock on the snapshot directory. Two would each
+halt what the other launched. The lock is taken after the broker was forked, so
+no supervisor inherits it.
+
+An accepted stop is recorded before its end is awaited, because it is carried
+out however long it takes, and enabling the service again must then count as a
+change. A definition missing from a scan starts nothing until it returns or its
+deletion is confirmed.
+Confirmed deletions remain in the ledger until Halt, lock release, and snapshot
+removal succeed. The ledger holds twice as many names as a directory, since a
+full one may have every definition replaced at once. A black-box contract replaces
 `immortaldir` between the two required absence scans and proves the restarted
 manager completes cleanup. TERM and INT are polled while idle and alongside an
 in-flight reconciliation; a received signal is latched until that mutation
-reaches its safe boundary, after which the launcher broker is shut down and
-reaped.
+reaches its safe boundary, no further one is begun, and the launcher broker is
+shut down and reaped.
 
 Portable start conditions remain supervisor policy, not directory policy. A
 checked daemon may publish `WaitingCondition` while its broker retries the

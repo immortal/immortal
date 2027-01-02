@@ -79,6 +79,7 @@ impl ConditionTracker {
 pub struct RestartTracker {
     first_start_seconds: Option<u64>,
     total_starts: u64,
+    restarts: u64,
     short_run_streak: u32,
     recent_starts: VecDeque<u64>,
 }
@@ -88,6 +89,18 @@ impl RestartTracker {
     #[must_use]
     pub const fn total_starts(&self) -> u64 {
         self.total_starts
+    }
+
+    /// Begin a fresh restart budget because an operator asked for a start.
+    ///
+    /// The limits bound what the supervisor does on its own. Without this, a
+    /// service an operator started again after it exhausted a limit failed for
+    /// good at its next exit. The published start total is kept.
+    pub fn renew(&mut self) {
+        self.first_start_seconds = None;
+        self.restarts = 0;
+        self.short_run_streak = 0;
+        self.recent_starts.clear();
     }
 
     /// Record a child start using a monotonic timestamp in seconds.
@@ -178,6 +191,7 @@ impl RestartTracker {
             self.short_run_streak = 0;
         }
         self.short_run_streak = self.short_run_streak.saturating_add(1);
+        self.restarts = self.restarts.saturating_add(1);
         RestartDecision::Restart {
             base_delay_seconds: backoff_seconds(self.short_run_streak, restart),
             jitter_percent: restart.backoff.jitter_percent,
@@ -192,7 +206,7 @@ impl RestartTracker {
         if restart
             .limits
             .max_retries
-            .is_some_and(|limit| self.total_starts.saturating_sub(1).ge(&u64::from(limit)))
+            .is_some_and(|limit| self.restarts >= u64::from(limit))
         {
             return Some(FailureReason::RetryLimit);
         }

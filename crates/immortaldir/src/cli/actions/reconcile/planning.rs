@@ -1,0 +1,191 @@
+//! What one service needs, given what its supervisor runs.
+//!
+//! The configuration a supervisor runs is known from the state this manager
+//! recorded. Two cases are not that simple: a manager that ended between a
+//! launch and its record finds the launched snapshot instead, and a supervisor
+//! started by hand left no record at all. Neither may be taken for running the
+//! current definition without evidence, or a change or a deletion is lost.
+
+#[cfg(test)]
+mod tests;
+
+use immortal_core::{
+    config::ServiceConfig,
+    reconcile::{DefinitionSnapshots, ReconcileAction, record_is_damaged},
+    runtime::RuntimeService,
+    status::reported_command,
+};
+
+use super::{errors::ServiceFailureKind, status};
+
+/// What a pass does about one desired service.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DesiredPlan {
+    /// The supervisor already runs all of the definition that concerns it; only
+    /// record that.
+    Adopt,
+    Apply(ReconcileAction),
+    Keep,
+}
+
+impl DesiredPlan {
+    /// End whatever runs and bring the service to its definition.
+    pub(super) const fn replace(desired: &ServiceConfig) -> Self {
+        Self::Apply(if desired.enabled {
+            ReconcileAction::Restart
+        } else {
+            ReconcileAction::Stop
+        })
+    }
+
+    /// Start nothing for a definition that is gone: until its deletion is
+    /// confirmed, a service that runs is left alone and no other begins.
+    pub(super) const fn while_defined(self, defined: bool) -> Self {
+        match self {
+            Self::Apply(ReconcileAction::Start | ReconcileAction::Restart) if !defined => {
+                Self::Keep
+            }
+            plan => plan,
+        }
+    }
+}
+
+/// Compare the definition with what was applied last.
+pub(super) fn desired_plan(
+    supervisor_present: bool,
+    desired: &ServiceConfig,
+    applied: Option<&ServiceConfig>,
+) -> DesiredPlan {
+    match (supervisor_present, applied) {
+        (true, Some(previous)) if !desired.enabled && previous.enabled => {
+            DesiredPlan::Apply(ReconcileAction::Stop)
+        }
+        (true, None) => DesiredPlan::replace(desired),
+        (false, _) if desired.enabled => DesiredPlan::Apply(ReconcileAction::Start),
+        // What only the manager acts on is no reason to end a service.
+        (true, Some(previous))
+            if previous != desired && launch_form(previous) == launch_form(desired) =>
+        {
+            DesiredPlan::Adopt
+        }
+        (true, Some(previous)) if previous != desired => {
+            DesiredPlan::Apply(ReconcileAction::Restart)
+        }
+        (true, Some(_)) | (false, _) => DesiredPlan::Keep,
+    }
+}
+
+/// The configuration a supervisor is launched with.
+///
+/// Requirements are resolved by the manager. It also relaunches an enabled
+/// service whose supervisor is gone, and cannot tell one that finished from one
+/// that died. A supervisor that exits when done would therefore run its job
+/// again at every scan, so it stays, with the service down, as the record that
+/// the job ran.
+pub(super) fn launch_form(config: &ServiceConfig) -> ServiceConfig {
+    let mut launched = config.clone();
+    launched.requires.clear();
+    launched.restart.exit_when_done = false;
+    launched
+}
+
+/// What is known about the configuration of a service at its first scan.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Running {
+    /// The supervisor runs, or last ran, this configuration.
+    Known(Box<ServiceConfig>),
+    /// The supervisor runs the current definition, though nothing recorded it.
+    AsDesired,
+    /// A supervisor runs, and nothing shows that it runs the definition.
+    Unknown,
+    /// Nothing was ever launched or applied.
+    Nothing,
+}
+
+/// Find out what the supervisor of `name` runs.
+///
+/// The records tell, unless the supervisor itself reports another command: it
+/// was then started by hand after the one they describe. A damaged record tells
+/// nothing, and neither is it trusted.
+///
+/// # Errors
+///
+/// Returns a failure to read the recorded state, or to ask a supervisor without
+/// any record.
+pub(super) async fn running_configuration(
+    name: &str,
+    desired: &ServiceConfig,
+    service: Option<&RuntimeService>,
+    snapshots: &DefinitionSnapshots,
+) -> Result<Running, ServiceFailureKind> {
+    let applied = snapshots.load_applied(name);
+    let Some(service) = service else {
+        return match applied {
+            Ok(Some(applied)) => Ok(Running::Known(applied.into())),
+            Ok(None) => Ok(Running::Nothing),
+            Err(error) if record_is_damaged(&error) => Ok(Running::Nothing),
+            Err(error) => Err(error.into()),
+        };
+    };
+    let recorded = match (applied, snapshots.load_launched(name)) {
+        (Ok(applied), Ok(launched)) => recorded_configuration(desired, applied, launched),
+        (Err(error), _) | (_, Err(error)) if record_is_damaged(&error) => {
+            return Ok(Running::Unknown);
+        }
+        (Err(error), _) | (_, Err(error)) => return Err(error.into()),
+    };
+    let reported = match status(service).await {
+        Ok(response) => response
+            .status
+            .map(|status| status.command)
+            .filter(|command| !command.is_empty()),
+        // A supervisor too busy to answer keeps what is recorded of it.
+        Err(_) if recorded.is_some() => None,
+        Err(error) => return Err(error),
+    };
+    Ok(confirm_running(desired, recorded, reported.as_deref()))
+}
+
+/// Hold what is recorded against the command the supervisor reports.
+///
+/// The command is all a supervisor tells about its configuration, so for one
+/// without a record a different command is the only difference to be seen.
+pub(super) fn confirm_running(
+    desired: &ServiceConfig,
+    recorded: Option<Running>,
+    reported: Option<&[String]>,
+) -> Running {
+    let runs = |config: &ServiceConfig| {
+        reported.is_none_or(|reported| reported == reported_command(&config.command))
+    };
+    match recorded {
+        Some(Running::Known(known)) if runs(&known) => Running::Known(known),
+        Some(Running::AsDesired) if runs(desired) => Running::AsDesired,
+        None if desired.enabled && reported.is_some() && runs(desired) => Running::AsDesired,
+        _ => Running::Unknown,
+    }
+}
+
+/// Decide from the records alone; `None` when there is none.
+///
+/// A launch is published before it is made and recorded as applied after it, so
+/// where the two differ the launch is what runs.
+pub(super) fn recorded_configuration(
+    desired: &ServiceConfig,
+    applied: Option<ServiceConfig>,
+    launched: Option<ServiceConfig>,
+) -> Option<Running> {
+    match (applied, launched) {
+        // Disabling only stops the service, so the launch stays older.
+        (Some(applied), _) if !applied.enabled => Some(Running::Known(applied.into())),
+        (Some(applied), Some(launched)) if launch_form(&applied) == launch_form(&launched) => {
+            Some(Running::Known(applied.into()))
+        }
+        (_, Some(launched)) if launch_form(desired) == launch_form(&launched) => {
+            Some(Running::AsDesired)
+        }
+        (_, Some(launched)) => Some(Running::Known(launched.into())),
+        (Some(applied), None) => Some(Running::Known(applied.into())),
+        (None, None) => None,
+    }
+}

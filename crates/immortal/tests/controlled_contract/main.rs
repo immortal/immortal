@@ -7,7 +7,9 @@
 mod broker_stall;
 mod control_client;
 mod fixtures;
+mod logger_unavailable;
 mod readiness_pause;
+mod stop_retry;
 
 use std::{error::Error, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
@@ -43,12 +45,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     prove_descriptor_tracking_lifecycle(binary)?;
     prove_explicit_exit_leaves_the_child(binary)?;
     prove_initializing_is_published_until_loggers_are_ready(binary)?;
+    logger_unavailable::prove_an_initializing_supervisor_can_be_ended(binary)?;
+    logger_unavailable::prove_a_stop_while_initializing_can_be_undone(binary)?;
     prove_direct_logger_permission_denial(binary)?;
     prove_halt_drains_logger(binary)?;
     prove_logger_retry_exhaustion_and_recovery(binary)?;
     prove_readiness_racing_job_control_is_not_fatal(binary)?;
     prove_readiness_racing_a_stop_is_not_fatal(binary)?;
     readiness_pause::prove_a_pause_outlasting_readiness_fails_readiness_on_continue(binary)?;
+    stop_retry::prove_a_termination_outlasts_failed_stop_hooks(binary)?;
     broker_stall::prove_a_stalled_broker_delays_but_does_not_end_a_restart(binary)
 }
 
@@ -306,7 +311,7 @@ fn prove_controlled_lifecycle(binary: &Path) -> Result<(), Box<dyn Error>> {
     let duplicate = ChildGuard::new(spawn_immortal(binary, &config, runtime.service())?);
     assert_status(
         duplicate.wait(COMMAND_TIMEOUT)?,
-        ExitClass::OsError,
+        ExitClass::TemporaryFailure,
         "duplicate runtime owner",
     )?;
 

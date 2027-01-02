@@ -17,7 +17,8 @@ use std::{
     collections::BTreeMap,
     error::Error,
     fmt::{self, Display, Formatter},
-    io,
+    fs, io,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -75,7 +76,7 @@ impl Display for LauncherError {
             Self::LauncherExited(event) => {
                 write!(
                     formatter,
-                    "supervisor launcher exited unsuccessfully: {event:?}"
+                    "supervisor launcher exited unsuccessfully: {event}"
                 )
             }
         }
@@ -151,7 +152,7 @@ impl Display for LauncherTaskError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Spawn => formatter.write_str("broker could not execute the immortal launcher"),
-            Self::Exited(event) => write!(formatter, "supervisor launcher failed: {event:?}"),
+            Self::Exited(event) => write!(formatter, "the supervisor did not start: {event}"),
         }
     }
 }
@@ -390,6 +391,33 @@ fn record_launch_event(
             state.outcome = Some(Err(LauncherTaskError::Spawn));
         }
         _ => return Err(LauncherError::UnexpectedEvent(event)),
+    }
+    Ok(())
+}
+
+/// Check that `binary` can be executed, before a supervisor is ended for one
+/// that could not be launched.
+///
+/// # Errors
+///
+/// Returns an error naming the program when it is missing from `PATH`, is not
+/// a regular file, or has no execute permission.
+pub fn check_supervisor_binary(binary: &Path) -> Result<(), LauncherError> {
+    let command = prepare_launcher_command(binary, Path::new("-"), Path::new("-"))?;
+    let program = Path::new(&command.program);
+    let named = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!("supervisor binary `{}`: {error}", program.display()),
+        )
+    };
+    let metadata = fs::metadata(program).map_err(named)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err(named(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "not an executable file",
+        ))
+        .into());
     }
     Ok(())
 }

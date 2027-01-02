@@ -16,8 +16,14 @@ use super::{ChildEvent, DaemonError, ProcessBrokerError, ProcessBrokerEvent, Tra
 /// Failure to initialize or drive one foreground supervisor.
 #[derive(Debug)]
 pub enum ExecutorError {
+    /// This launch cannot run the definition; the text says why.
     Unsupported(&'static str),
     OperatingSystem(io::Error),
+    /// The definition cannot run on this host: an account, executable, PID
+    /// file, or command size the operator has to correct.
+    Definition(io::Error),
+    /// The runtime directory of the service cannot be owned.
+    Runtime(io::Error),
     Daemon(DaemonError),
     Broker(ProcessBrokerError),
     Transition(TransitionError),
@@ -31,13 +37,10 @@ pub enum ExecutorError {
 impl Display for ExecutorError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported(capability) => {
-                write!(
-                    formatter,
-                    "foreground supervision does not yet support {capability}"
-                )
+            Self::Unsupported(reason) => formatter.write_str(reason),
+            Self::OperatingSystem(error) | Self::Definition(error) | Self::Runtime(error) => {
+                Display::fmt(error, formatter)
             }
-            Self::OperatingSystem(error) => Display::fmt(error, formatter),
             Self::Daemon(error) => Display::fmt(error, formatter),
             Self::Broker(error) => Display::fmt(error, formatter),
             Self::Transition(error) => Display::fmt(error, formatter),
@@ -51,7 +54,7 @@ impl Display for ExecutorError {
                 write!(formatter, "unexpected process broker event: {event:?}")
             }
             Self::BrokerExited(event) => {
-                write!(formatter, "process broker exited unsuccessfully: {event:?}")
+                write!(formatter, "the process broker ended unexpectedly: {event}")
             }
             Self::ControlServerStopped => {
                 formatter.write_str("authenticated control server stopped unexpectedly")
@@ -63,7 +66,9 @@ impl Display for ExecutorError {
 impl Error for ExecutorError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::OperatingSystem(error) => Some(error),
+            Self::OperatingSystem(error) | Self::Definition(error) | Self::Runtime(error) => {
+                Some(error)
+            }
             Self::Daemon(error) => Some(error),
             Self::Broker(error) => Some(error),
             Self::Transition(error) => Some(error),

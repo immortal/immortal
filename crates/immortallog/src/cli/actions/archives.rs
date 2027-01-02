@@ -43,9 +43,7 @@ fn archive_records(archives: &[Archive]) -> Result<Vec<ArchiveRecord<'_>>, Actio
 
 fn archive_record(archive: &Archive) -> Result<ArchiveRecord<'_>, ActionError> {
     let unix_nanoseconds = archive.unix_nanoseconds();
-    let signed_nanoseconds = i128::try_from(unix_nanoseconds)
-        .map_err(|_| ActionError::TimestampRange(unix_nanoseconds))?;
-    let timestamp = Timestamp::from_nanosecond(signed_nanoseconds).map_err(|source| {
+    let timestamp = Timestamp::from_nanosecond(unix_nanoseconds.into()).map_err(|source| {
         ActionError::Timestamp {
             unix_nanoseconds,
             source,

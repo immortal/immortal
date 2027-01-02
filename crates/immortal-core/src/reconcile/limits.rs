@@ -13,6 +13,9 @@ use std::{
 
 /// Default maximum number of candidate definitions accepted in one directory.
 pub const DEFAULT_MAX_DEFINITIONS: usize = 4096;
+/// Services the durable state may hold. A definition being deleted is kept
+/// beside the one that replaced it, and both may fill a whole directory.
+pub(in crate::reconcile) const MAX_RECORDED_SERVICES: usize = 2 * DEFAULT_MAX_DEFINITIONS;
 /// Consecutive authoritative scans required before a missing definition is removed.
 pub const DEFAULT_DELETION_CONFIRMATIONS: usize = 2;
 /// Default maximum checked supervisor launches submitted at once.

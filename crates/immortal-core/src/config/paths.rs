@@ -104,13 +104,29 @@ fn normalize_absolute(base: &Path, path: &Path) -> PathBuf {
             Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
             Component::RootDir => normalized.push(component.as_os_str()),
             Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
+            Component::ParentDir => step_out(&mut normalized),
             Component::Normal(value) => normalized.push(value),
         }
     }
     normalized
+}
+
+/// Apply one `..` to `path`.
+///
+/// Only the parent of a real directory can be named by dropping its last
+/// component. Behind a symbolic link `..` is the parent of the link's target,
+/// and behind anything else it is an error, so it is kept for the system.
+fn step_out(path: &mut PathBuf) {
+    if path.parent().is_none() {
+        return;
+    }
+    let directory = path.file_name().is_some()
+        && fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir());
+    if directory {
+        path.pop();
+    } else {
+        path.push("..");
+    }
 }
 
 /// Confirm every resolved, existence-dependent path is actually usable.
@@ -186,6 +202,39 @@ mod tests {
         Ok(())
     }
 
+    /// Regression: `link/..` named the directory that holds the link, not the
+    /// parent of its target, so the service ran somewhere else.
+    #[test]
+    fn a_parent_behind_a_symbolic_link_is_the_one_of_its_target() -> Result<(), Box<dyn Error>> {
+        let root = std::env::temp_dir().join(format!("immortal-paths-{}", std::process::id()));
+        fs::create_dir_all(root.join("release/v1"))?;
+        std::os::unix::fs::symlink("release/v1", root.join("current"))?;
+        let resolve = |path: &str| -> Result<std::path::PathBuf, Box<dyn Error>> {
+            let mut config = parse_str(&format!(
+                "version: 2\ncommand: [/bin/true]\nworking_directory: {path}\n"
+            ))?;
+            resolve_paths(&mut config, &root)?;
+            config
+                .working_directory
+                .ok_or_else(|| "no directory".into())
+        };
+        let result = (|| -> Result<(), Box<dyn Error>> {
+            assert_eq!(resolve("release/v1/..")?, root.join("release"));
+            assert_eq!(resolve("/..")?, Path::new("/"));
+            assert_eq!(
+                fs::canonicalize(resolve("current/..")?)?,
+                fs::canonicalize(root.join("release"))?
+            );
+            assert_eq!(
+                fs::canonicalize(resolve("current/../..")?)?,
+                fs::canonicalize(&root)?
+            );
+            Ok(())
+        })();
+        fs::remove_dir_all(&root)?;
+        result
+    }
+
     #[test]
     fn file_parser_rejects_missing_working_directory() -> Result<(), Box<dyn Error>> {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -220,5 +269,17 @@ mod tests {
             Some("/srv/immortal/hooks/reload")
         );
         Ok(())
+    }
+
+    /// Regression: two spellings of one path passed until something wrote to it.
+    #[test]
+    fn two_spellings_of_one_file_are_found_after_resolution() {
+        let source =
+            b"version: 2\ncommand: [/bin/true]\nlog:\n  file: ./x.log\npid_files:\n  main: x.log\n";
+        let error = crate::config::parse_bytes_at(source, Path::new("/srv/x.yml"))
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("name the same file"), "{error}");
     }
 }

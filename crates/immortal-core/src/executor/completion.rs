@@ -14,10 +14,10 @@ use super::{
     AuxiliaryExecution, BROKER_EVENT_TIMEOUT, CHILD_STARTUP_TIMEOUT, ChildEvent, ChildResult,
     DesiredState, ExecutionContext, ExecutorError, FailureReason, Generation, LifecycleHookKind,
     LifecycleHookState, PendingCompletion, PendingDetach, PendingSignal, ProcessBrokerClient,
-    ProcessBrokerEvent, ProcessCommand, ProcessMode, ResponseCode, RestartDecision, RestartTracker,
-    RuntimeStatus, SERVICE_STOP_GRACE, ServiceConfig, StateMachine, StopCompletion,
-    SupervisionOutcome, SupervisorState, allocate_task, elapsed_seconds, jittered_backoff,
-    request_group_stop, respond_lifecycle,
+    ProcessBrokerEvent, ProcessCommand, ProcessMode, ReadinessMode, ResponseCode, RestartDecision,
+    RestartPolicy, RestartTracker, RuntimeStatus, SERVICE_STOP_GRACE, ServiceConfig, StateMachine,
+    StopCompletion, SupervisionOutcome, SupervisorState, allocate_task, elapsed_seconds,
+    jittered_backoff, request_group_stop, respond_lifecycle,
 };
 
 pub(super) async fn handle_service_child_event(
@@ -47,6 +47,10 @@ pub(super) async fn handle_service_child_event(
             execution.machine.child_continued(generation)?;
         }
         _ => {
+            // A failed stop hook puts back what job control left meanwhile.
+            if let Some(lifecycle) = execution.lifecycle.as_mut() {
+                lifecycle.resume_paused = matches!(event, ChildEvent::Stopped { .. });
+            }
             if let Some(result) = event.terminal_result() {
                 if config.process_mode == ProcessMode::DescriptorTracking {
                     let descriptor = execution.descriptor.as_mut().filter(|descriptor| {
@@ -225,7 +229,8 @@ pub(super) fn finish_detach(
         runtime_status.started_at = None;
         let _ = pending.command.respond(pending.success);
     } else {
-        machine.set_desired(pending.previous_desired);
+        // The goal was put back before the detach was sent. What it became
+        // since, by the service ending meanwhile, is newer.
         let mut response = pending.success;
         response.code = ResponseCode::Internal;
         "broker could not detach the requested live generation".clone_into(&mut response.message);
@@ -233,6 +238,10 @@ pub(super) fn finish_detach(
     }
     Ok(())
 }
+
+/// What the restart policy sees of a generation that did not start or did not
+/// become ready. No entry of `success_exit_codes` can match it.
+const NEVER_SUCCESSFUL: ChildResult = ChildResult::LifetimeFailed;
 
 pub(super) async fn complete_generation(
     client: &mut ProcessBrokerClient,
@@ -243,6 +252,18 @@ pub(super) async fn complete_generation(
     post_exit: Option<&ProcessCommand>,
     execution: &mut ExecutionContext,
 ) -> Result<(), ExecutorError> {
+    // A service that ends before it declared readiness failed to become ready.
+    // Its exit and the end of its readiness descriptor are two events that
+    // arrive in either order, so the state decides, not the order.
+    if config.readiness.mode == ReadinessMode::NotifyFd
+        && !start_failed
+        && matches!(
+            execution.machine.state(),
+            SupervisorState::Running(_) | SupervisorState::Paused { ready: false, .. }
+        )
+    {
+        execution.status.readiness_failed = true;
+    }
     execution.status.last_result = Some(result);
     execution.status.last_readiness_failed = execution.status.readiness_failed;
     execution.status.last_start_failed = start_failed;
@@ -255,22 +276,28 @@ pub(super) async fn complete_generation(
         .map_or(0, elapsed_seconds);
     let stop = execution.pending_stop.take();
     let operator_stopped = stop.is_some();
-    let policy_result = if execution.status.readiness_failed {
-        ChildResult::Exited(1)
+    let policy_result = if start_failed || execution.status.readiness_failed {
+        NEVER_SUCCESSFUL
     } else {
         result
     };
     if !operator_stopped && (start_failed || !policy_result.is_success(&config.restart)) {
         execution.status.failures = execution.status.failures.saturating_add(1);
     }
+    let once = execution.machine.desired() == DesiredState::Once;
     let completion = PendingCompletion {
         generation,
+        finished: !operator_stopped
+            && !start_failed
+            && policy_result.is_success(&config.restart)
+            && (once || config.restart.policy != RestartPolicy::Always),
         goal_revision: execution.goal_revision,
         policy_result,
         runtime_seconds,
         stop,
     };
-    if execution.machine.desired() == DesiredState::Once {
+    // With a stop pending, `once` was asked for after it and means the next run.
+    if once && !operator_stopped {
         execution.machine.set_desired(DesiredState::Down);
     }
     execution.status.readiness_failed = false;
@@ -332,7 +359,17 @@ pub(super) fn finish_completion(
     after_hook: bool,
     execution: &mut ExecutionContext,
 ) -> Result<(), ExecutorError> {
-    let decision = completion.stop.map_or_else(
+    // A start, restart, or once an operator asked for while a post-exit hook
+    // still ran is newer than anything the restart policy could decide.
+    let superseded = completion.goal_revision != execution.goal_revision
+        && matches!(
+            execution.machine.desired(),
+            DesiredState::Up | DesiredState::Once
+        );
+    let stop = completion
+        .stop
+        .or(superseded.then_some(StopCompletion::Restart));
+    let decision = stop.map_or_else(
         || {
             execution.tracker.decide(
                 completion.policy_result,
@@ -350,11 +387,10 @@ pub(super) fn finish_completion(
     if let RestartDecision::ExitFailure(reason) = decision {
         execution.terminal_failure = Some(reason);
     }
+    execution.status.completed = completion.finished.then_some(completion.generation);
     // The restart policy, not an operator, chose to leave the service down,
     // so it stays down until it is started again. Keeping the goal at `Up`
     // made the event loop start it again at once, without backoff, for ever.
-    // A start, restart, or once an operator asked for while a post-exit hook
-    // still ran is newer than this decision and is kept.
     if completion.stop.is_none()
         && completion.goal_revision == execution.goal_revision
         && matches!(decision, RestartDecision::StayDown)

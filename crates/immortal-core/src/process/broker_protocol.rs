@@ -28,6 +28,8 @@ use super::{
     ProcessSignal, SpawnFailure, SpawnStage, SupplementaryGroups,
 };
 
+pub(super) use self::codec::check_command;
+pub(crate) use self::codec::{MAX_ARGUMENTS, MAX_ENVIRONMENT};
 pub(super) use self::error::BrokerProtocolError;
 pub(super) use self::event::{BrokerEvent, BrokerReadinessFailure};
 pub(super) use self::framing::{HEADER_BYTES, MAX_FRAME_BYTES, declared_frame_length};

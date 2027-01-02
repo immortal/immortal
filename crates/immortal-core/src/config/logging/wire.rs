@@ -16,17 +16,22 @@ use serde::Deserialize;
 use super::super::{ConfigError, FileLogConfig, FileLogRoutes, LoggerRestartConfig, LoggingConfig};
 use super::quantity::{deserialize_optional_log_age, deserialize_optional_log_size};
 
-/// Untagged `log` shape selecting either one combined route or explicit streams.
-#[derive(Deserialize)]
-#[serde(untagged)]
-pub(in super::super) enum LogInput {
-    Combined(FileLogInput),
-    Selected(SelectedLogInput),
-}
-
+/// `log` with either one combined destination or explicit streams.
+///
+/// One struct holds both shapes, so a mistake in any field is reported as that
+/// mistake, at its line, rather than as a shape that matched nothing.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in super::super) struct SelectedLogInput {
+pub(in super::super) struct LogInput {
+    file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "deserialize_optional_log_age")]
+    age: Option<u64>,
+    #[serde(default, alias = "num")]
+    keep: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_optional_log_size")]
+    size: Option<u64>,
+    #[serde(default)]
+    timestamp: bool,
     stdout: Option<FileLogInput>,
     stderr: Option<FileLogInput>,
 }
@@ -125,34 +130,67 @@ fn normalize_file_routes(
     log: Option<LogInput>,
     stderr_alias: Option<FileLogInput>,
 ) -> Result<Option<FileLogRoutes>, ConfigError> {
-    match (log, stderr_alias) {
-        (None, None) => Ok(None),
-        (None, Some(stderr)) => Ok(Some(FileLogRoutes::Selected {
+    let Some(log) = log else {
+        return Ok(stderr_alias.map(|stderr| FileLogRoutes::Selected {
             stdout: None,
             stderr: Some(stderr.into_config()),
-        })),
-        (Some(LogInput::Combined(stdout)), None) => {
-            Ok(Some(FileLogRoutes::Combined(stdout.into_config())))
+        }));
+    };
+    let LogInput {
+        file,
+        age,
+        keep,
+        size,
+        timestamp,
+        stdout,
+        stderr,
+    } = log;
+    let has_policy = age.is_some() || keep.is_some() || size.is_some() || timestamp;
+    let has_streams = stdout.is_some() || stderr.is_some();
+    let combined = match file {
+        Some(_) if has_streams => {
+            return Err(logging_validation(
+                "log.file cannot be combined with log.stdout or log.stderr",
+            ));
         }
-        (Some(LogInput::Combined(stdout)), Some(stderr)) => Ok(Some(FileLogRoutes::Selected {
-            stdout: Some(stdout.into_config()),
+        Some(file) => FileLogInput {
+            file,
+            age,
+            keep,
+            size,
+            timestamp,
+        }
+        .into_config(),
+        None if has_policy => {
+            return Err(logging_validation(
+                "log.age, log.keep, log.size, and log.timestamp require log.file; give each \
+                 stream its own",
+            ));
+        }
+        None if stderr_alias.is_some() => {
+            return Err(logging_validation(
+                "top-level stderr duplicates or conflicts with nested log.stderr",
+            ));
+        }
+        None if has_streams => {
+            return Ok(Some(FileLogRoutes::Selected {
+                stdout: stdout.map(FileLogInput::into_config),
+                stderr: stderr.map(FileLogInput::into_config),
+            }));
+        }
+        None => {
+            return Err(logging_validation(
+                "log must contain a file, stdout, or stderr destination",
+            ));
+        }
+    };
+    Ok(Some(match stderr_alias {
+        Some(stderr) => FileLogRoutes::Selected {
+            stdout: Some(combined),
             stderr: Some(stderr.into_config()),
-        })),
-        (Some(LogInput::Selected(selected)), None) => {
-            if selected.stdout.is_none() && selected.stderr.is_none() {
-                return Err(logging_validation(
-                    "log must contain a file, stdout, or stderr destination",
-                ));
-            }
-            Ok(Some(FileLogRoutes::Selected {
-                stdout: selected.stdout.map(FileLogInput::into_config),
-                stderr: selected.stderr.map(FileLogInput::into_config),
-            }))
-        }
-        (Some(LogInput::Selected(_)), Some(_)) => Err(logging_validation(
-            "top-level stderr duplicates or conflicts with nested log.stderr",
-        )),
-    }
+        },
+        None => FileLogRoutes::Combined(combined),
+    }))
 }
 
 impl FileLogInput {
@@ -360,6 +398,34 @@ mod tests {
                 "unexpected valid source: {source}"
             );
         }
+    }
+
+    /// Regression: every mistake below `log` was reported as `data did not
+    /// match any variant of untagged enum LogInput`.
+    #[test]
+    fn a_mistake_in_log_is_named() {
+        let long = "x".repeat(201);
+        for (fields, expected) in [
+            ("{file: a, age: 1month}", "log age must use"),
+            ("{file: a, size: 0}", "log size must"),
+            ("{file: a, sise: 1}", "unknown field `sise`"),
+            ("{stdout: {file: a, age: 5x}}", "log age has an unknown"),
+            ("{stdout: {age: 5}}", "missing field `file`"),
+            ("{file: a, stdout: {file: b}}", "cannot be combined"),
+            ("{age: 5}", "require log.file"),
+            ("{}", "must contain a file"),
+            (
+                "{stdout: {file: /a}, stderr: {file: /a}}",
+                "name the same file",
+            ),
+            (&format!("{{file: /{long}, size: 1}}"), "no room"),
+        ] {
+            let error = parse_str(&format!("version: 2\ncommand: [a]\nlog: {fields}\n"))
+                .map_or_else(|error| error.to_string(), |_| "accepted".to_owned());
+            assert!(error.contains(expected), "{fields}: {error}");
+        }
+        let accepted = format!("version: 2\ncommand: [a]\nlog: {{file: /{long}}}\n");
+        assert!(parse_str(&accepted).is_ok(), "it is never rotated");
     }
 
     #[test]

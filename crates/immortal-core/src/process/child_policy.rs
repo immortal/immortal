@@ -8,6 +8,8 @@
 
 use std::io;
 
+use nix::sys::signal::SigSet;
+
 use super::{ChildEvent, ProcessId, ProcessSignal, SignalTarget, reap_event, signal};
 
 /// Observe whether exited children remain waitable, without changing policy.
@@ -32,7 +34,9 @@ pub fn ensure_waitable_children() -> io::Result<bool> {
     fork::ensure_waitable_children()
 }
 
-/// Establish waitable children before preparation, daemonization or broker fork.
+/// Establish waitable children and deliverable signals before preparation,
+/// daemonization or broker fork. A parent that had blocked TERM, INT or SIGCHLD
+/// would otherwise leave a supervisor that no signal ends and no reap wakes.
 /// Idempotence lets both entry boundaries share this policy without duplicate
 /// warnings; failure prevents process creation at that boundary.
 pub(crate) fn prepare_child_policy() -> io::Result<()> {
@@ -41,6 +45,7 @@ pub(crate) fn prepare_child_policy() -> io::Result<()> {
             "restored inherited SIGCHLD auto-reaping policy to retain waitable children"
         );
     }
+    SigSet::empty().thread_set_mask()?;
     Ok(())
 }
 
@@ -72,4 +77,25 @@ pub fn signal_child(
     }
     signal(SignalTarget::Process(process), requested)?;
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use nix::sys::signal::{SigSet, Signal};
+
+    use super::prepare_child_policy;
+
+    /// Regression: a supervisor started with TERM or INT blocked could only be
+    /// ended through its control socket.
+    #[test]
+    fn startup_unblocks_inherited_signals() -> Result<(), Box<dyn Error>> {
+        for signal in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGCHLD] {
+            SigSet::from(signal).thread_block()?;
+        }
+        prepare_child_policy()?;
+        assert_eq!(SigSet::thread_get_mask()?, SigSet::empty());
+        Ok(())
+    }
 }

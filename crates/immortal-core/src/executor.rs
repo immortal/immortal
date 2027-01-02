@@ -51,6 +51,7 @@ pub use self::daemon::run_daemon;
 pub use self::error::ExecutorError;
 pub use self::foreground::{run_foreground, run_foreground_controlled};
 pub use self::outcome::{DaemonRunOutcome, SupervisionOutcome};
+pub use self::prepare::check_commands;
 
 const BROKER_EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long the supervisor waits for each event while the broker shuts down.
@@ -128,7 +129,7 @@ use crate::{
     },
     runtime::RuntimeOwner,
     shutdown::TerminationSignals,
-    status::{LastResult, LoggerStatus, StatusSnapshot},
+    status::{LastResult, LoggerStatus, StatusSnapshot, reported_command},
     supervisor::{
         ChildResult, ConditionTracker, DesiredState, FailureReason, Generation, RestartDecision,
         RestartTracker, StateMachine, SupervisorState, TransitionError,

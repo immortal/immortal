@@ -8,7 +8,7 @@ use super::{
 };
 use crate::config::{
     ConditionBackoffConfig, RestartBurstLimit, RestartConfig, RestartLimits, RestartPolicy,
-    StartConditionConfig,
+    ServiceConfig, StartConditionConfig,
 };
 
 #[test]
@@ -500,4 +500,56 @@ fn burst_limit_still_fires_after_a_long_restart_history() {
         tracker.decide(ChildResult::Exited(1), 0, 1_002, DesiredState::Up, &restart),
         RestartDecision::Fail(FailureReason::BurstLimit)
     );
+}
+
+/// Regression: a supervisor whose loggers could not start ignored halt and
+/// stop, because nothing could leave initialization except a started logger.
+#[test]
+fn initialization_can_be_cancelled() -> Result<(), Box<dyn Error>> {
+    for (desired, expected) in [
+        (DesiredState::Halt, SupervisorState::Exited),
+        (DesiredState::Exit, SupervisorState::Exited),
+        (DesiredState::Down, SupervisorState::Down),
+    ] {
+        let mut machine = StateMachine::initializing(DesiredState::Up);
+        machine.set_desired(desired);
+        machine.cancel_pending()?;
+        assert_eq!(machine.state(), expected);
+        assert!(machine.cancel_pending().is_err());
+    }
+    Ok(())
+}
+
+/// Regression: the retry limit counted every start the supervisor ever made,
+/// so a service an operator started again after it failed was left failed at
+/// its next exit, without a single retry.
+#[test]
+fn an_operator_start_renews_the_restart_budget() -> Result<(), Box<dyn Error>> {
+    let mut config = ServiceConfig::for_command(vec!["/bin/false".to_owned()])?;
+    config.restart.limits.max_retries = Some(1);
+    config.restart.limits.max_elapsed_seconds = Some(50);
+    let mut tracker = RestartTracker::default();
+    let exit = |tracker: &mut RestartTracker, now| {
+        tracker.record_start(now, &config.restart);
+        tracker.decide(
+            ChildResult::Exited(1),
+            0,
+            now,
+            DesiredState::Up,
+            &config.restart,
+        )
+    };
+    for start in [0, 100] {
+        assert!(matches!(
+            exit(&mut tracker, start),
+            RestartDecision::Restart { .. }
+        ));
+        assert_eq!(
+            exit(&mut tracker, start + 1),
+            RestartDecision::Fail(FailureReason::RetryLimit)
+        );
+        tracker.renew();
+    }
+    assert_eq!(tracker.total_starts(), 4);
+    Ok(())
 }

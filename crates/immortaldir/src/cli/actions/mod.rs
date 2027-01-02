@@ -69,6 +69,12 @@ pub enum ActionError {
     InvalidDefinitions(usize),
     /// Operational execution did not receive its pre-Tokio broker.
     MissingBroker,
+    /// Another manager reconciles this runtime root.
+    AlreadyManaged(PathBuf),
+    /// The recorded state was removed or replaced under a running manager.
+    StateLost(PathBuf),
+    /// A one-shot pass was told to end before its work was done.
+    Interrupted,
 }
 
 impl Display for ActionError {
@@ -107,6 +113,19 @@ impl Display for ActionError {
                 "{count} definition(s) are invalid and were skipped; see the diagnostics above"
             ),
             Self::MissingBroker => formatter.write_str("operational reconciliation has no broker"),
+            Self::AlreadyManaged(root) => write!(
+                formatter,
+                "another immortaldir already manages {}",
+                root.display()
+            ),
+            Self::StateLost(root) => write!(
+                formatter,
+                "the recorded state below {} was removed while it was in use; \
+                 a new immortaldir rebuilds it",
+                root.display()
+            ),
+            Self::Interrupted => formatter
+                .write_str("ended by a signal before all work was done; the next pass finishes it"),
         }
     }
 }
@@ -121,7 +140,12 @@ impl Error for ActionError {
             Self::Watch(error) => Some(error),
             Self::Runtime(error) => Some(error),
             Self::Launcher(error) => Some(error),
-            Self::Partial(_) | Self::InvalidDefinitions(_) | Self::MissingBroker => None,
+            Self::Partial(_)
+            | Self::InvalidDefinitions(_)
+            | Self::MissingBroker
+            | Self::AlreadyManaged(_)
+            | Self::StateLost(_)
+            | Self::Interrupted => None,
         }
     }
 }
@@ -169,6 +193,9 @@ impl ActionError {
             Self::Io(_) => ExitClass::IoError,
             Self::Partial(_) => ExitClass::PartialFailure,
             Self::Watch(_) | Self::MissingBroker => ExitClass::Unavailable,
+            Self::AlreadyManaged(_) | Self::StateLost(_) | Self::Interrupted => {
+                ExitClass::TemporaryFailure
+            }
         }
     }
 }

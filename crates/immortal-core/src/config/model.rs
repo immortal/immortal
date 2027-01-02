@@ -11,7 +11,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
@@ -383,6 +383,18 @@ pub struct LoggingConfig {
 }
 
 impl LoggingConfig {
+    /// Whether a local route writes to exactly this path.
+    pub(super) fn names_file(&self, path: &Path) -> bool {
+        match &self.files {
+            None => false,
+            Some(FileLogRoutes::Combined(log)) => log.file == path,
+            Some(FileLogRoutes::Selected { stdout, stderr }) => [stdout, stderr]
+                .into_iter()
+                .flatten()
+                .any(|log| log.file == path),
+        }
+    }
+
     /// Build direct-command logging with the historical safe file defaults.
     ///
     /// A logfile receives combined stdout and stderr, rotates at 1 MiB, and

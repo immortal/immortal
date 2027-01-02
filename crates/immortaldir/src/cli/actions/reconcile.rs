@@ -15,18 +15,28 @@
 //! fails when a definition was invalid or a service could not be scheduled, so
 //! its exit status can gate a migration; the continuous loop only reports
 //! them. A dry run withholds the same starts the real pass would.
-//! TERM or INT is observed while idle or during reconciliation. An in-flight
-//! mutation still reaches its safe boundary before the launcher broker is shut
-//! down and reaped.
+//! TERM or INT is observed while idle or during reconciliation. A mutation in
+//! flight still reaches its safe boundary, no further one is begun, and then the
+//! launcher broker is shut down and reaped; the next start finishes the work. A
+//! one-shot pass ended that way fails, because its work is not done.
+//! One manager at a time may reconcile a runtime root, so a lock is held for as
+//! long as this one runs.
 
 mod errors;
+mod planning;
+mod starts;
 #[cfg(test)]
 mod tests;
+mod waits;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -37,21 +47,22 @@ use immortal_core::{
     },
     process::{ProcessBrokerEndpoint, start_process_broker},
     reconcile::{
-        DefinitionSnapshots, DesiredStateTracker, LauncherError, ReconcileAction, ScanLimits,
-        ScanResult, SupervisorLaunch, SupervisorLauncher, canonical_definitions_directory,
-        dependency_plan, scan_directory,
+        DefinitionSnapshots, DesiredStateTracker, ReconcileAction, ScanLimits, ScanResult,
+        SupervisorLauncher, canonical_definitions_directory, dependency_plan, scan_directory,
     },
-    runtime::{RuntimeService, discover, supervisor_is_active},
+    runtime::{RuntimeOwner, RuntimeService, discover_live, supervisor_is_active},
     shutdown::TerminationSignals,
-    status::ServiceState,
+    supervisor::DesiredState,
     watch::{DEFAULT_DEBOUNCE, ReconcileTriggers},
 };
-use tokio::{
-    runtime::Builder,
-    time::{sleep, timeout},
-};
+use tokio::runtime::Builder;
 
-use self::errors::{MutationError, ServiceFailureKind, StartBlocker};
+use self::{
+    errors::{MutationError, ServiceFailureKind},
+    planning::{DesiredPlan, Running, desired_plan, running_configuration},
+    starts::apply_start_waves,
+    waits::{wait_for_absence, wait_for_down},
+};
 use super::{ActionError, ReconcileAction as DirectoryAction};
 
 pub use self::errors::ServiceFailure;
@@ -97,28 +108,50 @@ pub async fn execute_with_endpoint(
     if action.dry_run {
         let mut preview = PlanPreview::default();
         if action.once {
-            let summary = scan_and_print(&directory, &mut preview)?;
+            let summary = scan_and_print(action, &directory, &mut preview)?;
             return one_shot_outcome(summary.invalid_definitions, summary.unresolvable);
         }
         return watch_dry_run(action, &directory, &mut preview).await;
     }
 
     let endpoint = endpoint.ok_or(ActionError::MissingBroker)?;
+    // An absent or unsafe root is a configuration error, told apart from I/O.
+    let _ = discover_live(&action.runtime_directory)?;
     let snapshots = DefinitionSnapshots::open(&action.runtime_directory)?;
-    let mut tracker = snapshots.load_tracker()?;
+    // The broker was forked before this, so nothing that is launched keeps
+    // the lock after this manager.
+    let sole_manager = snapshots.lock().map_err(|error| match error.kind() {
+        io::ErrorKind::WouldBlock => ActionError::AlreadyManaged(action.runtime_directory.clone()),
+        _ => ActionError::Io(error),
+    })?;
+    let (mut tracker, problems) = snapshots.load_tracker()?;
+    for problem in problems {
+        writeln!(io::stderr().lock(), "recorded state: {problem}")?;
+    }
+    let mut signals = TerminationSignals::new()?;
     let mut launcher = SupervisorLauncher::connect(endpoint).await?;
-    let mut operational = OperationalState::default();
+    let mut operational = OperationalState {
+        definitions: snapshots.load_directory()?,
+        ..OperationalState::default()
+    };
     if action.once {
-        let result = scan_and_apply(
+        let ending = Arc::clone(&operational.ending);
+        let pass = scan_and_apply(
             action,
             &directory,
             &snapshots,
             &mut tracker,
             &mut operational,
             &mut launcher,
-        )
-        .await
-        .and_then(|invalid_definitions| one_shot_outcome(invalid_definitions, Vec::new()));
+        );
+        let (outcome, termination) = run_to_safe_boundary(pass, &mut signals, &ending).await;
+        let result = outcome
+            .and_then(|invalid_definitions| one_shot_outcome(invalid_definitions, Vec::new()))
+            .and_then(|()| match termination {
+                None => Ok(()),
+                Some(Ok(())) => Err(ActionError::Interrupted),
+                Some(Err(error)) => Err(error.into()),
+            });
         return finish_launcher(launcher, result).await;
     }
 
@@ -127,7 +160,6 @@ pub async fn execute_with_endpoint(
         DEFAULT_DEBOUNCE,
         Duration::from_secs(action.scan_interval_seconds),
     )?;
-    let mut signals = TerminationSignals::new()?;
     loop {
         let trigger = tokio::select! {
             result = signals.recv() => {
@@ -138,23 +170,20 @@ pub async fn execute_with_endpoint(
         for error in trigger.watcher_errors {
             writeln!(io::stderr().lock(), "watcher: {error}")?;
         }
-        let (reconciliation, termination) = {
-            let reconciliation = scan_and_apply(
-                action,
-                &directory,
-                &snapshots,
-                &mut tracker,
-                &mut operational,
-                &mut launcher,
-            );
-            tokio::pin!(reconciliation);
-            tokio::select! {
-                result = &mut reconciliation => (result, None),
-                termination = signals.recv() => {
-                    (reconciliation.await, Some(termination))
-                }
-            }
-        };
+        if !sole_manager.is_current() {
+            let lost = ActionError::StateLost(action.runtime_directory.clone());
+            return finish_launcher(launcher, Err(lost)).await;
+        }
+        let ending = Arc::clone(&operational.ending);
+        let pass = scan_and_apply(
+            action,
+            &directory,
+            &snapshots,
+            &mut tracker,
+            &mut operational,
+            &mut launcher,
+        );
+        let (reconciliation, termination) = run_to_safe_boundary(pass, &mut signals, &ending).await;
         match reconciliation {
             Ok(_invalid_definitions) => {}
             Err(error @ (ActionError::Launcher(_) | ActionError::Runtime(_))) => {
@@ -164,6 +193,24 @@ pub async fn execute_with_endpoint(
         }
         if let Some(termination) = termination {
             return finish_launcher(launcher, termination.map_err(ActionError::from)).await;
+        }
+    }
+}
+
+/// Run `pass` to its end, and once TERM or INT arrives have it begin no more.
+///
+/// Returns its result and, when a signal arrived, the outcome of waiting for it.
+async fn run_to_safe_boundary<P: Future>(
+    pass: P,
+    signals: &mut TerminationSignals,
+    ending: &AtomicBool,
+) -> (P::Output, Option<io::Result<()>>) {
+    tokio::pin!(pass);
+    tokio::select! {
+        result = &mut pass => (result, None),
+        termination = signals.recv() => {
+            ending.store(true, Ordering::Relaxed);
+            (pass.await, Some(termination))
         }
     }
 }
@@ -201,7 +248,15 @@ async fn watch_dry_run(
         for error in trigger.watcher_errors {
             writeln!(io::stderr().lock(), "watcher: {error}")?;
         }
-        let summary = scan_and_print(directory, preview)?;
+        let summary = match scan_and_print(action, directory, preview) {
+            Ok(summary) => summary,
+            // The directory may be back at the next scan, as for a real run.
+            Err(error @ ActionError::Scan(_)) => {
+                writeln!(io::stderr().lock(), "reconcile: {error}")?;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         for failure in summary.unresolvable {
             writeln!(io::stderr().lock(), "{failure}")?;
         }
@@ -221,6 +276,8 @@ struct PlanPreview {
     tracker: DesiredStateTracker,
     /// Configuration of every service the preview has started, as applied.
     applied: BTreeMap<String, immortal_core::config::ServiceConfig>,
+    /// The directory that last held a definition.
+    definitions: Option<String>,
 }
 
 /// What a complete scan found besides the work it planned.
@@ -252,24 +309,48 @@ fn one_shot_outcome(
 struct OperationalState {
     known: BTreeMap<String, immortal_core::config::ServiceConfig>,
     pending: BTreeMap<String, ReconcileAction>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DesiredPlan {
-    Adopt,
-    Apply(ReconcileAction),
-    Keep,
-}
-
-struct PreparedLaunch {
-    name: String,
-    launch: SupervisorLaunch,
+    /// Services whose stop was asked for without an answer. It may still be
+    /// carried out, as by a stop hook slower than the lifecycle deadline.
+    unanswered_stops: BTreeSet<String>,
+    /// Services whose change was reported to wait for them to run again.
+    waiting: BTreeSet<String>,
+    /// The directory that last held a definition.
+    definitions: Option<String>,
+    /// Set once TERM or INT arrived: finish what is in flight, begin no more.
+    ending: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
 struct StopOutcome {
     failures: Vec<ServiceFailure>,
     deleted: Vec<String>,
+}
+
+/// Scan the definitions and remember the directory that holds them, so that an
+/// empty one in its place is not taken for their deletion.
+fn scan_definitions(
+    action: &DirectoryAction,
+    directory: &Path,
+    snapshots: &DefinitionSnapshots,
+    tracker: &DesiredStateTracker,
+    operational: &mut OperationalState,
+) -> Result<ScanResult, ActionError> {
+    let mut scan = scan_directory(directory, ScanLimits::default())?;
+    if scan.definitions.is_empty() && tracker.desired().is_empty() {
+        // There is no service an empty directory could delete.
+        return Ok(scan);
+    }
+    // Services are known, so a definition was found once. Without a usable
+    // record nothing says that it was in this directory.
+    let known = operational.definitions.get_or_insert_default().clone();
+    scan.distrust_empty_replacement(directory, &mut operational.definitions);
+    if let Some(current) = &operational.definitions
+        && known != *current
+    {
+        snapshots.record_directory(current)?;
+    }
+    scan.reject_unreachable(&action.runtime_directory);
+    Ok(scan)
 }
 
 /// Apply one complete scan and return how many definitions it skipped as
@@ -282,15 +363,10 @@ async fn scan_and_apply(
     operational: &mut OperationalState,
     launcher: &mut SupervisorLauncher,
 ) -> Result<usize, ActionError> {
-    let scan = scan_directory(directory, ScanLimits::default())?;
+    let scan = scan_definitions(action, directory, snapshots, tracker, operational)?;
     let invalid_definitions = scan.problems.len();
     for problem in &scan.problems {
-        writeln!(
-            io::stderr().lock(),
-            "{}: {:?}",
-            problem.path.display(),
-            problem.kind
-        )?;
+        writeln!(io::stderr().lock(), "{problem}")?;
     }
     for (name, planned) in tracker.apply(&scan) {
         if planned != ReconcileAction::Keep {
@@ -299,28 +375,38 @@ async fn scan_and_apply(
     }
     snapshots.record_tracker(tracker)?;
     let desired = tracker.desired();
-    let discovery = discover(&action.runtime_directory)?;
+    let discovery = discover_live(&action.runtime_directory)?;
     report_discovery_problems(&discovery)?;
     let mut failures = Vec::new();
 
     for (name, config) in desired {
+        let service = discovery.services.get(name);
+        if !config.enabled
+            && service.is_none()
+            && let Err(error) = operational.forget_ended(action, name, snapshots)
+        {
+            failures.push(ServiceFailure::new(name, error.into()));
+            continue;
+        }
+        let mut plan = operational.settle_unanswered_stop(name, config, tracker.is_missing(name));
         if !operational.known.contains_key(name) {
-            match snapshots.load_applied(name) {
-                Ok(Some(applied)) => {
-                    operational.known.insert(name.clone(), applied);
+            match running_configuration(name, config, service, snapshots).await {
+                Ok(Running::Known(applied)) => {
+                    operational.known.insert(name.clone(), *applied);
                 }
-                Ok(None) => {}
+                Ok(Running::AsDesired) => plan = Some(DesiredPlan::Adopt),
+                Ok(Running::Unknown) => plan = Some(DesiredPlan::replace(config)),
+                Ok(Running::Nothing) => {}
                 Err(error) => {
-                    failures.push(ServiceFailure::new(name, error.into()));
+                    failures.push(ServiceFailure::new(name, error));
                     continue;
                 }
             }
         }
-        match desired_plan(
-            discovery.services.contains_key(name),
-            config,
-            operational.known.get(name),
-        ) {
+        let plan = plan
+            .unwrap_or_else(|| desired_plan(service.is_some(), config, operational.known.get(name)))
+            .while_defined(!tracker.is_missing(name));
+        match plan {
             DesiredPlan::Apply(planned) => {
                 operational.pending.insert(name.clone(), planned);
             }
@@ -328,11 +414,13 @@ async fn scan_and_apply(
                 Ok(()) => {
                     operational.known.insert(name.clone(), config.clone());
                     operational.pending.remove(name);
+                    operational.waiting.remove(name);
                 }
                 Err(error) => failures.push(ServiceFailure::new(name, error.into())),
             },
             DesiredPlan::Keep => {
                 operational.pending.remove(name);
+                operational.waiting.remove(name);
             }
         }
     }
@@ -375,157 +463,6 @@ async fn scan_and_apply(
     }
 }
 
-async fn apply_start_waves(
-    action: &DirectoryAction,
-    desired: &BTreeMap<String, immortal_core::config::ServiceConfig>,
-    snapshots: &DefinitionSnapshots,
-    operational: &mut OperationalState,
-    launcher: &mut SupervisorLauncher,
-    waves: Vec<Vec<String>>,
-) -> Result<Vec<ServiceFailure>, ActionError> {
-    let mut failures = Vec::new();
-    let mut discovery = discover(&action.runtime_directory)?;
-    for wave in waves {
-        for chunk in wave.chunks(action.launch_concurrency.get()) {
-            let mut prepared = Vec::with_capacity(chunk.len());
-            for name in chunk {
-                let Some(config) = desired.get(name) else {
-                    continue;
-                };
-                if !matches!(
-                    operational.pending.get(name),
-                    Some(ReconcileAction::Start | ReconcileAction::Restart)
-                ) {
-                    continue;
-                }
-                match dependencies_ready(config, &discovery).await {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(error) => {
-                        failures.push(ServiceFailure::new(name, error));
-                        continue;
-                    }
-                }
-                match operational
-                    .prepare_start_or_restart(action, name, config, snapshots, &discovery)
-                    .await
-                {
-                    Ok(Some(launch)) => prepared.push(PreparedLaunch {
-                        name: name.clone(),
-                        launch,
-                    }),
-                    Ok(None) => {}
-                    Err(MutationError::Isolated(error)) => {
-                        failures.push(ServiceFailure::new(name, error));
-                    }
-                    Err(MutationError::RuntimeLost(error)) => {
-                        return Err(ActionError::Runtime(error));
-                    }
-                }
-            }
-            failures.extend(
-                apply_launch_batch(action, desired, snapshots, operational, launcher, prepared)
-                    .await?,
-            );
-            discovery = discover(&action.runtime_directory)?;
-        }
-    }
-    Ok(failures)
-}
-
-async fn apply_launch_batch(
-    action: &DirectoryAction,
-    desired: &BTreeMap<String, immortal_core::config::ServiceConfig>,
-    snapshots: &DefinitionSnapshots,
-    operational: &mut OperationalState,
-    launcher: &mut SupervisorLauncher,
-    prepared: Vec<PreparedLaunch>,
-) -> Result<Vec<ServiceFailure>, ActionError> {
-    let mut names = Vec::with_capacity(prepared.len());
-    let mut specifications = Vec::with_capacity(prepared.len());
-    for prepared in prepared {
-        names.push(prepared.name);
-        specifications.push(prepared.launch);
-    }
-    let outcomes = launcher
-        .launch_batch(
-            &action.supervisor_binary,
-            specifications,
-            action.launch_concurrency,
-            |remaining, waited| {
-                let _ = writeln!(
-                    io::stderr().lock(),
-                    "reconcile: still waiting for {remaining} supervisor launches after {} s",
-                    waited.as_secs()
-                );
-            },
-        )
-        .await
-        .map_err(ActionError::Launcher)?;
-    if names.len() != outcomes.len() {
-        return Err(ActionError::Launcher(LauncherError::OperatingSystem(
-            io::Error::other("launch batch outcome count mismatch"),
-        )));
-    }
-    // Every supervisor that launched runs its new definition from now on, so
-    // all of them are recorded before any Ready wait: an interrupted scan then
-    // never relaunches a supervisor that already runs what it should.
-    let mut failures = Vec::new();
-    let mut started = Vec::with_capacity(names.len());
-    for (name, outcome) in names.into_iter().zip(outcomes) {
-        let Some(config) = desired.get(&name) else {
-            continue;
-        };
-        let recorded = match outcome {
-            Ok(()) => operational
-                .record_launch(&name, config, snapshots)
-                .map_err(MutationError::Isolated),
-            Err(error) => Err(MutationError::Isolated(ServiceFailureKind::Launcher(
-                LauncherError::from(error),
-            ))),
-        };
-        match recorded {
-            Ok(()) => started.push(name),
-            Err(MutationError::Isolated(error)) => {
-                failures.push(ServiceFailure::new(&name, error));
-            }
-            Err(MutationError::RuntimeLost(error)) => {
-                return Err(ActionError::Runtime(error));
-            }
-        }
-    }
-    for name in started {
-        match confirm_ready(action, &name).await {
-            Ok(()) => {}
-            Err(MutationError::Isolated(error)) => {
-                failures.push(ServiceFailure::new(&name, error));
-            }
-            Err(MutationError::RuntimeLost(error)) => {
-                return Err(ActionError::Runtime(error));
-            }
-        }
-    }
-    Ok(failures)
-}
-
-fn desired_plan(
-    supervisor_present: bool,
-    desired: &immortal_core::config::ServiceConfig,
-    applied: Option<&immortal_core::config::ServiceConfig>,
-) -> DesiredPlan {
-    match (supervisor_present, applied) {
-        (true, Some(previous)) if !desired.enabled && previous.enabled => {
-            DesiredPlan::Apply(ReconcileAction::Stop)
-        }
-        (true, None) => DesiredPlan::Adopt,
-        (false, _) if desired.enabled => DesiredPlan::Apply(ReconcileAction::Start),
-        (true, Some(previous)) if previous != desired => {
-            DesiredPlan::Apply(ReconcileAction::Restart)
-        }
-        (true, Some(_)) | (false, _) => DesiredPlan::Keep,
-    }
-}
-
 fn report_discovery_problems(
     discovery: &immortal_core::runtime::DiscoveryResult,
 ) -> Result<(), ActionError> {
@@ -533,7 +470,7 @@ fn report_discovery_problems(
     for problem in &discovery.problems {
         writeln!(
             diagnostics,
-            "{}: ignored runtime entry: {:?}",
+            "{}: ignored runtime entry: {}",
             problem.path.display(),
             problem.kind
         )?;
@@ -555,8 +492,12 @@ async fn apply_stops(
         .collect();
     let mut outcome = StopOutcome::default();
     for name in names {
+        if operational.ending.load(Ordering::Relaxed) {
+            break;
+        }
         let deleting = !desired.contains_key(&name);
-        let result = apply_one_stop(action, desired, snapshots, &name, discovery).await;
+        let result =
+            apply_one_stop(action, desired, snapshots, operational, &name, discovery).await;
         match result {
             Ok(()) => {
                 if let Some(config) = desired.get(&name) {
@@ -584,19 +525,39 @@ async fn apply_one_stop(
     action: &DirectoryAction,
     desired: &BTreeMap<String, immortal_core::config::ServiceConfig>,
     snapshots: &DefinitionSnapshots,
+    operational: &mut OperationalState,
     name: &str,
     discovery: &immortal_core::runtime::DiscoveryResult,
 ) -> Result<(), MutationError> {
     let Some(service) = discovery.services.get(name) else {
+        let directory = action.runtime_directory.join(name);
+        if supervisor_is_active(&directory)? {
+            return Err(MutationError::Isolated(
+                ServiceFailureKind::ActiveWithoutControl,
+            ));
+        }
         if !desired.contains_key(name) {
+            // Taking the directory over removes the socket of a supervisor
+            // that was killed, so status no longer lists the service.
+            if directory.exists() {
+                drop(RuntimeOwner::acquire(&directory)?);
+            }
             snapshots.remove_applied(name)?;
         }
         return Ok(());
     };
     if let Some(config) = desired.get(name) {
-        mutate(service, Operation::Stop).await?;
-        wait_for_state(&action.runtime_directory, name, ServiceState::Down).await?;
+        if let Err(error) = mutate(service, Operation::Stop).await {
+            operational.unanswered_stops.insert(name.to_owned());
+            return Err(error.into());
+        }
+        // The accepted stop is carried out however long it takes. Recording it
+        // only once it was seen to end made enabling the service again look
+        // like no change, and it stayed down.
+        operational.pending.remove(name);
+        operational.known.insert(name.to_owned(), config.clone());
         snapshots.record_applied(name, config)?;
+        wait_for_down(&action.runtime_directory, name).await?;
     } else {
         mutate(service, Operation::Halt).await?;
         wait_for_absence(&action.runtime_directory, name).await?;
@@ -605,69 +566,76 @@ async fn apply_one_stop(
     Ok(())
 }
 
-async fn dependencies_ready(
-    config: &immortal_core::config::ServiceConfig,
-    discovery: &immortal_core::runtime::DiscoveryResult,
-) -> Result<bool, ServiceFailureKind> {
-    for dependency in &config.requires {
-        let Some(service) = discovery.services.get(dependency) else {
-            return Ok(false);
-        };
-        let response = status(service).await?;
-        if response
-            .status
-            .as_ref()
-            .is_none_or(|status| status.state != ServiceState::Ready)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 impl OperationalState {
-    async fn prepare_start_or_restart(
+    /// Plan for a service whose last stop was not answered: ask again while it
+    /// is disabled, and once it is enabled take it for stopped, as it may be.
+    fn settle_unanswered_stop(
+        &mut self,
+        name: &str,
+        config: &immortal_core::config::ServiceConfig,
+        missing: bool,
+    ) -> Option<DesiredPlan> {
+        if missing || !self.unanswered_stops.remove(name) {
+            return None;
+        }
+        if config.enabled
+            && let Some(known) = self.known.get_mut(name)
+        {
+            known.enabled = false;
+        }
+        (!config.enabled).then(|| DesiredPlan::replace(config))
+    }
+
+    /// Forget what a disabled service ran once its supervisor is gone.
+    ///
+    /// Nothing is launched for it, so a supervisor that appears later was
+    /// started by hand and must not be taken for one that is known.
+    fn forget_ended(
         &mut self,
         action: &DirectoryAction,
         name: &str,
-        config: &immortal_core::config::ServiceConfig,
         snapshots: &DefinitionSnapshots,
-        discovery: &immortal_core::runtime::DiscoveryResult,
-    ) -> Result<Option<SupervisorLaunch>, MutationError> {
-        let runtime_directory = action.runtime_directory.join(name);
-        if !discovery.services.contains_key(name) && supervisor_is_active(&runtime_directory)? {
-            return Err(MutationError::Isolated(
-                ServiceFailureKind::ActiveWithoutControl,
-            ));
-        }
-        let pending = self.pending.get(name).copied();
-        if let Some(service) = discovery.services.get(name)
-            && pending == Some(ReconcileAction::Restart)
+    ) -> io::Result<()> {
+        if self.known.contains_key(name)
+            && !supervisor_is_active(&action.runtime_directory.join(name))?
         {
-            let current = status(service).await?;
-            if current
-                .status
-                .as_ref()
-                .is_some_and(|status| status.state == ServiceState::Down)
-                && self.known.get(name).is_some_and(|known| known.enabled)
-            {
-                return Ok(None);
-            }
-            mutate(service, Operation::Halt).await?;
-            wait_for_absence(&action.runtime_directory, name).await?;
-        } else if let Some(service) = discovery.services.get(name) {
-            if self.known.get(name) == Some(config) {
-                self.pending.remove(name);
-                return Ok(None);
-            }
-            mutate(service, Operation::Halt).await?;
-            wait_for_absence(&action.runtime_directory, name).await?;
+            snapshots.remove_applied(name)?;
+            self.known.remove(name);
         }
+        Ok(())
+    }
 
-        let mut supervisor_config = config.clone();
-        supervisor_config.requires.clear();
-        let snapshot = snapshots.publish(name, &supervisor_config)?;
-        Ok(Some(SupervisorLaunch::new(snapshot, runtime_directory)))
+    /// Whether a changed definition has to wait because its service is meant to
+    /// stay down, as an operator or its restart policy left it.
+    ///
+    /// What is wanted decides, not the current state: a service that is still
+    /// stopping must not be started again by the change, and one that is down
+    /// only because its logger cannot run may be repaired by it.
+    async fn change_waits(
+        &mut self,
+        name: &str,
+        discovery: &immortal_core::runtime::DiscoveryResult,
+    ) -> Result<bool, ServiceFailureKind> {
+        let replaces = self.pending.get(name) == Some(&ReconcileAction::Restart)
+            && self.known.get(name).is_some_and(|known| known.enabled);
+        let Some(service) = discovery.services.get(name).filter(|_| replaces) else {
+            self.waiting.remove(name);
+            return Ok(false);
+        };
+        let down = status(service)
+            .await?
+            .status
+            .is_some_and(|status| status.desired == DesiredState::Down);
+        if !down {
+            self.waiting.remove(name);
+        } else if self.waiting.insert(name.to_owned()) {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "service `{name}`: the changed definition waits while the service is down; \
+                 start it, or halt its supervisor to apply the change"
+            );
+        }
+        Ok(down)
     }
 
     /// Record that a supervisor launched with `config` and runs it now.
@@ -688,16 +656,6 @@ impl OperationalState {
         snapshots.record_applied(name, config)?;
         Ok(())
     }
-}
-
-/// Wait for a launched supervisor to report Ready, then announce `APPLIED`.
-///
-/// A service still not Ready at the lifecycle deadline is reported as an
-/// isolated failure; it keeps running and is not relaunched.
-async fn confirm_ready(action: &DirectoryAction, name: &str) -> Result<(), MutationError> {
-    wait_for_state(&action.runtime_directory, name, ServiceState::Ready).await?;
-    writeln!(io::stdout().lock(), "APPLIED\t{name}")?;
-    Ok(())
 }
 
 async fn status(service: &RuntimeService) -> Result<Response, ServiceFailureKind> {
@@ -741,62 +699,16 @@ fn require_success(response: Response) -> Result<Response, ServiceFailureKind> {
     }
 }
 
-async fn wait_for_state(
-    root: &Path,
-    name: &str,
-    expected: ServiceState,
-) -> Result<(), MutationError> {
-    // Each poll says what currently keeps a start from becoming ready, so a
-    // timeout can report that instead of only the elapsed deadline. A wait
-    // for any other state has no start to explain.
-    let explains_start = expected == ServiceState::Ready;
-    let mut blocker = None;
-    let waited = timeout(LIFECYCLE_TIMEOUT, async {
-        loop {
-            let discovery = discover(root).map_err(MutationError::RuntimeLost)?;
-            let current = match discovery.services.get(name) {
-                Some(service) => status(service).await?.status,
-                None => None,
-            };
-            if current
-                .as_ref()
-                .is_some_and(|current| current.state == expected)
-            {
-                return Ok::<(), MutationError>(());
-            }
-            if explains_start {
-                blocker = StartBlocker::observe(blocker, current.as_ref());
-            }
-            sleep(LIFECYCLE_POLL_INTERVAL).await;
-        }
-    })
-    .await;
-    waited.map_err(|_| MutationError::Isolated(ServiceFailureKind::LifecycleTimeout(blocker)))?
-}
-
-async fn wait_for_absence(root: &Path, name: &str) -> Result<(), MutationError> {
-    let directory = root.join(name);
-    timeout(LIFECYCLE_TIMEOUT, async {
-        loop {
-            let discovery = discover(root).map_err(MutationError::RuntimeLost)?;
-            let active = supervisor_is_active(&directory)
-                .map_err(ServiceFailureKind::from)
-                .map_err(MutationError::from)?;
-            if !discovery.services.contains_key(name) && !active {
-                return Ok::<(), MutationError>(());
-            }
-            sleep(LIFECYCLE_POLL_INTERVAL).await;
-        }
-    })
-    .await
-    .map_err(|_| MutationError::Isolated(ServiceFailureKind::LifecycleTimeout(None)))?
-}
-
 fn scan_and_print(
+    action: &DirectoryAction,
     directory: &std::path::Path,
     preview: &mut PlanPreview,
 ) -> Result<PlanSummary, ActionError> {
-    let scan = scan_directory(directory, ScanLimits::default())?;
+    let mut scan = scan_directory(directory, ScanLimits::default())?;
+    if !preview.tracker.desired().is_empty() || !scan.definitions.is_empty() {
+        scan.distrust_empty_replacement(directory, &mut preview.definitions);
+    }
+    scan.reject_unreachable(&action.runtime_directory);
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     Ok(write_plan(preview, scan, &mut stdout, &mut stderr)?)
@@ -865,7 +777,7 @@ fn write_plan(
     }
     let invalid_definitions = scan.problems.len();
     for problem in scan.problems {
-        writeln!(stderr, "{}: {:?}", problem.path.display(), problem.kind)?;
+        writeln!(stderr, "{problem}")?;
     }
     Ok(PlanSummary {
         invalid_definitions,

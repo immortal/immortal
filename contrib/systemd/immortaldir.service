@@ -12,7 +12,10 @@ ExecStartPre=/usr/bin/install -d -m 0755 /run/immortal
 ExecStart=/usr/local/sbin/immortaldir --runtime-dir /run/immortal --supervisor-binary /usr/local/sbin/immortal /etc/immortal
 Restart=on-failure
 RestartSec=1s
-TimeoutStopSec=30s
+# A replacement in progress is completed first: the old supervisor gets up to
+# 30 s to end, then the new one is launched. A manager killed before that leaves
+# the service down until it runs again.
+TimeoutStopSec=90s
 # Supervisors intentionally outlive a manager restart; do not kill their cgroup.
 KillMode=process
 

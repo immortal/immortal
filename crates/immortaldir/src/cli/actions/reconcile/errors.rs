@@ -15,7 +15,7 @@ use immortal_core::{
     control::{ResponseCode, TransportError},
     reconcile::{DependencyError, LauncherError},
     runtime::RuntimeRootError,
-    status::{LoggerLastResult, ServiceState, SpawnDetail, StatusSnapshot},
+    status::{LastResult, LoggerLastResult, ServiceState, SpawnDetail, StatusSnapshot},
 };
 
 /// One isolated service mutation failure retained after a complete scan.
@@ -57,6 +57,15 @@ pub(super) enum ServiceFailureKind {
     /// The service did not reach its goal state in time; the blocker is what
     /// its status showed as the current reason while a start was awaited.
     LifecycleTimeout(Option<StartBlocker>),
+    /// The supervisor settled without the service becoming ready, so waiting
+    /// longer would change nothing.
+    StartAbandoned {
+        state: ServiceState,
+        last_result: Option<LastResult>,
+        blocker: Option<StartBlocker>,
+    },
+    /// A required service is neither ready nor a job that finished successfully.
+    RequirementNotReady(String),
     ActiveWithoutControl,
 }
 
@@ -133,6 +142,24 @@ impl Display for ServiceFailureKind {
             Self::LifecycleTimeout(Some(blocker)) => {
                 write!(formatter, "lifecycle deadline exceeded: {blocker}")
             }
+            Self::StartAbandoned {
+                state,
+                last_result,
+                blocker,
+            } => {
+                write!(formatter, "service settled in `{}`", state.name())?;
+                match (blocker, last_result) {
+                    (Some(blocker), _) => write!(formatter, ": {blocker}"),
+                    (None, Some(result)) => write!(formatter, " after {}", result.name()),
+                    (None, None) => Ok(()),
+                }
+            }
+            Self::RequirementNotReady(requirement) => {
+                write!(
+                    formatter,
+                    "requires service `{requirement}`, which is not ready"
+                )
+            }
             Self::ActiveWithoutControl => {
                 formatter.write_str("supervisor lock is active but control socket is unavailable")
             }
@@ -147,7 +174,11 @@ impl Error for ServiceFailureKind {
             Self::Dependency(error) => Some(error),
             Self::Launcher(error) => Some(error),
             Self::Transport(error) => Some(error),
-            Self::Remote(_) | Self::LifecycleTimeout(_) | Self::ActiveWithoutControl => None,
+            Self::Remote(_)
+            | Self::LifecycleTimeout(_)
+            | Self::StartAbandoned { .. }
+            | Self::RequirementNotReady(_)
+            | Self::ActiveWithoutControl => None,
         }
     }
 }

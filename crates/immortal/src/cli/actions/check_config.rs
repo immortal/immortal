@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-use immortal_core::config::{emit_config, parse_file};
+use immortal_core::config::{emit_config, parse_file, validate_host};
 
 use super::ActionError;
 
@@ -17,9 +17,11 @@ use super::ActionError;
 ///
 /// # Errors
 ///
-/// Returns an error when parsing, normalization, or output fails.
+/// Returns an error when parsing or normalization fails, when `user` is no
+/// account of this host, or when output fails.
 pub fn execute(path: &Path) -> Result<(), ActionError> {
     let config = parse_file(path)?;
+    validate_host(&config)?;
     let output = emit_config(&config)?;
     io::stdout().lock().write_all(output.as_bytes())?;
     Ok(())

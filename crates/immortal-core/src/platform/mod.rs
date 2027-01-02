@@ -31,5 +31,11 @@ impl FileIdentity {
     }
 }
 
+impl std::fmt::Display for FileIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} {}", self.device, self.inode)
+    }
+}
+
 #[cfg(not(any(target_os = "freebsd", target_os = "linux", target_os = "macos")))]
 compile_error!("immortal currently supports Linux, macOS, and FreeBSD");

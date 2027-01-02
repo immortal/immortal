@@ -19,6 +19,9 @@
   <true/>
   <key>ThrottleInterval</key>
   <integer>1</integer>
+  <!-- A replacement in progress is completed before the manager ends. -->
+  <key>ExitTimeOut</key>
+  <integer>90</integer>
   <key>AbandonProcessGroup</key>
   <true/>
   <key>StandardOutPath</key>

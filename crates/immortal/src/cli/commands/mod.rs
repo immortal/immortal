@@ -7,7 +7,10 @@ use std::{
 
 use clap::{
     Arg, ArgAction, ArgGroup, ArgMatches, ColorChoice, Command, Error, ValueHint,
-    builder::styling::{AnsiColor, Effects, Styles},
+    builder::{
+        NonEmptyStringValueParser,
+        styling::{AnsiColor, Effects, Styles},
+    },
     error::ErrorKind,
 };
 use immortal_core::config::MAX_SCHEDULE_SECONDS;
@@ -44,7 +47,7 @@ pub fn new() -> Command {
         )
         .after_help(
             "Examples:
-  immortal --foreground --name probe --retries 0 /bin/true
+  immortal --foreground --name api --retries 3 /usr/local/bin/api
   immortal --name api --logfile /var/log/api.log /usr/local/bin/api
   immortal --name api --logger /usr/bin/logger -t api -- /usr/local/bin/api
   immortal --foreground --config /usr/local/etc/immortal/run.yml
@@ -140,6 +143,7 @@ fn arg_name() -> Arg {
         .short('n')
         .long("name")
         .value_name("SERVICE")
+        .value_parser(NonEmptyStringValueParser::new())
         .help("Use SERVICE below the effective user's .immortal runtime root")
         .required_unless_present_any(["config", "control-dir"])
         .conflicts_with_all(["config", "control-dir"])
@@ -150,7 +154,7 @@ fn arg_retries() -> Arg {
         .short('r')
         .long("retries")
         .value_name("COUNT")
-        .help("Retries before supervisor exit; -1 means never exit")
+        .help("Restarts after the first start before the service is left failed; -1 means no limit")
         .default_value("-1")
         .allow_hyphen_values(true)
         .value_parser(clap::value_parser!(i32).range(-1..))
@@ -163,6 +167,7 @@ fn arg_check_config() -> Arg {
         .help("Validate and print the configuration, then exit")
         .action(ArgAction::SetTrue)
         .requires("config")
+        .conflicts_with("command")
 }
 
 fn arg_child_pid() -> Arg {
@@ -170,6 +175,7 @@ fn arg_child_pid() -> Arg {
         .short('p')
         .long("child-pid")
         .value_name("PIDFILE")
+        .value_parser(NonEmptyStringValueParser::new())
         .value_hint(ValueHint::FilePath)
         .help("Write the supervised child PID to PIDFILE")
         .conflicts_with("config")
@@ -180,6 +186,7 @@ fn arg_config() -> Arg {
         .short('c')
         .long("config")
         .value_name("FILE")
+        .value_parser(NonEmptyStringValueParser::new())
         .value_hint(ValueHint::FilePath)
         .help("Load service configuration from FILE")
         .conflicts_with_all(CONFIG_CONFLICTS)
@@ -189,6 +196,7 @@ fn arg_control_dir() -> Arg {
     Arg::new("control-dir")
         .long("control-dir")
         .value_name("DIR")
+        .value_parser(NonEmptyStringValueParser::new())
         .value_hint(ValueHint::DirPath)
         .help("Own DIR as this service's runtime directory and serve its control socket")
 }
@@ -198,6 +206,7 @@ fn arg_environment_directory() -> Arg {
         .short('e')
         .long("env-dir")
         .value_name("DIR")
+        .value_parser(NonEmptyStringValueParser::new())
         .value_hint(ValueHint::DirPath)
         .help("Set environment variables specified by files in the dir")
         .conflicts_with("config")
@@ -208,6 +217,7 @@ fn arg_logfile() -> Arg {
         .short('l')
         .long("logfile")
         .value_name("FILE")
+        .value_parser(NonEmptyStringValueParser::new())
         .value_hint(ValueHint::FilePath)
         .help("Write combined stdout/stderr to FILE with 1 MiB rotation and 7 archives")
         .conflicts_with("config")
@@ -229,6 +239,7 @@ fn arg_supervisor_pid() -> Arg {
         .short('P')
         .long("supervisor-pid")
         .value_name("PIDFILE")
+        .value_parser(NonEmptyStringValueParser::new())
         .value_hint(ValueHint::FilePath)
         .help("Write the supervisor PID to PIDFILE")
         .conflicts_with("config")
@@ -239,6 +250,7 @@ fn arg_user() -> Arg {
         .short('u')
         .long("user")
         .value_name("USER")
+        .value_parser(NonEmptyStringValueParser::new())
         .value_hint(ValueHint::Username)
         .help("Execute the supervised command as USER")
         .conflicts_with("config")
@@ -249,6 +261,7 @@ fn arg_working_dir() -> Arg {
         .short('d')
         .long("working-dir")
         .value_name("DIR")
+        .value_parser(NonEmptyStringValueParser::new())
         .value_hint(ValueHint::DirPath)
         .help("Change to DIR before starting the command")
         .conflicts_with("config")
@@ -661,6 +674,31 @@ mod tests {
             assert_eq!(
                 result.err().map(|error| error.kind()),
                 Some(ErrorKind::ArgumentConflict)
+            );
+        }
+    }
+
+    /// Regression: the command given by mistake was started instead of refused.
+    #[test]
+    fn checking_a_configuration_refuses_a_command() {
+        for arguments in [
+            ["immortal", "-c", "run.yml", "--check-config", "sleep"].as_slice(),
+            &["immortal", "--check-config", "-n", "api", "sleep"],
+        ] {
+            assert!(try_get_matches_from(arguments).is_err(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn empty_option_values_are_refused() {
+        for option in ["-d", "-p", "-P", "-l", "-u", "-e"] {
+            let arguments = ["immortal", "-n", "api", option, "", "sleep"];
+            assert_eq!(
+                try_get_matches_from(arguments)
+                    .err()
+                    .map(|error| error.kind()),
+                Some(ErrorKind::InvalidValue),
+                "{option}"
             );
         }
     }

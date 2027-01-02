@@ -13,7 +13,7 @@ use super::broker::shutdown_broker;
 use super::completion::finish_signal_request;
 use super::control::begin_supervisor_shutdown;
 use super::events::{handle_broker_event, handle_generation_ready, owns_generation};
-use super::prepare::prepare_execution;
+use super::prepare::{check_commands, prepare_execution};
 use super::runtime::finish_supervision;
 use super::{
     DesiredState, ExecutionContext, ExecutorError, LoggerExecution, LoggerExecutionState,
@@ -144,7 +144,8 @@ fn logger_retry_limit_and_stable_runtime_reset_are_independent() -> Result<(), B
 #[test]
 fn foreground_terminal_detection_distinguishes_initial_down_from_prestart_failure()
 -> Result<(), Box<dyn Error>> {
-    let down = StateMachine::default();
+    let mut down = StateMachine::default();
+    down.set_desired(DesiredState::Down);
     assert!(!supervision_finished(&down, false, true));
     assert!(supervision_finished(&down, false, false));
 
@@ -767,5 +768,54 @@ async fn broker_shutdown_ignores_an_unsolicited_lifetime_observation() -> Result
     ProcessBrokerClient::write_test_event(&mut broker, &ProcessBrokerEvent::ShutdownComplete)
         .await?;
     shutdown_broker(&mut client).await?;
+    Ok(())
+}
+
+/// Regression: mistakes an operator has to correct were reported as failures of
+/// the operating system, and a command too large for the broker only after the
+/// supervisor had started.
+#[test]
+fn what_the_operator_must_correct_is_told_apart() -> Result<(), Box<dyn Error>> {
+    let mut unknown_user = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
+    unknown_user.user = Some("immortal-no-such-user".to_owned());
+    let missing = ServiceConfig::for_command(vec!["immortal-no-such-program".to_owned()])?;
+    let mut large = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
+    for index in 0..5 {
+        large
+            .environment
+            .insert(format!("LARGE_{index}"), "x".repeat(250 * 1024));
+    }
+    for (config, expected) in [
+        (unknown_user, "`immortal-no-such-user` does not exist"),
+        (missing, "`immortal-no-such-program` was not found"),
+        (large, "limit is"),
+    ] {
+        match super::prepare::prepare_execution(&config, true) {
+            Err(ExecutorError::Definition(error)) if error.to_string().contains(expected) => {}
+            Err(error) => return Err(format!("unexpected error: {error}").into()),
+            Ok(_) => return Err(format!("accepted although {expected}").into()),
+        }
+    }
+    Ok(())
+}
+
+/// Regression: the variables that tell a post-exit hook how the service ended
+/// came on top of an environment already at its limit, and the supervisor ended
+/// at the first hook instead of being refused at the start.
+#[test]
+fn a_post_exit_hook_must_have_room_for_its_variables() -> Result<(), Box<dyn Error>> {
+    let config = |variables: usize| {
+        let environment: String = (0..variables)
+            .map(|index| format!("  K{index}: x\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        crate::config::parse_str(&format!(
+            "version: 2\ncommand: [/bin/true]\npost_exit:\n  command: [/bin/true]\n  \
+             timeout_seconds: 1\nenvironment_mode: clear\nenvironment:\n{environment}"
+        ))
+    };
+    let accepted = config(4_091)?;
+    check_commands(&accepted)?;
+    assert!(check_commands(&config(4_092)?).is_err());
     Ok(())
 }

@@ -19,8 +19,8 @@ use super::{
     LifecycleHookState, LifetimeResult, LoggerExecution, LoggerExecutionState, LoggerRestartConfig,
     LoggerShutdownState, LoggerShutdownTier, PreparedExecution, ProcessBrokerClient,
     ProcessBrokerEvent, ProcessGroupId, ProcessId, ProcessMode, ReadinessMode, ResponseCode,
-    SERVICE_STOP_GRACE, SPAWN_FAILURE_EXIT, ServiceConfig, SupervisorState,
-    act_on_recorded_readiness_failure, begin_lifecycle_hook, complete_generation,
+    SERVICE_STOP_GRACE, SPAWN_FAILURE_EXIT, ServiceConfig, StateMachine, StopCompletion,
+    SupervisorState, act_on_recorded_readiness_failure, begin_lifecycle_hook, complete_generation,
     finish_descriptor_generation, finish_detach, finish_signal_request, handle_auxiliary_event,
     handle_lifetime_event, handle_service_child_event, logger_tier_is_down, publish_readiness,
     request_group_stop, schedule_logger_restart,
@@ -212,6 +212,10 @@ pub(super) async fn finish_lifecycle_success(
             "completed descriptor lifecycle hook is absent",
         )));
     };
+    if stop_outlived_its_generation(&execution.machine, lifecycle) {
+        respond_lifecycle(execution.lifecycle.take(), ResponseCode::Ok, None);
+        return Ok(());
+    }
     if lifecycle.kind == LifecycleHookKind::Reload {
         respond_lifecycle(execution.lifecycle.take(), ResponseCode::Ok, None);
         return act_on_recorded_readiness_failure(client, commands, config, execution).await;
@@ -265,6 +269,10 @@ pub(super) async fn finish_lifecycle_failure(
             "failed descriptor lifecycle hook is absent",
         ))
     })?;
+    if stop_outlived_its_generation(&execution.machine, &lifecycle) {
+        respond_lifecycle(Some(lifecycle), ResponseCode::Ok, None);
+        return Ok(());
+    }
     let generation = lifecycle.generation;
     let reload = lifecycle.kind == LifecycleHookKind::Reload;
     let ended = execution
@@ -304,6 +312,20 @@ pub(super) async fn finish_lifecycle_failure(
             }
             _ => None,
         };
+        if lifecycle.resume_paused {
+            execution.machine.child_paused(generation)?;
+        }
+        // Nobody is told that a TERM or INT failed, so it stays in force and
+        // the hook is tried again, at the same bounded pace.
+        if lifecycle.command.is_none() && lifecycle.after == Some(StopCompletion::Halt) {
+            crate::diagnostic::report(format_args!(
+                "immortal supervisor: {message}; the shutdown tries again in {} s",
+                SERVICE_STOP_GRACE.as_secs()
+            ));
+            execution.shutdown_requested = true;
+            execution.shutdown_retry = Some(TokioInstant::now() + SERVICE_STOP_GRACE);
+            execution.deadline = None;
+        }
     }
     respond_lifecycle(Some(lifecycle), ResponseCode::Internal, Some(message));
     finish_descriptor_generation(
@@ -320,14 +342,44 @@ pub(super) async fn finish_lifecycle_failure(
     Ok(())
 }
 
+/// Whether a stop hook still runs for a generation that already ended, because
+/// its program could not be started. Its result then decides nothing.
+fn stop_outlived_its_generation(machine: &StateMachine, lifecycle: &LifecycleExecution) -> bool {
+    lifecycle.kind == LifecycleHookKind::Stop
+        && machine.state() != SupervisorState::Stopping(lifecycle.generation)
+}
+
+/// Carry out a stop whose generation never started while its hook was running.
+///
+/// There is no lifetime to wait for, so the stop has reached its goal and the
+/// client is answered. The hook itself is kept until its reap.
+fn settle_stop_without_a_service(generation: Generation, execution: &mut ExecutionContext) {
+    let Some(lifecycle) = execution.lifecycle.as_mut().filter(|lifecycle| {
+        lifecycle.generation == generation && lifecycle.kind == LifecycleHookKind::Stop
+    }) else {
+        return;
+    };
+    if lifecycle.after.is_some() {
+        execution.pending_stop = lifecycle.after;
+    }
+    answer_lifecycle(lifecycle, ResponseCode::Ok, None);
+    if lifecycle.state == LifecycleHookState::WaitingLifetime {
+        execution.lifecycle = None;
+    }
+}
+
 pub(super) fn respond_lifecycle(
     lifecycle: Option<LifecycleExecution>,
     code: ResponseCode,
     message: Option<&str>,
 ) {
-    let Some(mut lifecycle) = lifecycle else {
-        return;
-    };
+    if let Some(mut lifecycle) = lifecycle {
+        answer_lifecycle(&mut lifecycle, code, message);
+    }
+}
+
+/// Answer the client that asked for a hook, unless it was answered before.
+fn answer_lifecycle(lifecycle: &mut LifecycleExecution, code: ResponseCode, message: Option<&str>) {
     let (Some(command), Some(mut response)) = (lifecycle.command.take(), lifecycle.response.take())
     else {
         return;
@@ -339,14 +391,6 @@ pub(super) fn respond_lifecycle(
     let _ = command.respond(response);
 }
 
-/// Retire a generation whose child never started.
-///
-/// Drops the descriptor lease before completion so a failed start cannot leak
-/// it into the next generation.
-///
-/// # Errors
-///
-/// Returns an error when completing the generation fails.
 /// The stage and cause a failed service spawn reported, for status.
 const fn service_spawn_detail(event: &ProcessBrokerEvent) -> Option<SpawnDetail> {
     match *event {
@@ -364,6 +408,14 @@ const fn service_spawn_detail(event: &ProcessBrokerEvent) -> Option<SpawnDetail>
     }
 }
 
+/// Retire a generation whose child never started.
+///
+/// Drops the descriptor lease before completion so a failed start cannot leak
+/// it into the next generation.
+///
+/// # Errors
+///
+/// Returns an error when completing the generation fails.
 async fn handle_service_spawn_failure(
     client: &mut ProcessBrokerClient,
     generation: Generation,
@@ -373,6 +425,7 @@ async fn handle_service_spawn_failure(
     execution: &mut ExecutionContext,
 ) -> Result<(), ExecutorError> {
     execution.descriptor = None;
+    settle_stop_without_a_service(generation, execution);
     execution.status.last_spawn_failure = detail;
     complete_generation(
         client,
@@ -637,6 +690,7 @@ pub(super) async fn handle_readiness_failure(
                 kind: LifecycleHookKind::Stop,
                 previous_desired,
                 response: None,
+                resume_paused: false,
                 resume_ready: false,
             },
         )

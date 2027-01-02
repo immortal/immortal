@@ -39,7 +39,7 @@ impl Display for DaemonStage {
             Self::SecondFork => "second fork",
             Self::CurrentDirectory => "working-directory change",
             Self::Descriptors => "descriptor setup",
-            Self::Initialization => "daemon initialization",
+            Self::Initialization => "initialization",
             Self::Handshake => "startup handshake",
             Self::SignalState => "signal-state reset",
         })

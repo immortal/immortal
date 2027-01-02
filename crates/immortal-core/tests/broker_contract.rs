@@ -15,9 +15,9 @@ use std::{
 
 use immortal_core::{
     process::{
-        BrokerSignalScope, BrokerTaskId, ChildEvent, ProcessBrokerEvent, ProcessCommand,
-        ProcessCredentials, ProcessEnvironment, ProcessSignal, ReadinessFailure, SpawnFailure,
-        SpawnStage, SupplementaryGroups, start_process_broker,
+        BrokerSignalScope, BrokerTaskId, ChildEvent, ProcessBrokerClient, ProcessBrokerEvent,
+        ProcessCommand, ProcessCredentials, ProcessEnvironment, ProcessSignal, ReadinessFailure,
+        SpawnFailure, SpawnStage, SupplementaryGroups, start_process_broker,
     },
     supervisor::Generation,
 };
@@ -32,6 +32,97 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// frame, large enough that its payload cannot arrive in a single socket write.
 const LARGE_FRAME_VARIABLES: usize = 256;
 const LARGE_FRAME_VARIABLE_BYTES: usize = 512;
+
+/// A token written by a service that exits at once must not be lost or arrive
+/// behind the exit, which then looks like one before readiness.
+///
+/// Which of the two the broker sees first is a race, so it is run repeatedly.
+async fn prove_readiness_precedes_an_immediate_exit(
+    client: &mut ProcessBrokerClient,
+) -> Result<(), Box<dyn Error>> {
+    for value in 1_000..1_050 {
+        let brief = generation(value)?;
+        let mut command = ProcessCommand::new("/bin/sh");
+        command
+            .argument("-c")
+            .argument("eval \"printf 'READY\\n' >&$IMMORTAL_READY_FD\"");
+        client
+            .spawn_with_readiness(brief, command, STARTUP_TIMEOUT, EVENT_TIMEOUT)
+            .await?;
+        assert_started(client.next_event().await?, brief)?;
+        match tokio::time::timeout(EVENT_TIMEOUT, client.next_event()).await?? {
+            ProcessBrokerEvent::GenerationReady { generation } if generation == brief => {}
+            event => return Err(format!("readiness was lost or late: {event:?}").into()),
+        }
+        let exited = tokio::time::timeout(EVENT_TIMEOUT, client.next_event()).await??;
+        assert_child_exit(exited, brief, 0)?;
+    }
+    Ok(())
+}
+
+/// Regression: of two services that ended together, the token of the second was
+/// dropped while the first was waited for.
+///
+/// Both children have ended before the stopped broker continues, so it finds
+/// them in one reap.
+async fn prove_readiness_of_services_that_end_together(
+    client: &mut ProcessBrokerClient,
+    broker: &mut BrokerGuard,
+) -> Result<(), Box<dyn Error>> {
+    let gate = DescendantMarker::new();
+    let mut children = Vec::new();
+    for value in [1_901, 1_902] {
+        let mut command = ProcessCommand::new("/bin/sh");
+        command
+            .argument("-c")
+            .argument(
+                "while [ ! -e \"$1\" ]; do sleep 0.02; done; eval \"printf 'READY\\n' >&$IMMORTAL_READY_FD\"",
+            )
+            .argument("sh")
+            .argument(gate.path());
+        client
+            .spawn_with_readiness(generation(value)?, command, STARTUP_TIMEOUT, EVENT_TIMEOUT)
+            .await?;
+        match tokio::time::timeout(EVENT_TIMEOUT, client.next_event()).await?? {
+            ProcessBrokerEvent::Started { process, .. } => children.push(process.to_string()),
+            event => return Err(format!("expected a start, received {event:?}").into()),
+        }
+    }
+    broker.signal(ProcessSignal::Stop)?;
+    fs::write(gate.path(), "")?;
+    let ended = tokio::time::timeout(EVENT_TIMEOUT, async {
+        for child in &children {
+            loop {
+                let state = std::process::Command::new("ps")
+                    .args(["-o", "stat=", "-p", child])
+                    .output()?
+                    .stdout;
+                if state.trim_ascii().starts_with(b"Z") {
+                    break;
+                }
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        }
+        Ok::<(), io::Error>(())
+    })
+    .await;
+    broker.signal(ProcessSignal::Continue)?;
+    ended??;
+    let (mut ready, mut exits) = (Vec::new(), 0);
+    while exits < 2 {
+        match tokio::time::timeout(EVENT_TIMEOUT, client.next_event()).await?? {
+            ProcessBrokerEvent::GenerationReady { generation } => ready.push(generation),
+            ProcessBrokerEvent::Child { generation, event } if event.is_terminal() => {
+                if !ready.contains(&generation) {
+                    return Err(format!("{generation:?} ended before it was told ready").into());
+                }
+                exits += 1;
+            }
+            event => return Err(format!("unexpected event {event:?}").into()),
+        }
+    }
+    Ok(())
+}
 
 #[allow(clippy::too_many_lines)]
 fn main() -> Result<(), Box<dyn Error>> {
@@ -141,6 +232,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         let exited = tokio::time::timeout(EVENT_TIMEOUT, client.next_event()).await??;
         assert_child_exit(exited, ready, 0)?;
+
+        prove_readiness_precedes_an_immediate_exit(&mut client).await?;
+        prove_readiness_of_services_that_end_together(&mut client, &mut broker).await?;
 
         let invalid_ready = generation(5)?;
         let mut command = ProcessCommand::new("/bin/sh");

@@ -6,6 +6,9 @@
 //! process executor to perform later; no socket, signal, or process I/O occurs
 //! here, so malformed or conflicting requests are rejected before side effects.
 
+#[cfg(test)]
+mod tests;
+
 use crate::{
     status::StatusSnapshot,
     supervisor::{DesiredState, Generation, StateMachine, SupervisorState},
@@ -205,10 +208,7 @@ fn start_effect(state: SupervisorState) -> ControlEffect {
 fn stop_effect(state: SupervisorState, after: StopCompletion) -> ControlEffect {
     state.live_generation().map_or_else(
         || {
-            if matches!(
-                state,
-                SupervisorState::WaitingCondition | SupervisorState::Backoff { .. }
-            ) {
+            if state.awaits_start() {
                 ControlEffect::CancelPending { start: false }
             } else {
                 ControlEffect::None

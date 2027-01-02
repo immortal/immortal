@@ -8,8 +8,9 @@
 //!    [`SHUTDOWN_KILL_WAIT`], until no workload process is owned. A descriptor
 //!    group whose launcher was reaped is left for its stop command.
 //! 2. If exactly one descriptor-tracked generation remains and a
-//!    [`BrokerLifetimePlan`] was configured, run its stop command. A hook which
-//!    overruns its stop timeout is killed the same way and its group retired.
+//!    [`BrokerLifetimePlan`] was configured, run its stop command in a guarded
+//!    group of its own. A hook which overruns its stop timeout is killed, and
+//!    whatever a finished one left in its group is killed with its reap.
 //! 3. Wait for the tracked generation's lifetime descriptor to close. That
 //!    completes the generation, which retires its group without a signal: a
 //!    member which closed the descriptor may still be exiting. A hook overrun
@@ -39,15 +40,16 @@ use tokio::time::{Instant, timeout_at};
 use crate::supervisor::Generation;
 
 use super::error::ProcessBrokerError;
-use super::reap::{
-    GroupPin, collect_child_events, has_workload_processes, kill_every_group, kill_live_group,
-};
+use super::reap::{collect_child_events, has_workload_processes, kill_every_group};
 use super::runtime::record_lifetime_observation;
 use super::settle::{POLL_START, wait_for_change};
 use super::shutdown::{SHUTDOWN_GRACE, SHUTDOWN_KILL_WAIT};
-use super::spawn_process;
-use super::state::{BrokerOwnedProcess, BrokerRuntimeState, LifetimeObservation, LifetimeState};
+use super::spawn::spawn_guarded_hook;
+use super::state::{BrokerRuntimeState, LifetimeObservation, LifetimeState};
 use super::types::BrokerLifetimePlan;
+
+/// Names the stop hook among the broker's processes. No supervisor counts this far.
+const HOOK_GENERATION: Generation = Generation::from_protocol(u64::MAX);
 
 /// A descriptor-tracked generation paired with the plan for cleaning it up
 /// after the supervisor connection is lost.
@@ -172,51 +174,22 @@ async fn run_supervisor_loss_hook(
         stop_timeout,
         lifetime_timeout,
     } = plan;
-    let hook = match spawn_process(stop, SHUTDOWN_GRACE) {
-        Ok(hook) => {
-            state
-                .processes
-                .insert(hook.process(), BrokerOwnedProcess::Generation(generation));
-            Some(hook)
-        }
-        Err(error) => {
-            if let Some(process) = error.cleanup_pending() {
-                state
-                    .processes
-                    .insert(process, BrokerOwnedProcess::Generation(generation));
-            }
-            None
-        }
-    };
+    // Like any task, the hook has a guarded group of its own, and its reap
+    // kills whatever it left behind there.
+    let started = spawn_guarded_hook(HOOK_GENERATION, stop, SHUTDOWN_GRACE, state)?;
     let deadline = Instant::now() + stop_timeout;
     let hook_finished =
         reap_without_events(deadline, child_signal, state, workloads_reaped).await?;
-    if let Some(hook) = hook
-        && !hook_finished
-    {
-        // The overrunning hook still pins its group unless it was reaped while
-        // another owned process kept the wait open; then the group is awaited.
-        // No generation can register during supervisor-loss cleanup, so no
-        // other generation can have reused the hook's group ID. The hook has
-        // no guard, so membership plus its unreaped PID == PGID is required.
+    if started && !hook_finished {
+        // Nothing else has a live child here: every other group was killed
+        // before, and the tracked service has lost its launcher.
         let deadline = Instant::now() + SHUTDOWN_KILL_WAIT;
         state.signal_deadline = Some(deadline.into_std());
-        if state.processes.contains_key(&hook.process()) {
-            let pin = GroupPin {
-                armed: false,
-                reused: false,
-            };
-            let _ = kill_live_group(
-                hook.process(),
-                hook.group(),
-                pin,
-                None,
-                &mut state.retiring,
-                state.signal_deadline,
-            );
-        } else {
-            state.retiring.retire(hook.group());
-        }
+        kill_every_group(
+            &state.generations,
+            &mut state.retiring,
+            state.signal_deadline,
+        );
         if !reap_without_events(deadline, child_signal, state, workloads_reaped).await? {
             return Ok(false);
         }

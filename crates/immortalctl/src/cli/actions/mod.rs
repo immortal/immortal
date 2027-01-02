@@ -17,7 +17,6 @@ use immortal_core::{
     control::{Operation, Signal, SignalScope, TransportError},
     exit::ExitClass,
     runtime::RuntimeRootError,
-    status::ServiceState,
 };
 
 pub mod exit;
@@ -69,6 +68,17 @@ pub enum RuntimeDiscovery {
     Custom(PathBuf),
 }
 
+/// When the table is colored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColorMode {
+    /// On a terminal, unless `NO_COLOR` is set.
+    Auto,
+    /// Always, also into a pipe.
+    Always,
+    /// Never.
+    Never,
+}
+
 /// Inputs shared by every control operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ControlAction {
@@ -76,6 +86,8 @@ pub struct ControlAction {
     pub discovery: RuntimeDiscovery,
     /// Output representation.
     pub output: OutputFormat,
+    /// When to color the table.
+    pub color: ColorMode,
     /// Omit the table header.
     pub no_header: bool,
     /// Hard lifecycle completion deadline.
@@ -133,6 +145,8 @@ pub enum ActionError {
     RuntimeInitialization(io::Error),
     /// Runtime root is absent or unsafe.
     Runtime(RuntimeRootError),
+    /// No supervisor was found for an operation on all of them.
+    NothingSupervised,
     /// Requested service was not safely discovered.
     ServiceNotFound(String),
     /// A service name exists in more than one selected runtime scope.
@@ -145,8 +159,6 @@ pub enum ActionError {
     ConnectTimeout,
     /// Lifecycle did not reach its requested terminal state before the deadline.
     LifecycleTimeout,
-    /// The supervisor settled where the requested lifecycle goal is unreachable.
-    LifecycleAbandoned(ServiceState),
     /// A successful status response omitted its typed payload.
     StatusUnavailable,
     /// Framed request or response failed.
@@ -169,8 +181,12 @@ impl Display for ActionError {
             }
             Self::Runtime(error) => Display::fmt(error, formatter),
             Self::ServiceNotFound(service) => {
-                write!(formatter, "service `{service}` was not safely discovered")
+                write!(
+                    formatter,
+                    "no supervisor of a service `{service}` was found"
+                )
             }
+            Self::NothingSupervised => formatter.write_str("no supervisor was found"),
             Self::AmbiguousService(service) => write!(
                 formatter,
                 "service `{service}` exists in multiple scopes; select --runtime-scope system or --runtime-scope user"
@@ -179,11 +195,6 @@ impl Display for ActionError {
             Self::Connect(error) => write!(formatter, "unable to connect to supervisor: {error}"),
             Self::ConnectTimeout => formatter.write_str("supervisor connect deadline exceeded"),
             Self::LifecycleTimeout => formatter.write_str("lifecycle completion deadline exceeded"),
-            Self::LifecycleAbandoned(state) => write!(
-                formatter,
-                "supervisor settled in `{}`; the requested lifecycle goal is unreachable",
-                state.name()
-            ),
             Self::StatusUnavailable => {
                 formatter.write_str("supervisor omitted the typed status payload")
             }
@@ -193,7 +204,7 @@ impl Display for ActionError {
             Self::Remote(class) => {
                 write!(
                     formatter,
-                    "supervisor rejected the operation ({})",
+                    "the operation did not succeed ({})",
                     class.value()
                 )
             }
@@ -211,12 +222,12 @@ impl Error for ActionError {
             }
             Self::Transport(error) => Some(error),
             Self::Json(error) => Some(error),
-            Self::ServiceNotFound(_)
+            Self::NothingSupervised
+            | Self::ServiceNotFound(_)
             | Self::AmbiguousService(_)
             | Self::ServiceLimit
             | Self::ConnectTimeout
             | Self::LifecycleTimeout
-            | Self::LifecycleAbandoned(_)
             | Self::StatusUnavailable
             | Self::Remote(_)
             | Self::PartialFailure => None,
@@ -243,8 +254,7 @@ impl ActionError {
         match self {
             Self::RuntimeInitialization(_) | Self::Json(_) => ExitClass::Software,
             Self::Runtime(_) => ExitClass::Configuration,
-            Self::ServiceNotFound(_) => ExitClass::NotFound,
-            Self::LifecycleAbandoned(_) => ExitClass::Unavailable,
+            Self::NothingSupervised | Self::ServiceNotFound(_) => ExitClass::NotFound,
             Self::AmbiguousService(_) | Self::ServiceLimit => ExitClass::Data,
             Self::Connect(error) => match error.kind() {
                 io::ErrorKind::PermissionDenied => ExitClass::Permission,

@@ -12,6 +12,18 @@ does not read its configuration.
   to convert each one and check it before you switch.
 - `immortalctl` and `immortal` use a new control protocol. Install all four
   binaries together, and stop every old supervisor before you start a new one.
+- `immortaldir` ignores `exit_when_done`: a job it starts runs once, and its
+  supervisor stays until the definition is removed or the host reboots.
+- `immortalctl exit` is refused while the service is stopping, and a halt or TERM
+  can no longer be taken back by a later `stop` or `restart`.
+- A wrong command line exits with `64` in all four programs, a missing
+  `--config` file with `66`, and an unknown account or program with `78`.
+- Log files are written as the service's `user`, which needs write access to
+  their directory.
+- One `immortaldir` at a time may manage a runtime directory; a second one exits
+  with `75`.
+- One argument or environment entry may hold at most 131071 bytes, which is what
+  Linux can execute.
 - Quoted numbers and booleans are rejected where the schema expects a number or
   a boolean.
 

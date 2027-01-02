@@ -11,7 +11,7 @@ use std::{io, time::Duration};
 use tokio::time::Instant as TokioInstant;
 
 use super::{
-    AuxiliaryExecution, BROKER_EVENT_TIMEOUT, BrokerLoggerId, CHILD_STARTUP_TIMEOUT,
+    AuxiliaryExecution, BROKER_EVENT_TIMEOUT, BrokerLoggerId, CHILD_STARTUP_TIMEOUT, DesiredState,
     ExecutionContext, ExecutorError, FailureReason, LOGGER_DRAIN_GRACE, LOGGER_PREPARE_GRACE,
     LOGGER_STOP_GRACE, LoggerExecution, LoggerExecutionState, LoggerRestartConfig,
     LoggerShutdownState, LoggerShutdownTier, LoggerStatus, ProcessBrokerClient, ProcessId,
@@ -35,6 +35,16 @@ pub(super) async fn fail_childless_start_on_logger_exhaustion(
     }
     match execution.machine.state() {
         SupervisorState::Initializing => execution.machine.initialized()?,
+        // A service that was stopped, or has finished, needs no logger now.
+        // Its state is the record of that, which a failure would replace.
+        SupervisorState::Down
+            if !matches!(
+                execution.machine.desired(),
+                DesiredState::Up | DesiredState::Once
+            ) =>
+        {
+            return Ok(false);
+        }
         SupervisorState::Down => {}
         SupervisorState::WaitingCondition | SupervisorState::Backoff { .. } => {
             if !execution.auxiliary.is_idle() {
@@ -76,16 +86,20 @@ pub(super) async fn advance_logger_shutdown(
         return Ok(true);
     }
     if execution.logger_shutdown == LoggerShutdownState::Running {
+        // A logger that waits to be retried gets one last start at once: its
+        // pipe may hold output nobody else will read. If that start fails too,
+        // it is down for good, since nothing restarts a logger from here on.
+        for logger in &mut execution.loggers {
+            if matches!(logger.state, LoggerExecutionState::Backoff { .. }) {
+                logger.state = LoggerExecutionState::Down;
+            }
+        }
+        start_down_loggers(client, execution).await?;
         execution.logger_shutdown = LoggerShutdownState::Preparing {
             deadline: TokioInstant::now() + LOGGER_PREPARE_GRACE,
         };
         for logger in &mut execution.loggers {
-            if matches!(
-                logger.state,
-                LoggerExecutionState::Down
-                    | LoggerExecutionState::Backoff { .. }
-                    | LoggerExecutionState::Failed
-            ) {
+            if matches!(logger.state, LoggerExecutionState::Failed) {
                 logger.state = LoggerExecutionState::Down;
             }
         }
