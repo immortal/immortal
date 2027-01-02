@@ -7,18 +7,16 @@
 //! Descriptor-tracked services route stop and HUP through lifecycle hooks rather
 //! than raw process signals.
 
-use std::{io, time::Duration};
-
 use tokio::time::Instant as TokioInstant;
 
+use super::lifecycle::{LifecycleHookRequest, begin_lifecycle_hook};
 use super::{
-    BROKER_EVENT_TIMEOUT, BrokerSignalScope, CHILD_STARTUP_TIMEOUT, ControlCommand, ControlEffect,
-    DesiredState, ExecutionContext, ExecutorError, Generation, LifecycleExecution,
-    LifecycleHookKind, LifecycleHookState, LoggerExecutionState, Operation, PendingDetach,
-    PendingSignal, PreparedExecution, ProcessBrokerClient, ProcessCommand, ProcessMode,
-    ProcessSignal, Response, ResponseCode, SERVICE_STOP_GRACE, ServiceConfig, Signal, SignalScope,
-    StopCompletion, SupervisorState, TransitionError, allocate_task, cancel_auxiliary,
-    decide_request, ending, start_down_loggers, status_message,
+    BrokerSignalScope, ControlCommand, ControlEffect, DesiredState, ExecutionContext,
+    ExecutorError, Generation, LifecycleHookKind, LoggerExecutionState, Operation, PendingDetach,
+    PendingSignal, PreparedExecution, ProcessBrokerClient, ProcessMode, ProcessSignal, Response,
+    ResponseCode, SERVICE_STOP_GRACE, ServiceConfig, Signal, SignalScope, StopCompletion,
+    SupervisorState, TransitionError, cancel_auxiliary, decide_request, ending, start_down_loggers,
+    status_message,
 };
 use crate::reconcile::is_managed;
 
@@ -314,73 +312,6 @@ pub(super) async fn apply_descriptor_control(
     };
     begin_lifecycle_hook(client, template, config, execution, request).await?;
     Ok(None)
-}
-
-pub(super) struct LifecycleHookRequest {
-    pub(super) after: Option<StopCompletion>,
-    pub(super) command: Option<ControlCommand>,
-    pub(super) generation: Generation,
-    pub(super) kind: LifecycleHookKind,
-    pub(super) previous_desired: DesiredState,
-    pub(super) response: Option<Response>,
-    pub(super) resume_paused: bool,
-    pub(super) resume_ready: bool,
-}
-
-pub(super) async fn begin_lifecycle_hook(
-    client: &mut ProcessBrokerClient,
-    template: Option<&ProcessCommand>,
-    config: &ServiceConfig,
-    execution: &mut ExecutionContext,
-    request: LifecycleHookRequest,
-) -> Result<(), ExecutorError> {
-    if execution.lifecycle.is_some() {
-        return Err(ExecutorError::OperatingSystem(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "a descriptor lifecycle hook is already running",
-        )));
-    }
-    let tracking = config.descriptor_tracking.as_ref().ok_or_else(|| {
-        ExecutorError::OperatingSystem(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "descriptor lifecycle configuration is absent",
-        ))
-    })?;
-    let template = template.ok_or_else(|| {
-        ExecutorError::OperatingSystem(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "prepared descriptor lifecycle command is absent",
-        ))
-    })?;
-    let timeout_seconds = match request.kind {
-        LifecycleHookKind::Reload => tracking.reload.timeout_seconds,
-        LifecycleHookKind::Stop => tracking.stop.timeout_seconds,
-    };
-    let task = allocate_task(execution)?;
-    client
-        .spawn_task(task, template.clone(), CHILD_STARTUP_TIMEOUT)
-        .await?;
-    execution.lifecycle = Some(LifecycleExecution {
-        after: request.after,
-        command: request.command,
-        deadline: Some(TokioInstant::now() + CHILD_STARTUP_TIMEOUT + BROKER_EVENT_TIMEOUT),
-        generation: request.generation,
-        kind: request.kind,
-        previous_desired: request.previous_desired,
-        response: request.response,
-        resume_paused: request.resume_paused,
-        resume_ready: request.resume_ready,
-        state: LifecycleHookState::Starting,
-        task,
-        timeout: Duration::from_secs(timeout_seconds),
-    });
-    // A stop hook replaces the group stop, so no generation deadline may
-    // escalate to a group kill behind its back; a reload leaves the live
-    // generation's deadline alone.
-    if request.kind == LifecycleHookKind::Stop {
-        execution.deadline = None;
-    }
-    Ok(())
 }
 
 /// Act on a TERM or INT to the supervisor: stop the service and end.
