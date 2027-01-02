@@ -31,10 +31,7 @@ pub(super) fn prepare_execution(
 /// Returns an error for an unusable account or PID file, an executable that is
 /// not in `PATH`, or a command too large to be started.
 pub fn check_commands(config: &ServiceConfig) -> io::Result<()> {
-    validate_pid_files(config)?;
-    let execution = prepare_processes(config)?;
-    let (logging, _loggers) = prepare_logging(config, &execution.service)?;
-    check_sizes(&execution, &logging)
+    prepare_commands(config).map(drop)
 }
 
 /// Check that the programs of `config` are there, before a running supervisor is
@@ -50,25 +47,18 @@ pub fn check_commands(config: &ServiceConfig) -> io::Result<()> {
 /// Returns the failures of [`check_commands`], or the program which is missing or
 /// not executable.
 pub fn check_replacement(config: &ServiceConfig) -> io::Result<()> {
-    check_commands(config)?;
-    let execution = prepare_processes(config)?;
-    let (logging, _loggers) = prepare_logging(config, &execution.service)?;
+    let PreparedLaunch {
+        execution, logging, ..
+    } = prepare_commands(config)?;
     let adapters = logging
         .local_files
         .iter()
         .filter(|_| config.logging.file_adapter.is_some());
-    [
-        Some(&execution.service),
-        execution.condition.as_ref(),
-        execution.post_exit.as_ref(),
-        execution.descriptor_stop.as_ref(),
-        execution.descriptor_reload.as_ref(),
-        logging.logger.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(adapters.map(|route| &route.command))
-    .try_for_each(ProcessCommand::check_program)
+    execution
+        .commands(execution.post_exit.as_ref())
+        .chain(logging.logger.as_ref())
+        .chain(adapters.map(|route| &route.command))
+        .try_for_each(ProcessCommand::check_program)
 }
 
 fn prepare_commands(config: &ServiceConfig) -> io::Result<PreparedLaunch> {
@@ -96,18 +86,11 @@ fn check_sizes(execution: &PreparedExecution, logging: &BrokerLoggingPlan) -> io
             true,
         )
     });
-    [
-        Some(&execution.service),
-        execution.condition.as_ref(),
-        post_exit.as_ref(),
-        execution.descriptor_stop.as_ref(),
-        execution.descriptor_reload.as_ref(),
-        logging.logger.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(logging.local_files.iter().map(|route| &route.command))
-    .try_for_each(ProcessCommand::check_size)
+    execution
+        .commands(post_exit.as_ref())
+        .chain(logging.logger.as_ref())
+        .chain(logging.local_files.iter().map(|route| &route.command))
+        .try_for_each(ProcessCommand::check_size)
 }
 
 fn prepare_processes(config: &ServiceConfig) -> io::Result<PreparedExecution> {
@@ -153,6 +136,25 @@ pub(super) struct PreparedExecution {
     pub(super) descriptor_stop: Option<ProcessCommand>,
     pub(super) post_exit: Option<ProcessCommand>,
     pub(super) service: ProcessCommand,
+}
+
+impl PreparedExecution {
+    /// The service and each command run around it, with `post_exit` in the
+    /// place of the hook: one caller checks it as it is run, with its variables.
+    fn commands<'a>(
+        &'a self,
+        post_exit: Option<&'a ProcessCommand>,
+    ) -> impl Iterator<Item = &'a ProcessCommand> {
+        [
+            Some(&self.service),
+            self.condition.as_ref(),
+            post_exit,
+            self.descriptor_stop.as_ref(),
+            self.descriptor_reload.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 pub(super) fn prepare_logging(

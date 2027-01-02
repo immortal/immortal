@@ -58,15 +58,13 @@ pub(super) fn validate(config: &ServiceConfig) -> Result<(), ConfigError> {
     {
         errors.push("restart.limits.burst values must be greater than zero".to_owned());
     }
-    if config.readiness.timeout_seconds == 0 {
-        errors.push("readiness.timeout_seconds must be greater than zero".to_owned());
-    } else if config.readiness.timeout_seconds > MAX_OPERATION_SECONDS {
-        errors.push(format!(
-            "readiness.timeout_seconds must not exceed {MAX_OPERATION_SECONDS}"
-        ));
-    }
-    if let Some(hook) = &config.start_condition {
-        validate_start_condition(hook, &mut errors);
+    validate_timeout(
+        config.readiness.timeout_seconds,
+        "readiness.timeout_seconds",
+        &mut errors,
+    );
+    if let Some(condition) = &config.start_condition {
+        validate_start_condition(condition, &mut errors);
     }
     if let Some(hook) = &config.post_exit {
         validate_hook(hook, "post_exit", &mut errors);
@@ -83,16 +81,11 @@ pub(super) fn validate(config: &ServiceConfig) -> Result<(), ConfigError> {
         (ProcessMode::DescriptorTracking, Some(tracking)) => {
             validate_hook(&tracking.stop, "descriptor_tracking.stop", &mut errors);
             validate_hook(&tracking.reload, "descriptor_tracking.reload", &mut errors);
-            if tracking.lifetime_timeout_seconds == 0 {
-                errors.push(
-                    "descriptor_tracking.lifetime_timeout_seconds must be greater than zero"
-                        .to_owned(),
-                );
-            } else if tracking.lifetime_timeout_seconds > MAX_OPERATION_SECONDS {
-                errors.push(format!(
-                    "descriptor_tracking.lifetime_timeout_seconds must not exceed {MAX_OPERATION_SECONDS}"
-                ));
-            }
+            validate_timeout(
+                tracking.lifetime_timeout_seconds,
+                "descriptor_tracking.lifetime_timeout_seconds",
+                &mut errors,
+            );
         }
         (ProcessMode::DescriptorTracking, None) => errors.push(
             "descriptor-tracking process mode requires descriptor_tracking stop and reload hooks"
@@ -178,43 +171,33 @@ fn validate_backoff(backoff: &BackoffConfig, path: &str, errors: &mut Vec<String
 
 fn validate_hook(hook: &CommandHook, path: &str, errors: &mut Vec<String>) {
     validate_argv(&hook.command, &format!("{path}.command"), errors);
-    if hook.timeout_seconds == 0 {
-        errors.push(format!("{path}.timeout_seconds must be greater than zero"));
-    } else if hook.timeout_seconds > MAX_OPERATION_SECONDS {
-        errors.push(format!(
-            "{path}.timeout_seconds must not exceed {MAX_OPERATION_SECONDS}"
-        ));
-    }
+    validate_timeout(
+        hook.timeout_seconds,
+        &format!("{path}.timeout_seconds"),
+        errors,
+    );
 }
 
 fn validate_start_condition(condition: &StartConditionConfig, errors: &mut Vec<String>) {
     validate_argv(&condition.command, "start_condition.command", errors);
-    if condition.timeout_seconds == 0 {
-        errors.push("start_condition.timeout_seconds must be greater than zero".to_owned());
-    } else if condition.timeout_seconds > MAX_OPERATION_SECONDS {
-        errors.push(format!(
-            "start_condition.timeout_seconds must not exceed {MAX_OPERATION_SECONDS}"
-        ));
-    }
-    let backoff = &condition.backoff;
-    if backoff.initial_seconds == 0 {
-        errors.push("start_condition.backoff.initial_seconds must be greater than zero".to_owned());
-    }
-    if backoff.max_seconds < backoff.initial_seconds {
-        errors.push(
-            "start_condition.backoff.max_seconds must be at least initial_seconds".to_owned(),
-        );
-    }
-    if backoff.max_seconds > MAX_SCHEDULE_SECONDS {
-        errors.push(format!(
-            "start_condition.backoff.max_seconds must not exceed {MAX_SCHEDULE_SECONDS}"
-        ));
-    }
-    if backoff.multiplier == 0 {
-        errors.push("start_condition.backoff.multiplier must be at least one".to_owned());
-    }
-    if backoff.jitter_percent > 100 {
-        errors.push("start_condition.backoff.jitter_percent must not exceed 100".to_owned());
+    validate_timeout(
+        condition.timeout_seconds,
+        "start_condition.timeout_seconds",
+        errors,
+    );
+    validate_backoff(
+        &BackoffConfig::from(&condition.backoff),
+        "start_condition.backoff",
+        errors,
+    );
+}
+
+/// Bound how long one operation may take.
+fn validate_timeout(seconds: u64, path: &str, errors: &mut Vec<String>) {
+    if seconds == 0 {
+        errors.push(format!("{path} must be greater than zero"));
+    } else if seconds > MAX_OPERATION_SECONDS {
+        errors.push(format!("{path} must not exceed {MAX_OPERATION_SECONDS}"));
     }
 }
 

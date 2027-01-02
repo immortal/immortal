@@ -280,6 +280,19 @@ impl Default for ConditionBackoffConfig {
     }
 }
 
+/// The same policy for a condition, which has no run that could reset it.
+impl From<&ConditionBackoffConfig> for BackoffConfig {
+    fn from(backoff: &ConditionBackoffConfig) -> Self {
+        Self {
+            initial_seconds: backoff.initial_seconds,
+            max_seconds: backoff.max_seconds,
+            multiplier: backoff.multiplier,
+            jitter_percent: backoff.jitter_percent,
+            reset_after_seconds: 0,
+        }
+    }
+}
+
 /// Portable argv condition evaluated before allocating a service attempt.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

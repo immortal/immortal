@@ -51,12 +51,8 @@ impl ConditionTracker {
     pub fn failed(&mut self, condition: &StartConditionConfig) -> ConditionRetry {
         self.failure_streak = self.failure_streak.saturating_add(1);
         ConditionRetry {
-            base_delay_seconds: backoff_seconds(
-                self.failure_streak,
-                condition.backoff.initial_seconds,
-                condition.backoff.multiplier,
-                condition.backoff.max_seconds,
-            ),
+            base_delay_seconds: BackoffConfig::from(&condition.backoff)
+                .delay_seconds(self.failure_streak),
             jitter_percent: condition.backoff.jitter_percent,
         }
     }
@@ -225,20 +221,12 @@ impl RestartTracker {
     }
 }
 
-/// Delay before the next attempt after `streak` failures, without jitter.
-fn backoff_seconds(streak: u32, initial: u64, multiplier: u32, max: u64) -> u64 {
-    let factor = u64::from(multiplier).saturating_pow(streak.saturating_sub(1));
-    initial.saturating_mul(factor).min(max)
-}
-
 impl BackoffConfig {
     /// Delay before the next attempt after `streak` failures, without jitter.
     pub(crate) fn delay_seconds(&self, streak: u32) -> u64 {
-        backoff_seconds(
-            streak,
-            self.initial_seconds,
-            self.multiplier,
-            self.max_seconds,
-        )
+        let factor = u64::from(self.multiplier).saturating_pow(streak.saturating_sub(1));
+        self.initial_seconds
+            .saturating_mul(factor)
+            .min(self.max_seconds)
     }
 }

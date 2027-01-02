@@ -306,6 +306,7 @@ async fn a_termination_after_a_failed_detach_stops_an_ordinary_service()
     let mut fixture = Fixture::new()?;
     let generation = fixture.notify_generation()?;
     fixture.execution.loggers.clear();
+    fixture.execution.stop_kill_sent = true;
     let _response = request(&mut fixture, Operation::Exit).await?;
     let prepared = prepare_execution(&fixture.config, true)?;
     begin_termination(
@@ -337,6 +338,10 @@ async fn a_termination_after_a_failed_detach_stops_an_ordinary_service()
     );
     assert_eq!(fixture.execution.machine.desired(), DesiredState::Halt);
     assert_eq!(fixture.execution.pending_stop, Some(StopCompletion::Halt));
+    assert!(
+        !fixture.execution.stop_kill_sent,
+        "each stop may kill the group once its own grace has passed"
+    );
     Ok(())
 }
 
