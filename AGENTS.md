@@ -6,13 +6,13 @@ ensure every change remains reviewable.
 
 ## Start here
 
-Immortal is a Rust project. Three long-lived branches carry it, always moving
-forward by fast-forward, never by force:
+Immortal is a Rust project. Three long-lived branches carry it. `develop` and
+`main` only ever move forward, never by force:
 
 | Branch | Role |
 |---|---|
-| `sandbox` | Day-to-day work and release preparation |
-| `develop` | Commits that passed CI on `sandbox`; releases are built from it |
+| `sandbox` | The maintainer's day-to-day work and release preparation |
+| `develop` | Base of every contribution and pull request; releases are built from it |
 | `main` | Released commits only; created by the first release |
 
 `master` holds the retired Go implementation as a read-only reference. It stays
@@ -20,9 +20,18 @@ the default branch until the first release replaces it with `main`.
 
 - Follow this contract strictly. If a request conflicts with it, explain the
   conflict and propose a compliant alternative.
-- Commit to `sandbox`. Move `develop` only by fast-forward to a commit whose CI
-  passed on `sandbox`, and only with the maintainer's authorization.
-- Never rewrite, delete, or force-push `sandbox`, `develop`, or `main`.
+- Contributors branch from `develop` and open pull requests, as Dependabot does,
+  into `develop`. Only the maintainer merges them, once **CI OK** has passed.
+- Maintainer and agent work is committed to `sandbox`. Apart from merged pull
+  requests, move `develop` only by fast-forward to a commit whose CI passed on
+  `sandbox`, and only with the maintainer's authorization.
+- `sandbox` may be rewritten and force-pushed: to squash and tidy its commits
+  before they reach `develop`, and to rebase it onto `develop` after a pull
+  request is merged. Use `--force-with-lease`, rewrite only commits that are not in
+  `develop`, and lose no change. Leave the commit in `validation/CANDIDATE` and
+  those before it alone while evidence is collected for it.
+- Never rewrite or force-push `develop` or `main`, and never delete any of the
+  three.
 - Never modify, merge, rebase, delete, or force-push `master`.
 - Do not restore old Go code or the previous Rust prototype into this branch.
 - Keep diffs focused. Do not rename, reorder, refactor, or clean up unrelated

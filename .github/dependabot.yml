@@ -1,13 +1,29 @@
 ---
 version: 2
+# Updates are proposed as pull requests into develop, the base of every
+# contribution. Dependabot reads this file from the default branch only.
 updates:
   - package-ecosystem: cargo
     directory: /
+    target-branch: develop
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+
+  # Action updates arrive as one weekly pull request.
   - package-ecosystem: github-actions
     directory: /
+    target-branch: develop
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 5
+    # The release actions are pinned to a commit, and a patch release alone is
+    # not worth a pull request. The next minor or major one brings the pins up
+    # to date, patches included.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-patch"]

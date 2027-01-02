@@ -563,6 +563,8 @@ selected results into documentation.
 
 ### Pull requests
 
+Pull requests go into `develop` and need:
+
 - `just ci` on a dedicated VM or in the development container, and the locked FreeBSD cross-check;
 - native Linux, macOS, and FreeBSD lifecycle jobs;
 - short bounded configuration and control fuzzing;

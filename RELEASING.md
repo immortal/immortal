@@ -16,8 +16,10 @@ GitHub CLI, and a Git signing key GitHub recognizes.
 
 ## Prepare and publish
 
-1. Commit the changes on `sandbox`, with release notes under `## Unreleased` at
-   the top of `CHANGELOG.md`. From the clean branch, run one of:
+1. [Bring `sandbox` up to date](#tidy-and-update-sandbox) with everything merged
+   into `develop`, and squash its commits into tidy ones. Commit the changes there,
+   with release notes under `## Unreleased` at the top of `CHANGELOG.md`. From the
+   clean branch, run one of:
 
    ```sh
    just bump         # 0.25.0 -> 0.25.1
@@ -47,8 +49,8 @@ GitHub CLI, and a Git signing key GitHub recognizes.
    Record the commit in `validation/CANDIDATE`, and commit the results on top of it.
    Only [documents and evidence](RELEASE.md#the-candidate-and-the-release-commit)
    may change from here on, so keep other new work off `sandbox` and `develop`, on
-   a local branch, until the release is out. Bring the final commit to `develop`
-   the same way, through **CI OK** on `sandbox`.
+   a local branch, and merge no pull request until the release is out. Bring the
+   final commit to `develop` the same way, through **CI OK** on `sandbox`.
 
 5. Run `just release`. It checks the gate, starts the
    [Release workflow](.github/workflows/release.yml) for that commit, follows it,
@@ -109,6 +111,27 @@ rehearsal makes no attestation, draft, or tag.
 
 `just release-check` tests the scripts themselves against a stand-in for GitHub.
 
+## Tidy and update sandbox
+
+`sandbox` is a workbench. Its history may be rewritten until it reaches `develop`,
+which keeps what it receives for good. This puts the work of `sandbox` on top of
+everything merged into `develop`, and lets you squash, reword, and reorder it:
+
+```sh
+git fetch origin
+git switch sandbox
+git merge --ff-only origin/sandbox
+git rebase --interactive origin/develop
+git diff --stat origin/sandbox
+git push --force-with-lease=sandbox:origin/sandbox origin sandbox
+```
+
+The diff may show only what came from `develop`: tidying changes commits, not
+files. The push replaces the old commits of `sandbox`. It is refused when someone
+has pushed there since the fetch. Do this before a commit is recorded in
+`validation/CANDIDATE`, because evidence counts for that exact commit. The rebased commits are new, so they need their own
+**CI OK**. `develop` and `main` are never changed this way.
+
 ## Branch and tag rules
 
 [`.github/rulesets.json`](.github/rulesets.json) declares the rules GitHub
@@ -116,12 +139,13 @@ enforces. They have no bypass, not even for administrators.
 
 | Applies to | Rules |
 |---|---|
-| `sandbox` | No force push or deletion |
-| `develop`, `main` | Also signed commits, linear history, and **CI OK** already passed on the commit |
+| `sandbox` | No deletion |
+| `develop`, `main` | No deletion or force push, signed commits, linear history, and **CI OK** already passed on the commit |
 | Release tags such as `0.25.0` | Never moved or deleted |
 
 Because **CI OK** must already have passed, GitHub refuses to move `develop` to a
-commit that was not tested on `sandbox` first.
+commit that was not tested, on `sandbox` or in a pull request, first. Signed
+commits and linear history leave squashing as the way to merge a pull request.
 
 `just rules-check` compares GitHub with the file and changes nothing. After a
 reviewed change to the file, a maintainer runs `just rules-apply`. In an emergency,
