@@ -176,7 +176,7 @@ src/bin/<name>.rs
 |---|---|
 | `commands` | Define Clap syntax, defaults, conflicts, and help text |
 | `dispatch` | Convert parsed matches into the typed `actions::Action` contract |
-| `actions/mod.rs` | Own `Action`, shared action inputs, and typed action errors |
+| `actions.rs` | Own `Action`, shared action inputs, and typed action errors |
 | `actions/<action>.rs` | Execute one distinct behavior with typed inputs |
 | `src/bin/<name>.rs` | Exhaustively route each action and preserve its exit class |
 | `immortal-core` | Own reusable process, protocol, logging, and supervision behavior |

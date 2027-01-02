@@ -94,8 +94,10 @@ such as `dispatch`, `errors`, `validation`, or `executor`; never create
 dumping-ground modules such as `utils`, `helpers`, `common`, or `misc`.
 
 When splitting a module, keep the original file as the module root and its
-canonical public path; do not rename it to `mod.rs`. Declare each extracted part
-as a private child module and re-export the exact prior surface through `self::`
+canonical public path: `foo.rs` with its children in `foo/`. Use `mod.rs` only
+for support code which several test binaries include, because Cargo would take
+any other file directly under `tests/` for a test. Declare each extracted part as
+a private child module and re-export the exact prior surface through `self::`
 so every public type keeps one canonical path:
 
 - `mod errors;` holds production error types, re-exported with
@@ -117,15 +119,13 @@ crates/<name>/src/
 |-- bin/
 |   `-- <name>.rs
 |-- lib.rs
+|-- cli.rs
 `-- cli/
-    |-- mod.rs
     |-- start.rs
-    |-- commands/
-    |   `-- mod.rs
-    |-- dispatch/
-    |   `-- mod.rs
+    |-- commands.rs
+    |-- dispatch.rs
+    |-- actions.rs
     `-- actions/
-        |-- mod.rs
         |-- <action>.rs
         `-- <shared_helper>.rs
 ```
@@ -150,7 +150,7 @@ src/bin/<name>.rs
 - Keep `commands`, `dispatch`, and `start` modules private. Expose only
   `actions` and the deliberate startup/completion re-exports needed by the
   separate binary target.
-- `actions/mod.rs` owns `Action`, shared action inputs, and shared typed errors.
+- `actions.rs` owns `Action`, shared action inputs, and shared typed errors.
   It declares focused action modules; do not hide binary routing in a central
   `actions::execute` match.
 - Each distinct behavior has a `snake_case` action file whose public handler

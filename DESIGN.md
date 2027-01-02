@@ -64,7 +64,7 @@ The layers have strict responsibilities:
 - `commands` contains only CLI syntax and help text.
 - `dispatch` converts untyped matches into `actions` types and reports usage
   errors; it owns no action contract.
-- `actions/mod.rs` owns shared typed contracts and errors; focused action files
+- `actions.rs` owns shared typed contracts and errors; focused action files
   coordinate individual operations without embedding OS primitives.
 - `start` initializes diagnostics and returns the dispatched action.
 - `src/bin/<name>.rs` makes the installed name visible in the source tree and
