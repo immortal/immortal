@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
-# Keep Rust files small enough to read in one go.
-#
-# A file that is over its limit today is listed in scripts/size-baseline.txt
-# with its size. It may shrink but not grow, and no other file may pass a limit.
-# `--update` rewrites the list; it refuses to raise or add an entry.
+# Keep Rust files small enough to read in one go: no file may pass its limit.
 set -euo pipefail
 
 cd "${SIZE_CHECK_ROOT:-$(dirname "${BASH_SOURCE[0]}")/..}"
-baseline=scripts/size-baseline.txt
 
 # One line for each measurement: kind, lines, limit, path.
 measure() {
@@ -36,24 +31,8 @@ measure() {
         '
 }
 
-over=$(measure | awk '$2 > $3 { print $1, $2, $4 }' | LC_ALL=C sort -k3)
-
-if [[ "${1:-}" != --update ]]; then
-    if [[ "$over" == "$(cat "$baseline")" ]]; then
-        exit 0
-    fi
-    echo "file sizes differ from $baseline (limits: 500 production, 800 test, 200 inline test lines):" >&2
-    diff <(cat "$baseline") <(printf '%s\n' "$over" | sed '/^$/d') >&2 || true
-    echo "split by responsibility what grew; record what shrank with 'just size-update'" >&2
+over=$(measure | awk '$2 > $3 { printf "%s: %d %s lines, limit %d\n", $4, $2, $1, $3 }' | LC_ALL=C sort)
+if [[ -n "$over" ]]; then
+    printf '%s\n' "$over" "split by responsibility what grew" >&2
     exit 1
 fi
-
-raised=$(awk '
-    FILENAME == ARGV[1] { known[$1 " " $3] = $2; next }
-    !(($1 " " $3) in known) || $2 > known[$1 " " $3]
-' "$baseline" <(printf '%s\n' "$over" | sed '/^$/d'))
-if [[ -n "$raised" ]]; then
-    printf 'refusing to raise a limit for:\n%s\n' "$raised" >&2
-    exit 1
-fi
-printf '%s\n' "$over" | sed '/^$/d' > "$baseline"

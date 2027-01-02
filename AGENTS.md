@@ -84,9 +84,7 @@ Keep Rust source files cohesive. `just size-check` refuses more than 500 lines
 of production code or 800 lines of tests in a file, and more than 200 lines of
 inline tests in a production file. Clippy limits a function to 100 lines. These
 are limits, not targets: a file near one usually holds more than one
-responsibility. Files that were over a limit when the check was added are listed
-in `scripts/size-baseline.txt`; they may shrink (`just size-update`), never grow,
-and nothing may be added to the list to get a change through.
+responsibility. There is no list of exceptions.
 
 Split by responsibility, not by arbitrary size, and keep related types,
 implementations, errors, and tests together. Name each module for what it owns,

@@ -112,13 +112,9 @@ lint-policy:
         exit 1; \
     fi
 
-# Refuse Rust files over their size limit, and growth of those listed as over it
+# Refuse Rust files over their size limit
 size-check:
     scripts/size-check.sh
-
-# Record files that became smaller; never raises or adds an entry
-size-update:
-    scripts/size-check.sh --update
 
 # Require every test named in TRACEABILITY.md to exist
 traceability-check:
