@@ -38,9 +38,9 @@ this summary only says what it covers.
 
 | Gate | Earlier evidence | Candidate `06adf10` |
 |---|---|---|
-| Lifecycle benchmarks and ceilings | Met at `208a99f` on Linux, with ceilings accepted for its current host, and macOS | Pending on Linux, macOS, and FreeBSD |
-| Install, boot, shutdown, upgrade, and rollback drills | Passed at `208a99f` on Linux and FreeBSD, including the ordered shutdown | Pending on Linux and FreeBSD |
-| 24-hour campaigns | Met at `208a99f` on Linux and macOS | Pending on Linux, macOS, and FreeBSD |
+| Lifecycle benchmarks and ceilings | `208a99f` benchmarked Linux, macOS, and FreeBSD. FreeBSD ceilings remain open. | Pending on Linux, macOS, and FreeBSD |
+| Install, boot, shutdown, upgrade, and rollback drills | Passed at `208a99f` on Linux and FreeBSD, including the ordered shutdown | Passed on Linux and FreeBSD |
+| 24-hour campaigns | Passed at `208a99f` on Linux, macOS, and FreeBSD | Pending on Linux, macOS, and FreeBSD |
 | Seven-day FreeBSD canary | Met at `912d90e` | Pending |
 | Process library | Met with `fork` 0.12.1 at `ee8aa20` | Checked by candidate CI |
 

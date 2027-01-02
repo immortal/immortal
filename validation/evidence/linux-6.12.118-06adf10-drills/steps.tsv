@@ -1,0 +1,14 @@
+step	status	completed_utc
+01-candidate	0	2027-01-02T15:09:09Z
+02-migration	0	2027-01-02T15:09:09Z
+03-invalid-definition	0	2027-01-02T15:09:10Z
+10-install-previous	0	2027-01-02T15:09:18Z
+12-upgrade	1	2027-01-02T15:09:22Z
+12a-restore-previous	0	2027-01-02T15:12:33Z
+12b-upgrade-stop-first	0	2027-01-02T15:12:37Z
+12c-live-reinstall	0	2027-01-02T15:12:38Z
+13-shutdown	0	2027-01-02T15:12:49Z
+14-before-reboot	0	2027-01-02T15:12:52Z
+15-after-boot	0	2027-01-02T15:13:25Z
+17-rollback	0	2027-01-02T15:13:32Z
+18-cleanup	0	2027-01-02T15:13:34Z

@@ -1,0 +1,7 @@
+commit	06adf10d510ef8937cad8419069f0468cedccab5
+platform	Linux
+kernel	6.12.118+deb13-amd64
+cpu	x86_64
+archive	immortal-0.25.0-x86_64-unknown-linux-gnu.tar.gz
+archive_sha256	c5eaa2839f4114999c0ee45ba374220ee93497df2628f24725a1a6204cd42ab8
+private_drill_log_archive_sha256	66d812900ea99cb34e0363516f7805f4101cdb4e28123888727a88b55c214134

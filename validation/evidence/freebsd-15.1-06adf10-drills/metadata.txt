@@ -1,0 +1,7 @@
+commit	06adf10d510ef8937cad8419069f0468cedccab5
+platform	FreeBSD
+kernel	15.1-RELEASE-p6
+cpu	amd64
+archive	immortal-0.25.0-x86_64-unknown-freebsd.tar.gz
+archive_sha256	c3a2de68e2af5c76c9b4f4b1031c09d96720921cc7517c71d8898bb6aa61775e
+private_drill_log_archive_sha256	ca8b8f21f4fdefc9c7d7c5426ee96c3a5e7d32d67c35ceece7b64dfa5fe3a6be

@@ -169,8 +169,24 @@ that SHA. The archive build, verification, and installation jobs passed for
 all five targets in the
 [sandbox rehearsal](https://github.com/immortal/immortal/actions/runs/53305904267).
 The [candidate metadata](validation/evidence/github-06adf10-checks/metadata.txt)
-records those run links. The real-host drills, benchmarks, campaigns, and
-FreeBSD canary are pending.
+records those run links.
+
+The real-host drills passed on Linux and FreeBSD with the verified rehearsal
+archives. The first upgrade attempt applied the live-reinstall procedure to
+the earlier Rust development build `912d90e` (`0.1.0`). Its services stayed
+ready under their original client, while the candidate client's control
+requests failed. The corrected drill restored that build, halted its services
+with its own client, then installed and started `06adf10`. Reinstalling the
+candidate archive and restarting only its manager preserved both supervisor
+and service PIDs. The ordered shutdown, services returning after reboot,
+rollback to the previous build, and cleanup all passed. The step records
+include both the failed attempt and the completed procedures.
+[Linux drill evidence](validation/evidence/linux-6.12.118-06adf10-drills/steps.tsv)
+[FreeBSD drill evidence](validation/evidence/freebsd-15.1-06adf10-drills/steps.tsv)
+
+Linux, FreeBSD, and macOS began their first benchmark groups on 2027-01-02
+from clean checkouts of the frozen revision. The completed benchmark sets,
+24-hour campaigns, and the two FreeBSD canary weeks still need review.
 
 The 2026-07-14 and 2026-07-18 reviews bind the process-containment claims to
 exact revisions:
@@ -457,8 +473,13 @@ exact revisions:
   and
   [`macos-27.2-208a99f-resource-interrupted`](validation/evidence/macos-27.2-208a99f-resource-interrupted),
   with host and user names replaced before their manifests were written, and the
-  supervisor-boundary records xz-compressed as before. The FreeBSD records follow
-  with its seven-day canary, which is still running.
+  supervisor-boundary records xz-compressed as before. FreeBSD also completed
+  both 24-hour campaigns at `208a99f`, with 615 clean workspace samples, 196
+  clean broker samples, and 509,193 clean supervisor samples. It retained 12
+  lifecycle benchmarks across three days. The FreeBSD contract canary was
+  stopped on 2027-01-02 when the new candidate was frozen. Its verified backup
+  holds 3,035 clean samples from the interrupted run. The subsequent resource
+  week remained pending.
 
 Apart from the campaigns, the canary, and the benchmarks recorded above, this
 evidence proves the repository contracts. It does not replace the comparative
