@@ -64,33 +64,6 @@ pub fn acquire_subreaper() -> io::Result<SubreaperStatus> {
     )
 }
 
-/// Report whether the current process explicitly holds the subreaper role.
-///
-/// Reflects an explicitly acquired role rather than the implicit reaping duty of
-/// PID 1. A platform or kernel without subreaper support reports `false`.
-///
-/// # Errors
-///
-/// Returns the operating-system error when the query fails for any reason other
-/// than missing subreaper support.
-pub fn is_subreaper() -> io::Result<bool> {
-    tolerate_unsupported(fork::is_subreaper(), false)
-}
-
-/// Relinquish a previously acquired subreaper role.
-///
-/// Idempotent: releasing when the role is not held, or on a platform without
-/// subreaper support, succeeds without effect. Future orphans then follow the
-/// platform's normal reparenting rules.
-///
-/// # Errors
-///
-/// Returns the operating-system error when release fails for any reason other
-/// than missing subreaper support.
-pub fn release_subreaper() -> io::Result<()> {
-    tolerate_unsupported(fork::release_subreaper(), ())
-}
-
 /// Fold "subreaping is unavailable on this platform or kernel" into the benign
 /// `unsupported` value, leaving every other operating-system failure as `Err`.
 ///

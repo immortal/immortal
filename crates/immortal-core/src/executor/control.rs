@@ -234,7 +234,7 @@ pub(super) async fn apply_standard_control(
     } = accepted;
     match effect {
         ControlEffect::None | ControlEffect::BeginStart => {}
-        ControlEffect::CancelPending { .. } => {
+        ControlEffect::CancelPending => {
             cancel_auxiliary(client, execution).await?;
             execution.machine.cancel_pending()?;
             if execution.auxiliary.is_idle() {

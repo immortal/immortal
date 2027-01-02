@@ -79,7 +79,7 @@ fn stop_selects_work_in_every_state_that_still_has_some() -> Result<(), Box<dyn 
                 after: StopCompletion::Down,
             },
             (None, SupervisorState::Down | SupervisorState::Failed(_)) => ControlEffect::None,
-            (None, _) => ControlEffect::CancelPending { start: false },
+            (None, _) => ControlEffect::CancelPending,
         };
         assert_eq!(decide(&mut machine, Operation::Stop), expected, "{state:?}");
         assert_eq!(machine.desired(), DesiredState::Down);

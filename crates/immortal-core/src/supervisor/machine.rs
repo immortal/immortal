@@ -72,16 +72,6 @@ impl StateMachine {
         Ok(())
     }
 
-    /// Construct a lifecycle with explicit initial operator intent.
-    #[must_use]
-    pub const fn new(desired: DesiredState) -> Self {
-        Self {
-            desired,
-            state: SupervisorState::Down,
-            next_generation: Generation::FIRST,
-        }
-    }
-
     /// Current operator intent.
     #[must_use]
     pub const fn desired(&self) -> DesiredState {

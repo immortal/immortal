@@ -78,5 +78,5 @@ pub use self::spawn::{
     ProcessDescriptor, SpawnError, SpawnFailure, SpawnStage, SpawnedProcess, spawn,
     spawn_with_descriptors,
 };
-pub use self::subreaper::{SubreaperStatus, acquire_subreaper, is_subreaper, release_subreaper};
+pub use self::subreaper::{SubreaperStatus, acquire_subreaper};
 pub use self::wait::{ChildEvent, reap_any_event, reap_event, wait_for_event};

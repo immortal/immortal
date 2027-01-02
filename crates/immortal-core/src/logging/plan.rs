@@ -19,13 +19,6 @@ pub enum OutputStream {
     Combined,
 }
 
-/// Backpressure behavior between a service and logger chain.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackpressurePolicy {
-    /// Block producers through normal kernel-pipe pressure; never drop silently.
-    LosslessBlock,
-}
-
 /// One separately supervised process in a logger chain.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LoggerStage {
@@ -42,8 +35,6 @@ pub struct FileRoutePlan {
     pub stream: OutputStream,
     /// Local destination and rotation policy.
     pub file: FileLogConfig,
-    /// Loss policy between processes.
-    pub backpressure: BackpressurePolicy,
 }
 
 /// Complete local-file and centralized-logger graph for one service.
@@ -79,7 +70,6 @@ impl LoggingPlan {
             Some(FileLogRoutes::Combined(file)) => local_files.push(FileRoutePlan {
                 stream: OutputStream::Combined,
                 file: file.clone(),
-                backpressure: BackpressurePolicy::LosslessBlock,
             }),
             Some(FileLogRoutes::Selected { stdout, stderr }) => {
                 if stdout.is_none() && stderr.is_none() {
@@ -89,14 +79,12 @@ impl LoggingPlan {
                     local_files.push(FileRoutePlan {
                         stream: OutputStream::Stdout,
                         file: file.clone(),
-                        backpressure: BackpressurePolicy::LosslessBlock,
                     });
                 }
                 if let Some(file) = stderr {
                     local_files.push(FileRoutePlan {
                         stream: OutputStream::Stderr,
                         file: file.clone(),
-                        backpressure: BackpressurePolicy::LosslessBlock,
                     });
                 }
             }

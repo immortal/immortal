@@ -18,11 +18,10 @@ use super::{
     DefinitionSnapshots, DependencyError, DesiredStateTracker, LaunchConcurrency,
     MAX_CONCURRENT_LAUNCHES, MAX_TRACKER_STATE_BYTES, ReconcileAction, ScanLimits, ScanProblem,
     ScanProblemKind, ScanResult, TRACKER_STATE_FILE, UnresolvableService,
-    canonical_definitions_directory, compare, dependency_plan, metadata_changed,
-    retain_last_known_good, scan_directory,
+    canonical_definitions_directory, compare, dependency_plan, metadata_changed, scan_directory,
 };
 use crate::{
-    config::{MAX_CONFIG_BYTES, parse_str},
+    config::{MAX_CONFIG_BYTES, ServiceConfig, parse_str},
     reconcile::DEFAULT_MAX_DEFINITIONS,
 };
 
@@ -405,13 +404,31 @@ fn invalid_replacement_retains_last_known_good() -> Result<(), Box<dyn Error>> {
     let directory = TestDirectory::new()?;
     let path = directory.path().join("api.yml");
     fs::write(&path, "version: 2\ncommand: [/bin/true]\n")?;
+    let mut tracker = DesiredStateTracker::new(NonZeroUsize::new(1).ok_or("invalid limit")?);
     let valid = scan_directory(directory.path(), ScanLimits::default())?;
-    let desired = retain_last_known_good(&BTreeMap::default(), &valid);
+    assert_eq!(
+        tracker.apply(&valid).get("api"),
+        Some(&ReconcileAction::Start)
+    );
     fs::write(&path, "version: 2\ncommand: []\n")?;
     let invalid = scan_directory(directory.path(), ScanLimits::default())?;
-    let retained = retain_last_known_good(&desired, &invalid);
-    assert_eq!(retained, desired);
+    assert_eq!(
+        tracker.apply(&invalid).get("api"),
+        Some(&ReconcileAction::Keep)
+    );
+    assert_eq!(
+        tracker.apply(&valid).get("api"),
+        Some(&ReconcileAction::Keep)
+    );
     Ok(())
+}
+
+/// The valid definitions of one scan.
+fn definitions(scan: &ScanResult) -> BTreeMap<String, ServiceConfig> {
+    scan.definitions
+        .iter()
+        .map(|(name, definition)| (name.clone(), definition.config.clone()))
+        .collect()
 }
 
 #[test]
@@ -579,7 +596,7 @@ fn dependency_plan_groups_independent_services() -> Result<(), Box<dyn Error>> {
         "version: 2\ncommand: [worker]\nrequires: [database]\n",
     )?;
     let scan = scan_directory(directory.path(), ScanLimits::default())?;
-    let desired = retain_last_known_good(&BTreeMap::default(), &scan);
+    let desired = definitions(&scan);
 
     let plan = dependency_plan(&desired);
     assert_eq!(
@@ -605,7 +622,7 @@ fn dependency_plan_isolates_missing_disabled_and_cyclic_services() -> Result<(),
         "version: 2\ncommand: [web]\n",
     )?;
     let scan = scan_directory(directory.path(), ScanLimits::default())?;
-    let mut desired = retain_last_known_good(&BTreeMap::default(), &scan);
+    let mut desired = definitions(&scan);
 
     // A missing requirement excludes only its dependent; `web` still starts.
     let plan = dependency_plan(&desired);
@@ -684,7 +701,7 @@ fn dependency_plan_isolates_cycles_and_self_requirements() -> Result<(), Box<dyn
         "version: 2\ncommand: [web]\n",
     )?;
     let scan = scan_directory(directory.path(), ScanLimits::default())?;
-    let mut desired = retain_last_known_good(&BTreeMap::default(), &scan);
+    let mut desired = definitions(&scan);
     let mut worker = desired
         .get("api")
         .ok_or_else(|| io::Error::other("api fixture missing"))?

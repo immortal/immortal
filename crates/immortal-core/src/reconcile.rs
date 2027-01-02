@@ -35,7 +35,7 @@ pub use self::limits::{
     DEFAULT_DELETION_CONFIRMATIONS, DEFAULT_MAX_CONCURRENT_LAUNCHES, DEFAULT_MAX_DEFINITIONS,
     LaunchConcurrency, LaunchConcurrencyError, MAX_CONCURRENT_LAUNCHES, ScanLimits,
 };
-pub use self::plan::{ReconcileAction, compare, retain_last_known_good};
+pub use self::plan::{ReconcileAction, compare};
 pub use self::scan::{
     Definition, DirectoryIdentity, ScanError, ScanProblem, ScanProblemKind, ScanResult,
     canonical_definitions_directory, scan_directory,

@@ -21,13 +21,10 @@ use super::{Operation, Request, Response, ResponseCode, Signal, SignalScope, mes
 pub enum ControlEffect {
     /// Status or an idempotent lifecycle request needs no executor work.
     None,
-    /// Begin dependency/condition evaluation and then create a generation.
+    /// Start the service. The supervision loop does it, because the goal is up.
     BeginStart,
-    /// Cancel a pending condition or backoff, optionally starting immediately.
-    CancelPending {
-        /// Start again after cancellation.
-        start: bool,
-    },
+    /// Cancel a pending condition or backoff. The loop then follows the goal.
+    CancelPending,
     /// Stop and reap the owned process group, then apply the completion action.
     StopGroup {
         /// Exact generation to stop.
@@ -192,7 +189,7 @@ fn start_effect(state: SupervisorState) -> ControlEffect {
     match state {
         SupervisorState::Down | SupervisorState::Failed(_) => ControlEffect::BeginStart,
         SupervisorState::WaitingCondition | SupervisorState::Backoff { .. } => {
-            ControlEffect::CancelPending { start: true }
+            ControlEffect::CancelPending
         }
         SupervisorState::Starting(_)
         | SupervisorState::Running(_)
@@ -209,7 +206,7 @@ fn stop_effect(state: SupervisorState, after: StopCompletion) -> ControlEffect {
     state.live_generation().map_or_else(
         || {
             if state.awaits_start() {
-                ControlEffect::CancelPending { start: false }
+                ControlEffect::CancelPending
             } else {
                 ControlEffect::None
             }

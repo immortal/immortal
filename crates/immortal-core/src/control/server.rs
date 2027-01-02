@@ -64,12 +64,6 @@ impl AuthorizedConnection {
     pub const fn stream_mut(&mut self) -> &mut UnixStream {
         &mut self.stream
     }
-
-    /// Consume the authorization guard and return its stream.
-    #[must_use]
-    pub fn into_stream(self) -> UnixStream {
-        self.stream
-    }
 }
 
 /// Authenticated request forwarded to the single-owner supervisor event loop.

@@ -5,22 +5,18 @@
 //! stderr independent locally while both may converge on the shared sink.
 //! This facade preserves `immortal_core::logging` as the single public path
 //! while private children own the cohesive pieces: `plan` describes the desired
-//! graph, `runtime` tracks live pipe and stage state, `shutdown` enforces
-//! stop/drain ordering, `error` owns typed failures, and `rotation` owns the
-//! rotating file adapter and archive catalog.
+//! graph, `error` owns typed failures, and `rotation` owns the rotating file
+//! adapter and archive catalog. The executor runs the planned loggers and orders
+//! their shutdown; the process broker owns their pipes.
 
 mod error;
 mod plan;
 mod rotation;
-mod runtime;
-mod shutdown;
 
 pub use self::error::LoggingError;
-pub use self::plan::{BackpressurePolicy, FileRoutePlan, LoggerStage, LoggingPlan, OutputStream};
+pub use self::plan::{FileRoutePlan, LoggerStage, LoggingPlan, OutputStream};
 pub(crate) use self::rotation::resolve_link;
 pub use self::rotation::{Archive, MAX_ROTATED_NAME_BYTES, RotatingFile, RotationPolicy, archives};
-pub use self::runtime::{LoggerStageStatus, LoggingRuntime, PipeId, PipelineHealth};
-pub use self::shutdown::{LoggingShutdown, LoggingShutdownEffect, LoggingShutdownPhase};
 
 #[cfg(test)]
 mod tests;

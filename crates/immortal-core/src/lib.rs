@@ -21,7 +21,6 @@ pub mod platform;
 pub mod process;
 pub mod readiness;
 pub mod reconcile;
-#[cfg(unix)]
 pub mod runtime;
 mod service_name;
 pub mod shutdown;
