@@ -1,9 +1,9 @@
-//! Typed control actions and focused operation handlers.
+//! Typed control actions and their handler.
 //!
-//! Dispatch constructs one exhaustive operation variant around shared control
-//! inputs. The named binary routes that variant to a focused handler, while the
-//! private control engine owns runtime discovery, transport, waiting, and
-//! output behavior.
+//! Every operation asks supervisors in the same way and differs only in the
+//! request it sends, so all of them are one action that carries its
+//! [`Operation`] from dispatch to the socket. Its handler owns runtime
+//! discovery, transport, waiting, and output.
 
 use std::{
     error::Error,
@@ -19,16 +19,7 @@ use immortal_core::{
     runtime::RuntimeRootError,
 };
 
-pub mod exit;
-pub mod halt;
-pub mod once;
-pub mod restart;
-pub mod signal;
-pub mod start;
-pub mod status;
-pub mod stop;
-
-mod control;
+pub mod control;
 
 /// Target selected by an operator.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,6 +73,8 @@ pub enum ColorMode {
 /// Inputs shared by every control operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ControlAction {
+    /// What supervisors are asked to do.
+    pub operation: Operation,
     /// Typed automatic or exact runtime-root selection.
     pub discovery: RuntimeDiscovery,
     /// Output representation.
@@ -98,44 +91,15 @@ pub struct ControlAction {
     pub target: Target,
     /// Explicit raw-signal target.
     pub scope: SignalScope,
-    /// Raw signal, present only for [`Action::Signal`].
+    /// Raw signal, present only for [`Operation::Signal`].
     pub signal: Option<Signal>,
 }
 
-/// One mutually exclusive control operation.
+/// What the command line asked for.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
-    /// Query supervisor status.
-    Status(ControlAction),
-    /// Start supervised services.
-    Start(ControlAction),
-    /// Stop supervised services.
-    Stop(ControlAction),
-    /// Restart supervised services.
-    Restart(ControlAction),
-    /// Run supervised services once.
-    Once(ControlAction),
-    /// Ask supervisors to exit after stopping their services.
-    Exit(ControlAction),
-    /// Halt supervisors and their services.
-    Halt(ControlAction),
-    /// Deliver one typed signal.
-    Signal(ControlAction),
-}
-
-impl Action {
-    pub(crate) fn from_operation(operation: Operation, control: ControlAction) -> Self {
-        match operation {
-            Operation::Status => Self::Status(control),
-            Operation::Start => Self::Start(control),
-            Operation::Stop => Self::Stop(control),
-            Operation::Restart => Self::Restart(control),
-            Operation::Once => Self::Once(control),
-            Operation::Exit => Self::Exit(control),
-            Operation::Halt => Self::Halt(control),
-            Operation::Signal => Self::Signal(control),
-        }
-    }
+    /// Ask one supervisor, or all of them, for one operation.
+    Control(ControlAction),
 }
 
 /// Failure while discovering or contacting supervisors.

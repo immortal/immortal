@@ -71,8 +71,8 @@ The layers have strict responsibilities:
   contains only exhaustive action routing and process-exit translation.
 
 All executable crates implement the per-action form. `immortal` routes
-configuration checks and both supervision inputs; `immortalctl` routes each
-control operation to a focused handler backed by one private transport engine;
+configuration checks and both supervision inputs; `immortalctl` has
+one action for every control operation, which differ only in the request sent;
 `immortaldir` routes reconciliation through a handler which creates its process
 broker before Tokio; and `immortallog` separates stream writing from archive
 inspection. `commands`, `dispatch`, and `start` remain private implementation

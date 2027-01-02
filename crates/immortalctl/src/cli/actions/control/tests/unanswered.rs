@@ -20,11 +20,9 @@ use super::{
         OutputRecord, contact, error_result,
         waiting::{Initial, WaitOutcome, unanswered, wait_for_completion},
     },
-    TestDirectory, custom_service, respond_once, response_with_state,
+    TestDirectory, action_within, custom_service, respond_once, response_with_state,
 };
-use crate::cli::actions::{
-    ActionError, ColorMode, ControlAction, OutputFormat, RuntimeDiscovery, Target,
-};
+use crate::cli::actions::ActionError;
 
 const WAITED: Duration = Duration::from_secs(5);
 
@@ -226,7 +224,7 @@ async fn follow_a_halt(replaced: bool) -> Result<(), Box<dyn Error>> {
         owner.socket().to_owned(),
         listener.owner_uid(),
     );
-    let action = halt_within(root.path(), Duration::from_millis(500));
+    let action = action_within(root.path(), Operation::Halt, Duration::from_millis(500));
     let answers = async {
         for _request in 0..2 {
             let mut connection = listener.accept().await?;
@@ -237,7 +235,7 @@ async fn follow_a_halt(replaced: bool) -> Result<(), Box<dyn Error>> {
         std::fs::rename(&directory, root.path().join("moved"))?;
         Ok::<(), Box<dyn Error>>(())
     };
-    let (answered, halted) = tokio::join!(answers, contact(&service, &action, Operation::Halt));
+    let (answered, halted) = tokio::join!(answers, contact(&service, &action));
     answered?;
     assert!(matches!(halted, Err(ActionError::LifecycleTimeout)));
     drop(owner);
@@ -257,7 +255,7 @@ async fn a_halt_remembers_which_supervisor_it_asked() -> Result<(), Box<dyn Erro
         owner.socket().to_owned(),
         listener.owner_uid(),
     );
-    let action = halt_within(directory.path(), Duration::from_secs(2));
+    let action = action_within(directory.path(), Operation::Halt, Duration::from_secs(2));
     let answers = async {
         // The probe and the halt itself reach one supervisor, the next poll another.
         for supervisor in [1, 1, 2] {
@@ -271,25 +269,11 @@ async fn a_halt_remembers_which_supervisor_it_asked() -> Result<(), Box<dyn Erro
         }
         Ok::<(), Box<dyn Error>>(())
     };
-    let (answered, halted) = tokio::join!(answers, contact(&service, &action, Operation::Halt));
+    let (answered, halted) = tokio::join!(answers, contact(&service, &action));
     answered?;
     let (record, class) = halted?;
     assert_eq!((record.result.as_str(), class), ("ok", None));
     Ok(())
-}
-
-fn halt_within(directory: &Path, wait_timeout: Duration) -> ControlAction {
-    ControlAction {
-        discovery: RuntimeDiscovery::Custom(directory.to_owned()),
-        output: OutputFormat::Table,
-        color: ColorMode::Never,
-        no_header: false,
-        wait_timeout,
-        no_wait: false,
-        target: Target::Service("api".to_owned()),
-        scope: immortal_core::control::SignalScope::Main,
-        signal: None,
-    }
 }
 
 /// A supervisor that is gone has carried out a halt, and nothing else.
@@ -323,7 +307,7 @@ async fn a_silent_supervisor_costs_the_timeout_and_one_look() -> Result<(), Box<
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 4)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
-    let action = halt_within(directory.path(), Duration::from_secs(1));
+    let action = action_within(directory.path(), Operation::Halt, Duration::from_secs(1));
     let server = async {
         respond_once(&listener, response_with_state(None, ServiceState::Ready)).await?;
         let mut mutation = listener.accept().await?;
@@ -343,7 +327,7 @@ async fn a_silent_supervisor_costs_the_timeout_and_one_look() -> Result<(), Box<
     let started = Instant::now();
     tokio::select! {
         ended = server => ended?,
-        result = contact(&service, &action, Operation::Halt) => {
+        result = contact(&service, &action) => {
             assert!(matches!(result, Err(ActionError::LifecycleTimeout)));
         }
     }

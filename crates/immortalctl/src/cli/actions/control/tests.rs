@@ -33,6 +33,22 @@ use super::{
 };
 use crate::test_directory::TestDirectory;
 
+/// Ask the service `api` below `directory` for `operation`.
+fn action_within(directory: &Path, operation: Operation, wait_timeout: Duration) -> ControlAction {
+    ControlAction {
+        operation,
+        discovery: RuntimeDiscovery::Custom(directory.to_owned()),
+        output: OutputFormat::Table,
+        color: ColorMode::Never,
+        no_header: false,
+        wait_timeout,
+        no_wait: false,
+        target: Target::Service("api".to_owned()),
+        scope: SignalScope::Main,
+        signal: None,
+    }
+}
+
 fn custom_service(name: &str, directory: &Path, socket: PathBuf, owner_uid: u32) -> ScopedService {
     ScopedService {
         origin: RuntimeOrigin::Custom,
@@ -51,17 +67,7 @@ async fn contact_sends_typed_request_and_receives_status() -> Result<(), Box<dyn
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
-    let action = ControlAction {
-        discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
-        output: OutputFormat::Table,
-        color: ColorMode::Never,
-        no_header: false,
-        wait_timeout: Duration::from_secs(1),
-        no_wait: false,
-        target: Target::Service("api".to_owned()),
-        scope: SignalScope::Main,
-        signal: None,
-    };
+    let action = action_within(directory.path(), Operation::Status, Duration::from_secs(1));
 
     let server = async {
         let mut connection = listener.accept().await?;
@@ -80,7 +86,7 @@ async fn contact_sends_typed_request_and_receives_status() -> Result<(), Box<dyn
         .await?;
         Ok::<(), Box<dyn Error>>(())
     };
-    let client = contact(&service, &action, Operation::Status);
+    let client = contact(&service, &action);
     let (server_result, client_result) = tokio::join!(server, client);
     server_result?;
     let (record, failure) = client_result?;
@@ -122,18 +128,8 @@ async fn contact_reports_missing_socket() -> Result<(), Box<dyn Error>> {
         directory.path().join("missing.sock"),
         0,
     );
-    let action = ControlAction {
-        discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
-        output: OutputFormat::Table,
-        color: ColorMode::Never,
-        no_header: false,
-        wait_timeout: Duration::from_secs(1),
-        no_wait: false,
-        target: Target::Service("missing".to_owned()),
-        scope: SignalScope::Main,
-        signal: None,
-    };
-    assert!(contact(&service, &action, Operation::Status).await.is_err());
+    let action = action_within(directory.path(), Operation::Status, Duration::from_secs(1));
+    assert!(contact(&service, &action).await.is_err());
     Ok(())
 }
 
@@ -144,15 +140,8 @@ async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
     let action = ControlAction {
-        discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
-        output: OutputFormat::Table,
-        color: ColorMode::Never,
-        no_header: false,
-        wait_timeout: Duration::from_secs(1),
         no_wait: true,
-        target: Target::Service("api".to_owned()),
-        scope: SignalScope::Main,
-        signal: None,
+        ..action_within(directory.path(), Operation::Restart, Duration::from_secs(1))
     };
 
     let generation = immortal_core::supervisor::Generation::FIRST;
@@ -196,7 +185,7 @@ async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>
         .await?;
         Ok::<(), Box<dyn Error>>(())
     };
-    let client = contact(&service, &action, Operation::Restart);
+    let client = contact(&service, &action);
     let (server_result, client_result) = tokio::join!(server, client);
     server_result?;
     let (record, failure) = client_result?;
@@ -211,17 +200,7 @@ async fn restart_waits_for_a_new_ready_generation() -> Result<(), Box<dyn Error>
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
-    let action = ControlAction {
-        discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
-        output: OutputFormat::Table,
-        color: ColorMode::Never,
-        no_header: false,
-        wait_timeout: Duration::from_secs(1),
-        no_wait: false,
-        target: Target::Service("api".to_owned()),
-        scope: SignalScope::Main,
-        signal: None,
-    };
+    let action = action_within(directory.path(), Operation::Restart, Duration::from_secs(1));
     let first = Generation::FIRST;
     let second = Generation::new(2).ok_or("invalid generation")?;
     let server = async {
@@ -258,7 +237,7 @@ async fn restart_waits_for_a_new_ready_generation() -> Result<(), Box<dyn Error>
         .await?;
         Ok::<(), Box<dyn Error>>(())
     };
-    let client = contact(&service, &action, Operation::Restart);
+    let client = contact(&service, &action);
     let (server_result, client_result) = tokio::join!(server, client);
     server_result?;
     let (record, failure) = client_result?;
@@ -279,17 +258,7 @@ async fn a_stop_answered_after_the_default_deadline_completes() -> Result<(), Bo
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
-    let action = ControlAction {
-        discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
-        output: OutputFormat::Table,
-        color: ColorMode::Never,
-        no_header: false,
-        wait_timeout: Duration::from_secs(30),
-        no_wait: false,
-        target: Target::Service("api".to_owned()),
-        scope: SignalScope::Main,
-        signal: None,
-    };
+    let action = action_within(directory.path(), Operation::Stop, Duration::from_secs(30));
     let first = Generation::FIRST;
     let server = async {
         respond_once(
@@ -315,7 +284,7 @@ async fn a_stop_answered_after_the_default_deadline_completes() -> Result<(), Bo
         respond_once(&listener, response_with_state(None, ServiceState::Down)).await?;
         Ok::<(), Box<dyn Error>>(())
     };
-    let client = contact(&service, &action, Operation::Stop);
+    let client = contact(&service, &action);
     let (server_result, client_result) = tokio::join!(server, client);
     server_result?;
     let (record, failure) = client_result?;
@@ -330,17 +299,7 @@ async fn lifecycle_wait_has_a_hard_deadline() -> Result<(), Box<dyn Error>> {
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
-    let action = ControlAction {
-        discovery: RuntimeDiscovery::Custom(directory.path().to_owned()),
-        output: OutputFormat::Table,
-        color: ColorMode::Never,
-        no_header: false,
-        wait_timeout: Duration::from_millis(1),
-        no_wait: false,
-        target: Target::Service("api".to_owned()),
-        scope: SignalScope::Main,
-        signal: None,
-    };
+    let action = action_within(directory.path(), Operation::Start, Duration::from_millis(1));
     let server = async {
         respond_once(&listener, response_with_state(None, ServiceState::Down)).await?;
         let mut mutation = listener.accept().await?;
@@ -358,7 +317,7 @@ async fn lifecycle_wait_has_a_hard_deadline() -> Result<(), Box<dyn Error>> {
         .await?;
         Ok::<(), Box<dyn Error>>(())
     };
-    let client = contact(&service, &action, Operation::Start);
+    let client = contact(&service, &action);
     let (server_result, client_result) = tokio::join!(server, client);
     server_result?;
     assert!(matches!(client_result, Err(ActionError::LifecycleTimeout)));

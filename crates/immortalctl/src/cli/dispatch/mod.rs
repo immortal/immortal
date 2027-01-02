@@ -39,15 +39,22 @@ pub fn action(matches: &ArgMatches) -> Result<Action, DispatchError> {
         Some(path) if !scope_given => RuntimeDiscovery::Custom(PathBuf::from(path)),
         _ => automatic_discovery(matches)?,
     };
-    let output = output_format(matches)?;
-    let color = color_mode(matches)?;
-    let no_header = matches.get_flag("no-header");
-    let wait_timeout = matches
-        .get_one::<u64>("timeout")
-        .copied()
-        .map(Duration::from_secs)
-        .ok_or_else(|| DispatchError("missing lifecycle timeout".to_owned()))?;
-    let no_wait = matches.get_flag("no-wait");
+    let mut control = ControlAction {
+        operation: Operation::Status,
+        discovery,
+        output: output_format(matches)?,
+        color: color_mode(matches)?,
+        no_header: matches.get_flag("no-header"),
+        wait_timeout: matches
+            .get_one::<u64>("timeout")
+            .copied()
+            .map(Duration::from_secs)
+            .ok_or_else(|| DispatchError("missing lifecycle timeout".to_owned()))?,
+        no_wait: matches.get_flag("no-wait"),
+        target: Target::All,
+        scope: SignalScope::Main,
+        signal: None,
+    };
     if let Some(signals) = matches.get_many::<String>("legacy-signal") {
         let values: Vec<&str> = signals.map(String::as_str).collect();
         if values.len() != 1 {
@@ -62,39 +69,17 @@ pub fn action(matches: &ArgMatches) -> Result<Action, DispatchError> {
         let target = matches
             .get_one::<String>("legacy-target")
             .ok_or_else(|| DispatchError("legacy signal requires a service".to_owned()))?;
-        return Ok(Action::from_operation(
-            Operation::Signal,
-            ControlAction {
-                discovery,
-                output,
-                color,
-                no_header,
-                wait_timeout,
-                no_wait,
-                target: parse_target(target),
-                scope: legacy_scope(signal),
-                signal: Some(signal),
-            },
-        ));
+        control.operation = Operation::Signal;
+        control.target = parse_target(target);
+        control.scope = legacy_scope(signal);
+        control.signal = Some(signal);
+        return Ok(Action::Control(control));
     }
 
     let Some((name, subcommand)) = matches.subcommand() else {
-        return Ok(Action::from_operation(
-            Operation::Status,
-            ControlAction {
-                discovery,
-                output,
-                color,
-                no_header,
-                wait_timeout,
-                no_wait,
-                target: Target::All,
-                scope: SignalScope::Main,
-                signal: None,
-            },
-        ));
+        return Ok(Action::Control(control));
     };
-    let operation = match name {
+    control.operation = match name {
         "status" => Operation::Status,
         "start" => Operation::Start,
         "stop" => Operation::Stop,
@@ -109,32 +94,19 @@ pub fn action(matches: &ArgMatches) -> Result<Action, DispatchError> {
             )));
         }
     };
-    let target = if subcommand.get_flag("all") {
+    control.target = if subcommand.get_flag("all") {
         Target::All
     } else if let Some(service) = subcommand.get_one::<String>("service") {
         parse_target(service)
-    } else if operation == Operation::Status {
+    } else if control.operation == Operation::Status {
         Target::All
     } else {
         return Err(DispatchError(
             "control operation requires a target".to_owned(),
         ));
     };
-    let (signal, scope) = signal_fields(operation, subcommand)?;
-    Ok(Action::from_operation(
-        operation,
-        ControlAction {
-            discovery,
-            output,
-            color,
-            no_header,
-            wait_timeout,
-            no_wait,
-            target,
-            scope,
-            signal,
-        },
-    ))
+    (control.signal, control.scope) = signal_fields(control.operation, subcommand)?;
+    Ok(Action::Control(control))
 }
 
 fn signal_fields(
@@ -226,29 +198,17 @@ mod tests {
         commands,
     };
 
-    fn parts(action: &Action) -> (Operation, &ControlAction) {
-        match action {
-            Action::Status(control) => (Operation::Status, control),
-            Action::Start(control) => (Operation::Start, control),
-            Action::Stop(control) => (Operation::Stop, control),
-            Action::Restart(control) => (Operation::Restart, control),
-            Action::Once(control) => (Operation::Once, control),
-            Action::Exit(control) => (Operation::Exit, control),
-            Action::Halt(control) => (Operation::Halt, control),
-            Action::Signal(control) => (Operation::Signal, control),
-        }
-    }
-
     fn control(action: &Action) -> &ControlAction {
-        parts(action).1
+        let Action::Control(control) = action;
+        control
     }
 
     #[test]
     fn default_is_status_for_all() -> Result<(), Box<dyn Error>> {
         let matches = commands::try_get_matches_from(["immortalctl"])?;
         let action = action(&matches)?;
-        let (operation, control) = parts(&action);
-        assert_eq!(operation, Operation::Status);
+        let control = control(&action);
+        assert_eq!(control.operation, Operation::Status);
         assert_eq!(control.target, Target::All);
         assert_eq!(control.output, OutputFormat::Table);
         assert_eq!(control.wait_timeout, std::time::Duration::from_secs(30));
@@ -271,8 +231,8 @@ mod tests {
             "group",
         ])?;
         let action = action(&matches)?;
-        let (operation, control) = parts(&action);
-        assert_eq!(operation, Operation::Signal);
+        let control = control(&action);
+        assert_eq!(control.operation, Operation::Signal);
         assert_eq!(control.signal, Some(Signal::User2));
         assert_eq!(control.scope, SignalScope::Group);
         assert_eq!(control.target, Target::Service("api".to_owned()));
@@ -284,6 +244,16 @@ mod tests {
         for operation in ["status", "start", "stop", "restart", "once", "exit", "halt"] {
             let matches = commands::try_get_matches_from(["immortalctl", operation, "api"])?;
             let action = action(&matches)?;
+            let expected = match operation {
+                "status" => Operation::Status,
+                "start" => Operation::Start,
+                "stop" => Operation::Stop,
+                "restart" => Operation::Restart,
+                "once" => Operation::Once,
+                "exit" => Operation::Exit,
+                _ => Operation::Halt,
+            };
+            assert_eq!(control(&action).operation, expected);
             assert_eq!(control(&action).signal, None);
             assert_eq!(control(&action).scope, SignalScope::Main);
         }
@@ -343,8 +313,8 @@ mod tests {
                 let matches = commands::try_get_matches_from(words)
                     .map_err(|error| format!("{line:?}: {error}"))?;
                 let found = action(&matches)?;
-                let (operation, control) = parts(&found);
-                assert_eq!(operation, Operation::Signal, "{line:?}");
+                let control = control(&found);
+                assert_eq!(control.operation, Operation::Signal, "{line:?}");
                 assert_eq!(control.target, Target::Service(name.to_owned()), "{line:?}");
                 assert_eq!(control.signal, Some(Signal::Terminate), "{line:?}");
                 assert_eq!(
@@ -373,7 +343,7 @@ mod tests {
         // A command stays one behind an option whose value is named like one.
         let matches =
             commands::try_get_matches_from(["immortalctl", "--runtime-dir", "stop", "status"])?;
-        assert_eq!(parts(&action(&matches)?).0, Operation::Status);
+        assert_eq!(control(&action(&matches)?).operation, Operation::Status);
         Ok(())
     }
 

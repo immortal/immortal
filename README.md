@@ -167,7 +167,7 @@ src/bin/<name>.rs
       -> dispatch
       -> actions::Action
   -> exhaustive Action match
-      -> actions::<operation>::execute
+      -> actions::<action>::execute
       -> immortal-core
   -> shared completion and exit mapping
 ```
@@ -177,7 +177,7 @@ src/bin/<name>.rs
 | `commands` | Define Clap syntax, defaults, conflicts, and help text |
 | `dispatch` | Convert parsed matches into the typed `actions::Action` contract |
 | `actions/mod.rs` | Own `Action`, shared action inputs, and typed action errors |
-| `actions/<operation>.rs` | Execute one user-visible operation with typed inputs |
+| `actions/<action>.rs` | Execute one distinct behavior with typed inputs |
 | `src/bin/<name>.rs` | Exhaustively route each action and preserve its exit class |
 | `immortal-core` | Own reusable process, protocol, logging, and supervision behavior |
 

@@ -153,8 +153,10 @@ src/bin/<name>.rs
 - `actions/mod.rs` owns `Action`, shared action inputs, and shared typed errors.
   It declares focused action modules; do not hide binary routing in a central
   `actions::execute` match.
-- Each user-visible operation has a `snake_case` action file whose public handler
-  accepts typed values and coordinates only that operation. Put genuinely
+- Each distinct behavior has a `snake_case` action file whose public handler
+  accepts typed values and coordinates only that behavior. Operations that
+  differ only in the value they pass on, like the control requests of
+  `immortalctl`, are one action with that value, not a file each. Put genuinely
   shared coordination in a narrowly named private module rather than duplicating
   it across handlers.
 - `start` initializes diagnostics, parses arguments, runs dispatch, and returns

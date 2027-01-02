@@ -60,19 +60,24 @@ struct OutputRecord {
     message: String,
 }
 
-pub(super) fn execute(action: &ControlAction, operation: Operation) -> Result<(), ActionError> {
+/// Ask the selected supervisors for one operation, and report every answer.
+///
+/// # Errors
+///
+/// Returns a typed discovery, transport, lifecycle, response, or output failure.
+pub fn execute(action: &ControlAction) -> Result<(), ActionError> {
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(ActionError::RuntimeInitialization)?;
-    runtime.block_on(run(action, operation))
+    runtime.block_on(run(action))
 }
 
-async fn run(action: &ControlAction, operation: Operation) -> Result<(), ActionError> {
+async fn run(action: &ControlAction) -> Result<(), ActionError> {
     let mut diagnostics = io::stderr().lock();
     let (services, discovery_failed) = discover_selected(action, &mut diagnostics)?;
     let targets = select_targets(services, &action.target, discovery_failed)?;
-    if targets.is_empty() && operation != Operation::Status {
+    if targets.is_empty() && action.operation != Operation::Status {
         return Err(ActionError::NothingSupervised);
     }
 
@@ -80,7 +85,7 @@ async fn run(action: &ControlAction, operation: Operation) -> Result<(), ActionE
     let target_count = targets.len();
     let mut failure_class = discovery_failed.then_some(ExitClass::PartialFailure);
     for service in targets {
-        match contact(&service, action, operation).await {
+        match contact(&service, action).await {
             Ok((record, failure)) => {
                 if let Some(class) = failure {
                     failure_class = Some(class);
@@ -128,8 +133,8 @@ async fn run(action: &ControlAction, operation: Operation) -> Result<(), ActionE
 async fn contact(
     service: &ScopedService,
     action: &ControlAction,
-    operation: Operation,
 ) -> Result<(OutputRecord, Option<ExitClass>), ActionError> {
+    let operation = action.operation;
     // Opened before the supervisor is asked anything, so that its end is seen
     // even when its directory goes first.
     let mut lock = if waiting::ends_supervisor(operation) {
