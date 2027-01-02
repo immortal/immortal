@@ -22,7 +22,8 @@
 //! `intake` owns the choice of the next event, `control` owns authenticated
 //! requests and signal conversion, `events`,
 //! `completion`, and `auxiliary` own broker event state transitions,
-//! `lifecycle` owns the stop and reload hooks of descriptor-tracked services, and
+//! `lifecycle` owns the stop and reload hooks of descriptor-tracked services,
+//! `termination` owns the end of supervision, and
 //! `broker`/`utilities` own broker teardown and shared time/backoff helpers.
 //! Every child is private; public items are re-exported below to preserve the
 //! established canonical API.
@@ -47,6 +48,7 @@ mod prepare;
 mod readiness;
 mod runtime;
 mod startup;
+mod termination;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -91,10 +93,7 @@ use self::{
         LoggerExecutionState, LoggerShutdownState, LoggerShutdownTier, OwedTaskAcknowledgements,
         PendingCompletion, PendingDetach, PendingSignal, RuntimeStatus, is_due,
     },
-    control::{
-        apply_control_command, begin_group_stop, begin_lost_runtime_shutdown,
-        begin_requested_shutdown, begin_termination, cancel_pending_work,
-    },
+    control::{apply_control_command, begin_group_stop, cancel_pending_work},
     events::{handle_broker_event, handle_readiness_failure},
     intake::next_executor_event,
     lifecycle::{
@@ -111,6 +110,7 @@ use self::{
     readiness::{act_on_recorded_readiness_failure, handle_readiness_timer},
     runtime::run_prepared,
     startup::{ControlSetup, StartupReporter},
+    termination::{begin_lost_runtime_shutdown, begin_requested_shutdown, begin_termination},
     timers::{
         advance_childless_state, allocate_task, cancel_auxiliary, handle_executor_timer,
         handle_lifecycle_timer,
