@@ -4,7 +4,7 @@
 //! document; unknown keys are rejected so migrations and typos surface
 //! immediately instead of silently no-oping. [`parse_current`] destructures
 //! one decoded document into the canonical [`super::model::ServiceConfig`],
-//! delegating every logging alias and legacy shape to [`super::logging`].
+//! delegating every logging alias to [`super::logging`].
 //! [`yaml_options`] centralizes the bounded parser budget shared by every
 //! decode call in the configuration pipeline, so a hostile or malformed
 //! document cannot exhaust memory or recursion before validation ever runs.
@@ -17,7 +17,7 @@ use super::{
     CommandHook, ConfigError, DescriptorTrackingConfig, EnvironmentMode, LoggerRestartConfig,
     MAX_CONFIG_BYTES, PidFiles, ProcessMode, ReadinessConfig, RestartConfig, ServiceConfig,
     StartConditionConfig,
-    logging::{FileLogInput, LegacyLoggingConfig, LogInput, normalize_logging},
+    logging::{FileLogInput, LogInput, normalize_logging},
 };
 
 /// The only schema version this decoder accepts.
@@ -58,8 +58,6 @@ struct ConfigDocument {
     logger_restart: Option<LoggerRestartConfig>,
     /// Deprecated Go-compatible alias for `log.stderr`.
     stderr: Option<FileLogInput>,
-    /// Deprecated Rust v2 logging shape accepted during migration.
-    logging: Option<LegacyLoggingConfig>,
     #[serde(default)]
     pid_files: PidFiles,
     #[serde(default)]
@@ -106,12 +104,11 @@ pub(super) fn parse_current(source: &str) -> Result<ServiceConfig, ConfigError> 
         log_adapter,
         logger_restart,
         stderr,
-        logging,
         pid_files,
         process_mode,
         descriptor_tracking,
     } = document;
-    let logging = normalize_logging(log, logger, log_adapter, logger_restart, stderr, logging)?;
+    let logging = normalize_logging(log, logger, log_adapter, logger_restart, stderr)?;
     Ok(ServiceConfig {
         enabled,
         command,

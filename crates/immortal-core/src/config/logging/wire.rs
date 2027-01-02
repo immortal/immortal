@@ -1,13 +1,10 @@
 //! Every accepted logging wire shape and their reconciliation into one config.
 //!
-//! The `log`, `logger`, `stderr`, and deprecated `logging` fields accepted by
-//! [`super::super::document::ConfigDocument`] each describe local file
-//! routing or external logger delegation differently. [`normalize_logging`]
-//! is the single place that reconciles them into one canonical
-//! [`super::super::model::LoggingConfig`]: deprecated v2 shapes are
-//! translated only when their stream behavior is representable without
-//! widening or dropping output, and every remaining ambiguity becomes a
-//! validation error instead of a silent guess.
+//! The `log`, `logger`, and `stderr` fields accepted by
+//! [`super::super::document::ConfigDocument`] describe local file routing and
+//! external logger delegation. [`normalize_logging`] is the single place that
+//! reconciles them into one canonical [`super::super::model::LoggingConfig`];
+//! an ambiguity becomes a validation error instead of a silent guess.
 
 use std::path::PathBuf;
 
@@ -51,66 +48,19 @@ pub(in super::super) struct FileLogInput {
     timestamp: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-struct LegacyFileLogConfig {
-    file: Option<PathBuf>,
-    max_age_seconds: Option<u64>,
-    keep: Option<u32>,
-    max_bytes: Option<u64>,
-    max_total_bytes: Option<u64>,
-    timestamp: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-struct LegacyOutputConfig {
-    file: LegacyFileLogConfig,
-    logger: Option<Vec<String>>,
-}
-
-/// Deprecated Rust v2 `logging` shape accepted during migration.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub(in super::super) struct LegacyLoggingConfig {
-    file_adapter: Option<PathBuf>,
-    combine_stderr: bool,
-    restart: LoggerRestartConfig,
-    stdout: LegacyOutputConfig,
-    stderr: LegacyOutputConfig,
-}
-
 /// Reconcile every accepted logging alias into one canonical [`LoggingConfig`].
 ///
 /// # Errors
 ///
-/// Returns a validation error when the deprecated `logging` shape is mixed
-/// with any canonical field, when required destinations or units are
-/// missing or malformed, or when a route cannot be represented without
-/// widening or dropping output.
+/// Returns a validation error when a destination is missing, when two fields
+/// describe the same stream, or when a policy has nothing to apply to.
 pub(in super::super) fn normalize_logging(
     log: Option<LogInput>,
     logger: Option<Vec<String>>,
     file_adapter: Option<PathBuf>,
     logger_restart: Option<LoggerRestartConfig>,
     stderr_alias: Option<FileLogInput>,
-    legacy: Option<LegacyLoggingConfig>,
 ) -> Result<LoggingConfig, ConfigError> {
-    if let Some(legacy) = legacy {
-        if log.is_some()
-            || logger.is_some()
-            || file_adapter.is_some()
-            || logger_restart.is_some()
-            || stderr_alias.is_some()
-        {
-            return Err(logging_validation(
-                "deprecated `logging` cannot be mixed with `log`, `stderr`, `logger`, \
-                 `log_adapter`, or `logger_restart`",
-            ));
-        }
-        return normalize_legacy_logging(legacy);
-    }
-
     let files = normalize_file_routes(log, stderr_alias)?;
     if file_adapter.is_some() && files.is_none() {
         return Err(logging_validation("log_adapter requires a log destination"));
@@ -213,118 +163,6 @@ fn normalized_keep(age: Option<u64>, size: Option<u64>, keep: Option<u32>) -> Op
     }
 }
 
-fn normalize_legacy_logging(legacy: LegacyLoggingConfig) -> Result<LoggingConfig, ConfigError> {
-    let LegacyLoggingConfig {
-        file_adapter,
-        combine_stderr,
-        restart,
-        stdout,
-        stderr,
-    } = legacy;
-    if combine_stderr && legacy_output_is_configured(&stderr) {
-        return Err(logging_validation(
-            "deprecated logging.combine_stderr conflicts with an explicit stderr route",
-        ));
-    }
-
-    let LegacyOutputConfig {
-        file: stdout_file,
-        logger: stdout_logger,
-    } = stdout;
-    let LegacyOutputConfig {
-        file: stderr_file,
-        logger: stderr_logger,
-    } = stderr;
-    let stdout_file = normalize_legacy_file(stdout_file, "logging.stdout.file")?;
-    let stderr_file = normalize_legacy_file(stderr_file, "logging.stderr.file")?;
-
-    let files = if combine_stderr {
-        stdout_file.map(FileLogRoutes::Combined)
-    } else if stdout_file.is_some() || stderr_file.is_some() {
-        Some(FileLogRoutes::Selected {
-            stdout: stdout_file,
-            stderr: stderr_file,
-        })
-    } else {
-        None
-    };
-
-    let logger = if combine_stderr {
-        stdout_logger
-    } else {
-        match (stdout_logger, stderr_logger) {
-            (None, None) => None,
-            (Some(stdout), Some(stderr)) if stdout == stderr => Some(stdout),
-            (Some(_), Some(_)) => {
-                return Err(logging_validation(
-                    "deprecated per-stream logger commands differ; use one top-level logger argv",
-                ));
-            }
-            (Some(_), None) | (None, Some(_)) => {
-                return Err(logging_validation(
-                    "deprecated single-stream logger routing cannot map to combined top-level \
-                     logger",
-                ));
-            }
-        }
-    };
-
-    if file_adapter.is_some() && files.is_none() {
-        return Err(logging_validation(
-            "deprecated logging.file_adapter requires a file destination",
-        ));
-    }
-    if logger.is_none() && restart != LoggerRestartConfig::default() {
-        return Err(logging_validation(
-            "deprecated logging.restart requires an external logger",
-        ));
-    }
-    Ok(LoggingConfig {
-        files,
-        logger,
-        file_adapter,
-        restart,
-    })
-}
-
-fn normalize_legacy_file(
-    legacy: LegacyFileLogConfig,
-    path: &str,
-) -> Result<Option<FileLogConfig>, ConfigError> {
-    if legacy.max_total_bytes.is_some() {
-        return Err(logging_validation(&format!(
-            "{path}.max_total_bytes is unsupported; use size and keep"
-        )));
-    }
-    let has_policy = legacy.max_age_seconds.is_some()
-        || legacy.keep.is_some()
-        || legacy.max_bytes.is_some()
-        || legacy.timestamp;
-    match legacy.file {
-        Some(file) => Ok(Some(FileLogConfig {
-            file,
-            max_age_seconds: legacy.max_age_seconds,
-            keep: normalized_keep(legacy.max_age_seconds, legacy.max_bytes, legacy.keep),
-            max_bytes: legacy.max_bytes,
-            timestamp: legacy.timestamp,
-        })),
-        None if has_policy => Err(logging_validation(&format!(
-            "{path} rotation options require a destination file"
-        ))),
-        None => Ok(None),
-    }
-}
-
-fn legacy_output_is_configured(output: &LegacyOutputConfig) -> bool {
-    output.file.file.is_some()
-        || output.file.max_age_seconds.is_some()
-        || output.file.keep.is_some()
-        || output.file.max_bytes.is_some()
-        || output.file.max_total_bytes.is_some()
-        || output.file.timestamp
-        || output.logger.is_some()
-}
-
 fn logging_validation(message: &str) -> ConfigError {
     ConfigError::Validation(vec![message.to_owned()])
 }
@@ -419,6 +257,7 @@ mod tests {
                 "name the same file",
             ),
             (&format!("{{file: /{long}, size: 1}}"), "no room"),
+            ("{file: a}\nlogging: {}", "unknown field `logging`"),
         ] {
             let error = parse_str(&format!("version: 2\ncommand: [a]\nlog: {fields}\n"))
                 .map_or_else(|error| error.to_string(), |_| "accepted".to_owned());
@@ -446,31 +285,14 @@ mod tests {
         assert!(emitted.lines().any(|line| line == "  stderr:"));
         assert!(!emitted.lines().any(|line| line == "stderr:"));
         assert!(!emitted.contains("num:"));
-
-        let legacy = parse_str(
-            "version: 2\ncommand: [/bin/true]\nlogging:\n  combine_stderr: true\n  stdout:\n    file:\n      file: /tmp/app.log\n      max_age_seconds: 60\n      max_bytes: 1048576\n      keep: 7\n    logger: [/bin/cat]\n",
-        )?;
-        assert!(matches!(
-            legacy.logging.files,
-            Some(FileLogRoutes::Combined(_))
-        ));
-        assert_eq!(legacy.logging.logger, Some(vec!["/bin/cat".to_owned()]));
-        let emitted = emit_config(&legacy)?;
-        assert!(!emitted.lines().any(|line| line == "logging:"));
-        assert!(emitted.lines().any(|line| line == "log:"));
-        assert!(emitted.lines().any(|line| line == "logger:"));
         Ok(())
     }
 
     #[test]
-    fn logging_compatibility_rejects_conflicts_and_unrepresentable_routes() {
+    fn logging_compatibility_rejects_conflicts() {
         for source in [
             "version: 2\ncommand: [/bin/true]\nlog:\n  file: /tmp/app.log\n  keep: 7\n  num: 7\n  size: 1MiB\n",
             "version: 2\ncommand: [/bin/true]\nlog:\n  stderr:\n    file: /tmp/app.err\nstderr:\n  file: /tmp/legacy.err\n",
-            "version: 2\ncommand: [/bin/true]\nlog:\n  file: /tmp/app.log\nlogging: {}\n",
-            "version: 2\ncommand: [/bin/true]\nlogging:\n  stdout:\n    file:\n      file: /tmp/app.log\n      max_total_bytes: 1048576\n",
-            "version: 2\ncommand: [/bin/true]\nlogging:\n  stdout:\n    logger: [/bin/cat, stdout]\n  stderr:\n    logger: [/bin/cat, stderr]\n",
-            "version: 2\ncommand: [/bin/true]\nlogging:\n  stdout:\n    logger: [/bin/cat]\n",
         ] {
             assert!(
                 parse_str(source).is_err(),

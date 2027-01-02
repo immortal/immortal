@@ -1,12 +1,10 @@
 //! Facade over logging-alias normalization and its compact quantity codec.
 //!
-//! The `log`, `logger`, `stderr`, and deprecated `logging` fields accepted by
-//! [`super::document::ConfigDocument`] each describe local file routing or
-//! external logger delegation differently. [`wire`] owns every accepted wire
-//! shape and reconciles them into one canonical [`super::model::LoggingConfig`]
-//! via [`wire::normalize_logging`]: deprecated v2 shapes are translated only
-//! when their stream behavior is representable without widening or dropping
-//! output, and every remaining ambiguity becomes a validation error instead
+//! The `log`, `logger`, and `stderr` fields accepted by
+//! [`super::document::ConfigDocument`] describe local file routing and external
+//! logger delegation. [`wire`] owns every accepted wire shape and reconciles
+//! them into one canonical [`super::model::LoggingConfig`] via
+//! [`wire::normalize_logging`]; an ambiguity becomes a validation error instead
 //! of a silent guess. [`quantity`] owns the compact duration and size codec
 //! (`1h`, `2MiB`, ...) used to decode `log.age`/`log.size` and to re-encode
 //! [`super::model::FileLogConfig`] back to that same canonical spelling.
@@ -17,4 +15,4 @@ mod quantity;
 mod wire;
 
 pub(super) use self::quantity::{format_log_age, format_log_size};
-pub(super) use self::wire::{FileLogInput, LegacyLoggingConfig, LogInput, normalize_logging};
+pub(super) use self::wire::{FileLogInput, LogInput, normalize_logging};
