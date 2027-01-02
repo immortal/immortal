@@ -573,12 +573,11 @@ pub(in crate::control) const fn peer_is_authorized(peer_uid: u32, owner_uid: u32
 #[cfg(unix)]
 fn reject_unauthorized_peer(mut stream: UnixStream, permit: OwnedSemaphorePermit) {
     tokio::spawn(async move {
-        let response = Response {
-            code: ResponseCode::PermissionDenied,
-            generation: None,
-            message: "control peer is not authorized".to_owned(),
-            status: None,
-        };
+        let response = Response::rejected(
+            ResponseCode::PermissionDenied,
+            None,
+            "control peer is not authorized",
+        );
         let _ignored = write_response(&mut stream, &response).await;
         drop(permit);
     });

@@ -7,7 +7,7 @@
 //! Descriptor-tracked services route stop and HUP through lifecycle hooks rather
 //! than raw process signals.
 
-use std::{collections::VecDeque, future::pending, io, time::Duration};
+use std::{future::pending, io, time::Duration};
 
 use tokio::{sync::mpsc, time::Instant as TokioInstant};
 
@@ -17,9 +17,9 @@ use super::{
     LifecycleHookKind, LifecycleHookState, LoggerExecutionState, Operation, PendingDetach,
     PendingSignal, PreparedExecution, ProcessBrokerClient, ProcessBrokerError, ProcessBrokerEvent,
     ProcessCommand, ProcessMode, ProcessSignal, Response, ResponseCode, RuntimeWatch,
-    SERVICE_STOP_GRACE, ServiceConfig, Signal, SignalScope, StateMachine, StopCompletion,
-    SupervisorState, TerminationSignals, TransitionError, allocate_task, cancel_auxiliary,
-    decide_request, ending, start_down_loggers, status_message,
+    SERVICE_STOP_GRACE, ServiceConfig, Signal, SignalScope, StopCompletion, SupervisorState,
+    TerminationSignals, TransitionError, allocate_task, cancel_auxiliary, decide_request, ending,
+    start_down_loggers, status_message,
 };
 use crate::reconcile::is_managed;
 
@@ -98,38 +98,26 @@ pub(super) async fn wait_for_deadline(deadline: Option<TokioInstant>) {
 
 pub(super) async fn begin_supervisor_shutdown(
     client: &mut ProcessBrokerClient,
-    machine: &mut StateMachine,
-    pending_stop: &mut Option<StopCompletion>,
-    deadline: &mut Option<TokioInstant>,
-    stop_kill_sent: &mut bool,
-    pending_signals: &mut VecDeque<PendingSignal>,
+    execution: &mut ExecutionContext,
 ) -> Result<(), ExecutorError> {
-    machine.set_desired(DesiredState::Halt);
-    match machine.state() {
+    execution.machine.set_desired(DesiredState::Halt);
+    match execution.machine.state() {
         SupervisorState::Initializing
         | SupervisorState::WaitingCondition
         | SupervisorState::Backoff { .. } => {
-            machine.cancel_pending()?;
-            *deadline = None;
+            execution.machine.cancel_pending()?;
+            execution.deadline = None;
         }
         SupervisorState::Starting(generation)
         | SupervisorState::Running(generation)
         | SupervisorState::Ready(generation)
         | SupervisorState::Paused { generation, .. } => {
-            machine.begin_stop(generation)?;
-            begin_group_stop(
-                client,
-                generation,
-                pending_stop,
-                StopCompletion::Halt,
-                deadline,
-                stop_kill_sent,
-                pending_signals,
-            )
-            .await?;
+            execution.machine.begin_stop(generation)?;
+            begin_group_stop(client, generation, execution).await?;
+            execution.pending_stop = Some(StopCompletion::Halt);
         }
         SupervisorState::Stopping(_) => {
-            *pending_stop = Some(StopCompletion::Halt);
+            execution.pending_stop = Some(StopCompletion::Halt);
         }
         SupervisorState::Down
         | SupervisorState::Completed(_)
@@ -246,16 +234,8 @@ pub(super) async fn apply_standard_control(
                 execution.pending_stop = Some(after);
             } else {
                 execution.machine.begin_stop(generation)?;
-                begin_group_stop(
-                    client,
-                    generation,
-                    &mut execution.pending_stop,
-                    after,
-                    &mut execution.deadline,
-                    &mut execution.stop_kill_sent,
-                    &mut execution.pending_signals,
-                )
-                .await?;
+                begin_group_stop(client, generation, execution).await?;
+                execution.pending_stop = Some(after);
             }
         }
         ControlEffect::ExitSupervisor { leave_child: false } => {
@@ -562,15 +542,7 @@ pub(super) async fn begin_requested_shutdown(
     if stops_with_a_hook(config, execution) {
         return begin_descriptor_shutdown(client, commands, config, execution).await;
     }
-    begin_supervisor_shutdown(
-        client,
-        &mut execution.machine,
-        &mut execution.pending_stop,
-        &mut execution.deadline,
-        &mut execution.stop_kill_sent,
-        &mut execution.pending_signals,
-    )
-    .await
+    begin_supervisor_shutdown(client, execution).await
 }
 
 pub(super) async fn begin_descriptor_shutdown(
@@ -649,137 +621,111 @@ pub(super) fn reset_waiting_loggers(execution: &mut ExecutionContext) -> bool {
     reset
 }
 
+/// Refuse a request that what the supervisor is doing rules out.
+///
+/// The order of the checks decides which reason the client is told.
 pub(super) fn control_preflight_rejection(
     command: &ControlCommand,
     execution: &ExecutionContext,
 ) -> Option<Response> {
-    let operation = command.request().operation;
+    let (code, message) = preflight_reason(command, execution)?;
+    let generation = execution.machine.state().generation();
+    Some(Response::rejected(code, generation, message))
+}
+
+fn preflight_reason(
+    command: &ControlCommand,
+    execution: &ExecutionContext,
+) -> Option<(ResponseCode, &'static str)> {
+    let request = command.request();
+    let operation = request.operation;
+    let state = execution.machine.state();
     // The client looked at the supervisor before this one. What it asked for
     // was meant for that one, whatever generation it names.
-    if command
-        .request()
+    if request
         .expected_supervisor
         .is_some_and(|supervisor| supervisor != std::process::id())
     {
-        return Some(Response {
-            code: ResponseCode::Conflict,
-            generation: execution.machine.state().generation(),
-            message: "another supervisor has taken over this service; look at it and ask again"
-                .to_owned(),
-            status: None,
-        });
+        return Some((
+            ResponseCode::Conflict,
+            "another supervisor has taken over this service; look at it and ask again",
+        ));
     }
-    if operation == Operation::Exit && !execution.loggers.is_empty() {
-        return Some(Response {
-            code: ResponseCode::Invalid,
-            generation: execution.machine.state().generation(),
-            message: "exit cannot detach a service with broker-owned logging pipelines".to_owned(),
-            status: None,
-        });
-    }
-    let state = execution.machine.state();
-    if operation == Operation::Exit && matches!(state, SupervisorState::Stopping(_)) {
-        return Some(Response {
-            code: ResponseCode::Conflict,
-            generation: state.generation(),
-            message: "the service is stopping and cannot be left running; wait or use halt"
-                .to_owned(),
-            status: None,
-        });
-    }
-    if operation == Operation::Exit
-        && state.live_generation().is_some()
-        && execution
-            .service_directory
-            .as_deref()
-            .is_some_and(is_managed)
-    {
-        return Some(Response {
-            code: ResponseCode::Invalid,
-            generation: state.generation(),
-            message: "immortaldir manages this service and would start it a second time beside \
-                      the one left running; use stop to keep it down"
-                .to_owned(),
-            status: None,
-        });
+    if operation == Operation::Exit {
+        if !execution.loggers.is_empty() {
+            return Some((
+                ResponseCode::Invalid,
+                "exit cannot detach a service with broker-owned logging pipelines",
+            ));
+        }
+        if matches!(state, SupervisorState::Stopping(_)) {
+            return Some((
+                ResponseCode::Conflict,
+                "the service is stopping and cannot be left running; wait or use halt",
+            ));
+        }
+        if state.live_generation().is_some()
+            && execution
+                .service_directory
+                .as_deref()
+                .is_some_and(is_managed)
+        {
+            return Some((
+                ResponseCode::Invalid,
+                "immortaldir manages this service and would start it a second time beside \
+                 the one left running; use stop to keep it down",
+            ));
+        }
     }
     // A failed stop hook restores the goal, but not the shutdown it was run
     // for, which a reload hook would hold up.
-    let reload = execution.shutdown_requested && command.request().signal == Some(Signal::Hangup);
-    if reload
-        || ending(&execution.machine, execution.shutdown_requested)
-            && matches!(
-                operation,
-                Operation::Start
-                    | Operation::Once
-                    | Operation::Restart
-                    | Operation::Stop
-                    | Operation::Exit
-            )
-    {
-        return Some(Response {
-            code: ResponseCode::Conflict,
-            generation: state.generation(),
-            message: "the supervisor is already shutting down".to_owned(),
-            status: None,
-        });
+    let reload = execution.shutdown_requested && request.signal == Some(Signal::Hangup);
+    let changes_the_goal = matches!(
+        operation,
+        Operation::Start | Operation::Once | Operation::Restart | Operation::Stop | Operation::Exit
+    );
+    if reload || (changes_the_goal && ending(&execution.machine, execution.shutdown_requested)) {
+        return Some((
+            ResponseCode::Conflict,
+            "the supervisor is already shutting down",
+        ));
     }
-    if execution.pending_detach.is_some() && operation != Operation::Status {
-        return Some(Response {
-            code: ResponseCode::Conflict,
-            generation: execution.machine.state().generation(),
-            message: "a live-child detach operation is already pending".to_owned(),
-            status: None,
-        });
+    if operation == Operation::Status {
+        return None;
     }
-    if execution.lifecycle.is_some() && operation != Operation::Status {
-        return Some(Response {
-            code: ResponseCode::Conflict,
-            generation: execution.machine.state().generation(),
-            message: "a descriptor lifecycle hook is already pending".to_owned(),
-            status: None,
-        });
+    if execution.pending_detach.is_some() {
+        return Some((
+            ResponseCode::Conflict,
+            "a live-child detach operation is already pending",
+        ));
     }
-    None
+    execution.lifecycle.as_ref().map(|_| {
+        (
+            ResponseCode::Conflict,
+            "a descriptor lifecycle hook is already pending",
+        )
+    })
 }
 
+/// Ask the group of `generation` to end, and give it the stop grace.
+///
+/// CONT follows TERM, so that a stopped group can act on it. When the grace has
+/// passed, the timer kills the group, once for each stop that begins here.
 pub(super) async fn begin_group_stop(
     client: &mut ProcessBrokerClient,
     generation: Generation,
-    pending_stop: &mut Option<StopCompletion>,
-    after: StopCompletion,
-    deadline: &mut Option<TokioInstant>,
-    stop_kill_sent: &mut bool,
-    pending_signals: &mut VecDeque<PendingSignal>,
+    execution: &mut ExecutionContext,
 ) -> Result<(), ExecutorError> {
-    request_group_stop(client, generation, pending_signals).await?;
-    *pending_stop = Some(after);
-    *stop_kill_sent = false;
-    *deadline = Some(TokioInstant::now() + SERVICE_STOP_GRACE);
-    Ok(())
-}
-
-pub(super) async fn request_group_stop(
-    client: &mut ProcessBrokerClient,
-    generation: Generation,
-    pending_signals: &mut VecDeque<PendingSignal>,
-) -> Result<(), ExecutorError> {
-    client
-        .signal(
-            generation,
-            BrokerSignalScope::Group,
-            ProcessSignal::Terminate,
-        )
-        .await?;
-    pending_signals.push_back(PendingSignal::Lifecycle);
-    client
-        .signal(
-            generation,
-            BrokerSignalScope::Group,
-            ProcessSignal::Continue,
-        )
-        .await?;
-    pending_signals.push_back(PendingSignal::Lifecycle);
+    for signal in [ProcessSignal::Terminate, ProcessSignal::Continue] {
+        client
+            .signal(generation, BrokerSignalScope::Group, signal)
+            .await?;
+        execution
+            .pending_signals
+            .push_back(PendingSignal::Lifecycle);
+    }
+    execution.stop_kill_sent = false;
+    execution.deadline = Some(TokioInstant::now() + SERVICE_STOP_GRACE);
     Ok(())
 }
 

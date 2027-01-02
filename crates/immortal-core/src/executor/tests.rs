@@ -438,15 +438,7 @@ async fn group_stop_drains_a_continue_acknowledgement_that_trails_the_reap()
     let mut client = ProcessBrokerClient::for_test(supervisor, broker_process()?);
     let (mut execution, generation) = started_execution()?;
 
-    begin_supervisor_shutdown(
-        &mut client,
-        &mut execution.machine,
-        &mut execution.pending_stop,
-        &mut execution.deadline,
-        &mut execution.stop_kill_sent,
-        &mut execution.pending_signals,
-    )
-    .await?;
+    begin_supervisor_shutdown(&mut client, &mut execution).await?;
     assert_eq!(execution.pending_signals.len(), 2, "TERM and CONT are owed");
     for event in [
         ProcessBrokerEvent::SignalDelivered { generation },
@@ -527,15 +519,7 @@ async fn draining_a_trailing_acknowledgement_starts_logger_shutdown() -> Result<
     let generation = execution.machine.preconditions_ready()?;
     execution.machine.child_started(generation)?;
 
-    begin_supervisor_shutdown(
-        &mut client,
-        &mut execution.machine,
-        &mut execution.pending_stop,
-        &mut execution.deadline,
-        &mut execution.stop_kill_sent,
-        &mut execution.pending_signals,
-    )
-    .await?;
+    begin_supervisor_shutdown(&mut client, &mut execution).await?;
     for event in [
         ProcessBrokerEvent::SignalDelivered { generation },
         ProcessBrokerEvent::Child {

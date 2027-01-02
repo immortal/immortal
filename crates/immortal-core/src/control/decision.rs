@@ -10,7 +10,7 @@
 mod tests;
 
 use crate::{
-    status::StatusSnapshot,
+    status::{ServiceState, StatusSnapshot, desired_state_name},
     supervisor::{DesiredState, Generation, StateMachine, SupervisorState},
 };
 
@@ -93,23 +93,24 @@ pub fn decide_request(
         );
     }
 
+    let starts = matches!(
+        request.operation,
+        Operation::Start | Operation::Once | Operation::Restart
+    );
+    if starts
+        && matches!(machine.state(), SupervisorState::Failed(_))
+        && machine.reset_failure().is_err()
+    {
+        return rejected(machine, ResponseCode::Internal, "unable to reset failure");
+    }
+
     let effect = match request.operation {
         Operation::Status => return status_decision(machine, generation),
         Operation::Start => {
-            if matches!(machine.state(), SupervisorState::Failed(_))
-                && machine.reset_failure().is_err()
-            {
-                return rejected(machine, ResponseCode::Internal, "unable to reset failure");
-            }
             machine.set_desired(DesiredState::Up);
             start_effect(machine.state())
         }
         Operation::Once => {
-            if matches!(machine.state(), SupervisorState::Failed(_))
-                && machine.reset_failure().is_err()
-            {
-                return rejected(machine, ResponseCode::Internal, "unable to reset failure");
-            }
             machine.set_desired(DesiredState::Once);
             start_effect(machine.state())
         }
@@ -118,11 +119,6 @@ pub fn decide_request(
             stop_effect(machine.state(), StopCompletion::Down)
         }
         Operation::Restart => {
-            if matches!(machine.state(), SupervisorState::Failed(_))
-                && machine.reset_failure().is_err()
-            {
-                return rejected(machine, ResponseCode::Internal, "unable to reset failure");
-            }
             machine.set_desired(DesiredState::Up);
             machine.state().live_generation().map_or_else(
                 || start_effect(machine.state()),
@@ -217,12 +213,7 @@ fn stop_effect(state: SupervisorState, after: StopCompletion) -> ControlEffect {
 
 fn rejected(machine: &StateMachine, code: ResponseCode, message: &str) -> ControlDecision {
     ControlDecision {
-        response: Response {
-            code,
-            generation: machine.state().generation(),
-            message: message.to_owned(),
-            status: None,
-        },
+        response: Response::rejected(code, machine.state().generation(), message),
         effect: ControlEffect::None,
     }
 }
@@ -230,34 +221,7 @@ fn rejected(machine: &StateMachine, code: ResponseCode, message: &str) -> Contro
 pub(crate) fn status_message(desired: DesiredState, state: SupervisorState) -> String {
     format!(
         "desired={} state={}",
-        desired_name(desired),
-        state_name(state)
+        desired_state_name(desired),
+        ServiceState::from(state).name()
     )
-}
-
-const fn desired_name(desired: DesiredState) -> &'static str {
-    match desired {
-        DesiredState::Up => "up",
-        DesiredState::Down => "down",
-        DesiredState::Once => "once",
-        DesiredState::Halt => "halt",
-        DesiredState::Exit => "exit",
-    }
-}
-
-const fn state_name(state: SupervisorState) -> &'static str {
-    match state {
-        SupervisorState::Initializing => "initializing",
-        SupervisorState::Down => "down",
-        SupervisorState::WaitingCondition => "waiting-condition",
-        SupervisorState::Starting(_) => "starting",
-        SupervisorState::Running(_) => "running",
-        SupervisorState::Ready(_) => "ready",
-        SupervisorState::Paused { .. } => "paused",
-        SupervisorState::Stopping(_) => "stopping",
-        SupervisorState::Backoff { .. } => "backoff",
-        SupervisorState::Completed(_) => "completed",
-        SupervisorState::Failed(_) => "failed",
-        SupervisorState::Exited => "exited",
-    }
 }

@@ -12,12 +12,12 @@ use tokio::time::Instant as TokioInstant;
 
 use super::{
     AuxiliaryExecution, BROKER_EVENT_TIMEOUT, CHILD_STARTUP_TIMEOUT, ChildEvent, ChildResult,
-    DesiredState, ExecutionContext, ExecutorError, FailureReason, Generation, LifecycleHookKind,
-    LifecycleHookState, PendingCompletion, PendingSignal, ProcessBrokerClient, ProcessBrokerEvent,
-    ProcessCommand, ProcessMode, ReadinessMode, ResponseCode, RestartDecision, RestartPolicy,
-    RestartTracker, RuntimeStatus, SERVICE_STOP_GRACE, ServiceConfig, StateMachine, StopCompletion,
-    SupervisionOutcome, SupervisorState, allocate_task, cancel_pending_work, elapsed_seconds,
-    jittered_backoff, request_group_stop, respond_lifecycle,
+    DesiredState, ExecutionContext, ExecutorError, FailureReason, Generation, LifecycleHookState,
+    PendingCompletion, PendingSignal, ProcessBrokerClient, ProcessBrokerEvent, ProcessCommand,
+    ProcessMode, ReadinessMode, ResponseCode, RestartDecision, RestartPolicy, RestartTracker,
+    RuntimeStatus, ServiceConfig, StateMachine, StopCompletion, SupervisionOutcome,
+    SupervisorState, allocate_task, begin_group_stop, cancel_pending_work, elapsed_seconds,
+    jittered_backoff, respond_lifecycle,
 };
 
 pub(super) async fn handle_service_child_event(
@@ -102,11 +102,10 @@ pub(super) async fn handle_lifetime_event(
     // A stop hook still running may stop the launcher itself, so the group
     // stop waits for it. One that already succeeded and only waits for this
     // closure has done its part: the launcher left behind is stopped now.
-    let stop_hook_running = execution.lifecycle.as_ref().is_some_and(|lifecycle| {
-        lifecycle.generation == generation
-            && lifecycle.kind == LifecycleHookKind::Stop
-            && lifecycle.state != LifecycleHookState::WaitingLifetime
-    });
+    let stop_hook_running = execution
+        .lifecycle
+        .as_ref()
+        .is_some_and(|lifecycle| lifecycle.is_running_stop_of(generation));
     if descriptor.launcher_result.is_none()
         && execution.machine.state().live_generation() == Some(generation)
         && !stop_hook_running
@@ -120,9 +119,7 @@ pub(super) async fn handle_lifetime_event(
         if !matches!(execution.machine.state(), SupervisorState::Stopping(_)) {
             execution.machine.begin_stop(generation)?;
         }
-        request_group_stop(client, generation, &mut execution.pending_signals).await?;
-        execution.stop_kill_sent = false;
-        execution.deadline = Some(TokioInstant::now() + SERVICE_STOP_GRACE);
+        begin_group_stop(client, generation, execution).await?;
     }
     finish_descriptor_generation(client, generation, post_exit, config, execution).await
 }
@@ -162,11 +159,11 @@ pub(super) async fn finish_descriptor_generation(
     else {
         return Ok(());
     };
-    if execution.lifecycle.as_ref().is_some_and(|lifecycle| {
-        lifecycle.generation == generation
-            && lifecycle.kind == LifecycleHookKind::Stop
-            && lifecycle.state != LifecycleHookState::WaitingLifetime
-    }) {
+    if execution
+        .lifecycle
+        .as_ref()
+        .is_some_and(|lifecycle| lifecycle.is_running_stop_of(generation))
+    {
         return Ok(());
     }
     let (Some(launcher), Some(lifetime)) = (descriptor.launcher_result, descriptor.lifetime_result)
@@ -178,9 +175,11 @@ pub(super) async fn finish_descriptor_generation(
     } else {
         launcher
     };
-    let lifecycle = if execution.lifecycle.as_ref().is_some_and(|lifecycle| {
-        lifecycle.generation == generation && lifecycle.kind == LifecycleHookKind::Stop
-    }) {
+    let lifecycle = if execution
+        .lifecycle
+        .as_ref()
+        .is_some_and(|lifecycle| lifecycle.is_stop_of(generation))
+    {
         execution.lifecycle.take()
     } else {
         None

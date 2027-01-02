@@ -20,10 +20,10 @@ use super::{
     LoggerShutdownState, LoggerShutdownTier, PreparedExecution, ProcessBrokerClient,
     ProcessBrokerEvent, ProcessGroupId, ProcessId, ProcessMode, ReadinessMode, ResponseCode,
     SERVICE_STOP_GRACE, SPAWN_FAILURE_EXIT, ServiceConfig, StateMachine, StopCompletion,
-    SupervisorState, act_on_recorded_readiness_failure, begin_lifecycle_hook, complete_generation,
-    finish_descriptor_generation, finish_detach, finish_signal_request, handle_auxiliary_event,
-    handle_lifetime_event, handle_service_child_event, logger_tier_is_down, publish_readiness,
-    request_group_stop, schedule_logger_restart,
+    SupervisorState, act_on_recorded_readiness_failure, begin_group_stop, begin_lifecycle_hook,
+    complete_generation, finish_descriptor_generation, finish_detach, finish_signal_request,
+    handle_auxiliary_event, handle_lifetime_event, handle_service_child_event, logger_tier_is_down,
+    publish_readiness, schedule_logger_restart,
 };
 use crate::status::{LoggerLastResult, SpawnDetail};
 
@@ -239,9 +239,7 @@ pub(super) async fn finish_lifecycle_success(
         // stop, and only the launcher is left: stop it now rather than wait
         // for a closure that already happened and then fail the stop.
         lifecycle.deadline = None;
-        request_group_stop(client, generation, &mut execution.pending_signals).await?;
-        execution.stop_kill_sent = false;
-        execution.deadline = Some(TokioInstant::now() + SERVICE_STOP_GRACE);
+        begin_group_stop(client, generation, execution).await?;
     } else {
         lifecycle.deadline =
             Some(TokioInstant::now() + Duration::from_secs(tracking.lifetime_timeout_seconds));
@@ -288,9 +286,7 @@ pub(super) async fn finish_lifecycle_failure(
         // the stop asked. The hook's failure is still reported.
         execution.pending_stop = lifecycle.after;
         if launcher_running {
-            request_group_stop(client, generation, &mut execution.pending_signals).await?;
-            execution.stop_kill_sent = false;
-            execution.deadline = Some(TokioInstant::now() + SERVICE_STOP_GRACE);
+            begin_group_stop(client, generation, execution).await?;
         }
     } else if lifecycle.kind == LifecycleHookKind::Stop {
         execution.machine.abort_stop(
@@ -354,9 +350,11 @@ fn stop_outlived_its_generation(machine: &StateMachine, lifecycle: &LifecycleExe
 /// There is no lifetime to wait for, so the stop has reached its goal and the
 /// client is answered. The hook itself is kept until its reap.
 fn settle_stop_without_a_service(generation: Generation, execution: &mut ExecutionContext) {
-    let Some(lifecycle) = execution.lifecycle.as_mut().filter(|lifecycle| {
-        lifecycle.generation == generation && lifecycle.kind == LifecycleHookKind::Stop
-    }) else {
+    let Some(lifecycle) = execution
+        .lifecycle
+        .as_mut()
+        .filter(|lifecycle| lifecycle.is_stop_of(generation))
+    else {
         return;
     };
     if lifecycle.after.is_some() {
@@ -603,9 +601,11 @@ fn keep_readiness_for_a_failed_stop(generation: Generation, execution: &mut Exec
     if execution.machine.state() != SupervisorState::Stopping(generation) {
         return;
     }
-    if let Some(lifecycle) = execution.lifecycle.as_mut().filter(|lifecycle| {
-        lifecycle.generation == generation && lifecycle.kind == LifecycleHookKind::Stop
-    }) {
+    if let Some(lifecycle) = execution
+        .lifecycle
+        .as_mut()
+        .filter(|lifecycle| lifecycle.is_stop_of(generation))
+    {
         lifecycle.resume_ready = true;
     }
 }
@@ -688,10 +688,7 @@ pub(super) async fn handle_readiness_failure(
         )
         .await
     } else {
-        request_group_stop(client, generation, &mut execution.pending_signals).await?;
-        execution.stop_kill_sent = false;
-        execution.deadline = Some(TokioInstant::now() + SERVICE_STOP_GRACE);
-        Ok(())
+        begin_group_stop(client, generation, execution).await
     }
 }
 

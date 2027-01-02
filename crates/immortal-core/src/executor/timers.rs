@@ -110,7 +110,7 @@ pub(super) async fn handle_executor_timer(
                 "the post-exit command start",
             ),
             AuxiliaryExecution::HookKilling(task) => {
-                keep_killing_auxiliary(client, execution, task, "post-exit hook cleanup").await?;
+                keep_killing_auxiliary(client, execution, task).await?;
             }
             _ => {
                 return Err(ExecutorError::Transition(TransitionError::Invalid {
@@ -123,12 +123,9 @@ pub(super) async fn handle_executor_timer(
         // hook was still being killed: the expired deadline is that cleanup's.
         SupervisorState::Down | SupervisorState::Exited | SupervisorState::Failed(_) => {
             match execution.auxiliary {
-                AuxiliaryExecution::Killing { task, .. } => {
-                    keep_killing_auxiliary(client, execution, task, "condition cleanup").await?;
-                }
-                AuxiliaryExecution::HookKilling(task) => {
-                    keep_killing_auxiliary(client, execution, task, "post-exit hook cleanup")
-                        .await?;
+                AuxiliaryExecution::Killing { task, .. }
+                | AuxiliaryExecution::HookKilling(task) => {
+                    keep_killing_auxiliary(client, execution, task).await?;
                 }
                 _ => {
                     return Err(ExecutorError::Transition(TransitionError::Invalid {
@@ -250,22 +247,24 @@ pub(super) async fn handle_lifecycle_timer(
 }
 
 /// Keep waiting for the reap of a killed condition or post-exit hook,
-/// repeating the kill as [`keep_killing_task`] does, or give up on it as
-/// `operation` while the supervisor is ending.
+/// repeating the kill as [`keep_killing_task`] does, or give up on it while the
+/// supervisor is ending.
 async fn keep_killing_auxiliary(
     client: &mut ProcessBrokerClient,
     execution: &mut ExecutionContext,
     task: BrokerTaskId,
-    operation: &'static str,
 ) -> Result<(), ExecutorError> {
+    let (operation, what) = if execution.auxiliary.is_hook() {
+        (
+            "post-exit hook cleanup",
+            "the end of the killed post-exit command",
+        )
+    } else {
+        ("condition cleanup", "the end of the killed start condition")
+    };
     if ending(&execution.machine, execution.shutdown_requested) {
         return Err(ExecutorError::BrokerTimedOut(operation));
     }
-    let what = if operation == "condition cleanup" {
-        "the end of the killed start condition"
-    } else {
-        "the end of the killed post-exit command"
-    };
     execution.deadline = Some(
         keep_killing_task(
             client,
@@ -319,7 +318,7 @@ pub(super) async fn handle_waiting_timer(
             Ok(())
         }
         (Some(_), Some(_), AuxiliaryExecution::Killing { task, .. }) => {
-            keep_killing_auxiliary(client, execution, task, "condition cleanup").await
+            keep_killing_auxiliary(client, execution, task).await
         }
         _ => Err(ExecutorError::OperatingSystem(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -368,13 +367,12 @@ pub(super) async fn cancel_auxiliary(
 }
 
 pub(super) fn allocate_task(execution: &mut ExecutionContext) -> io::Result<BrokerTaskId> {
-    let task = BrokerTaskId::new(execution.next_task).ok_or_else(|| {
-        io::Error::other("pre-start condition task identifier space is exhausted")
-    })?;
+    let task = BrokerTaskId::new(execution.next_task)
+        .ok_or_else(|| io::Error::other("broker task identifier space is exhausted"))?;
     execution.next_task = execution
         .next_task
         .checked_add(1)
-        .ok_or_else(|| io::Error::other("pre-start condition task identifier overflow"))?;
+        .ok_or_else(|| io::Error::other("broker task identifier overflow"))?;
     Ok(task)
 }
 pub(super) async fn start_service(

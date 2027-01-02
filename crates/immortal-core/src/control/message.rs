@@ -230,6 +230,20 @@ pub struct Response {
 }
 
 impl Response {
+    /// Refuse a request, with the reason in words.
+    pub(crate) fn rejected(
+        code: ResponseCode,
+        generation: Option<Generation>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            generation,
+            message: message.into(),
+            status: None,
+        }
+    }
+
     /// Encode one complete bounded response frame.
     ///
     /// # Errors

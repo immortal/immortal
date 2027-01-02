@@ -393,13 +393,7 @@ pub(super) fn schedule_logger_restart(
         logger.state = LoggerExecutionState::Failed;
         return;
     }
-    let exponent = logger.failure_streak.saturating_sub(1);
-    let factor = u64::from(restart.backoff.multiplier).saturating_pow(exponent);
-    let base_seconds = restart
-        .backoff
-        .initial_seconds
-        .saturating_mul(factor)
-        .min(restart.backoff.max_seconds);
+    let base_seconds = restart.backoff.delay_seconds(logger.failure_streak);
     let seed = u64::from(logger.logger.pipeline())
         .saturating_mul(u64::from(u16::MAX).saturating_add(1))
         .saturating_add(u64::from(logger.logger.stage()));

@@ -42,6 +42,25 @@ pub enum ServiceState {
     Exited,
 }
 
+impl From<SupervisorState> for ServiceState {
+    fn from(state: SupervisorState) -> Self {
+        match state {
+            SupervisorState::Initializing => Self::Initializing,
+            SupervisorState::Down => Self::Down,
+            SupervisorState::WaitingCondition => Self::WaitingCondition,
+            SupervisorState::Starting(_) => Self::Starting,
+            SupervisorState::Running(_) => Self::Running,
+            SupervisorState::Ready(_) => Self::Ready,
+            SupervisorState::Paused { .. } => Self::Paused,
+            SupervisorState::Stopping(_) => Self::Stopping,
+            SupervisorState::Backoff { .. } => Self::Backoff,
+            SupervisorState::Completed(_) => Self::Completed,
+            SupervisorState::Failed(_) => Self::Failed,
+            SupervisorState::Exited => Self::Exited,
+        }
+    }
+}
+
 impl ServiceState {
     /// Stable lowercase output name.
     #[must_use]
@@ -321,20 +340,6 @@ impl StatusSnapshot {
     /// Produce a valid childless snapshot before the process executor exists.
     #[must_use]
     pub fn from_machine(machine: &StateMachine) -> Self {
-        let state = match machine.state() {
-            SupervisorState::Initializing => ServiceState::Initializing,
-            SupervisorState::Down => ServiceState::Down,
-            SupervisorState::WaitingCondition => ServiceState::WaitingCondition,
-            SupervisorState::Starting(_) => ServiceState::Starting,
-            SupervisorState::Running(_) => ServiceState::Running,
-            SupervisorState::Ready(_) => ServiceState::Ready,
-            SupervisorState::Paused { .. } => ServiceState::Paused,
-            SupervisorState::Stopping(_) => ServiceState::Stopping,
-            SupervisorState::Backoff { .. } => ServiceState::Backoff,
-            SupervisorState::Completed(_) => ServiceState::Completed,
-            SupervisorState::Failed(_) => ServiceState::Failed,
-            SupervisorState::Exited => ServiceState::Exited,
-        };
         let readiness = match machine.state() {
             SupervisorState::Running(_) | SupervisorState::Paused { ready: false, .. } => {
                 ReadinessStatus::Waiting
@@ -353,7 +358,7 @@ impl StatusSnapshot {
             supervisor_pid: None,
             main_pid: None,
             desired: machine.desired(),
-            state,
+            state: machine.state().into(),
             readiness,
             uptime_seconds: None,
             down_seconds: None,

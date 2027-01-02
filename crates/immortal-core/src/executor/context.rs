@@ -295,6 +295,18 @@ pub(super) struct LifecycleExecution {
     pub(super) timeout: Duration,
 }
 
+impl LifecycleExecution {
+    /// Whether this is the stop hook of `generation`.
+    pub(super) fn is_stop_of(&self, generation: Generation) -> bool {
+        self.generation == generation && self.kind == LifecycleHookKind::Stop
+    }
+
+    /// Whether the stop hook of `generation` has not succeeded yet.
+    pub(super) fn is_running_stop_of(&self, generation: Generation) -> bool {
+        self.is_stop_of(generation) && self.state != LifecycleHookState::WaitingLifetime
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct DescriptorExecution {
     pub(super) generation: Generation,

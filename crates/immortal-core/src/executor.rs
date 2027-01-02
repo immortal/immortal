@@ -86,9 +86,9 @@ use self::{
         PendingCompletion, PendingDetach, PendingSignal, RuntimeStatus, is_due,
     },
     control::{
-        LifecycleHookRequest, apply_control_command, begin_lifecycle_hook,
+        LifecycleHookRequest, apply_control_command, begin_group_stop, begin_lifecycle_hook,
         begin_lost_runtime_shutdown, begin_requested_shutdown, begin_termination,
-        cancel_pending_work, next_executor_event, request_group_stop,
+        cancel_pending_work, next_executor_event,
     },
     events::{
         finish_lifecycle_failure, handle_broker_event, handle_readiness_failure, respond_lifecycle,

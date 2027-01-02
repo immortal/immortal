@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 
-use crate::config::{RestartConfig, RestartPolicy, StartConditionConfig};
+use crate::config::{BackoffConfig, RestartConfig, RestartPolicy, StartConditionConfig};
 
 use super::{ChildResult, DesiredState, FailureReason};
 
@@ -50,14 +50,13 @@ impl ConditionTracker {
     #[must_use]
     pub fn failed(&mut self, condition: &StartConditionConfig) -> ConditionRetry {
         self.failure_streak = self.failure_streak.saturating_add(1);
-        let exponent = self.failure_streak.saturating_sub(1);
-        let factor = u64::from(condition.backoff.multiplier).saturating_pow(exponent);
         ConditionRetry {
-            base_delay_seconds: condition
-                .backoff
-                .initial_seconds
-                .saturating_mul(factor)
-                .min(condition.backoff.max_seconds),
+            base_delay_seconds: backoff_seconds(
+                self.failure_streak,
+                condition.backoff.initial_seconds,
+                condition.backoff.multiplier,
+                condition.backoff.max_seconds,
+            ),
             jitter_percent: condition.backoff.jitter_percent,
         }
     }
@@ -193,7 +192,7 @@ impl RestartTracker {
         self.short_run_streak = self.short_run_streak.saturating_add(1);
         self.restarts = self.restarts.saturating_add(1);
         RestartDecision::Restart {
-            base_delay_seconds: backoff_seconds(self.short_run_streak, restart),
+            base_delay_seconds: restart.backoff.delay_seconds(self.short_run_streak),
             jitter_percent: restart.backoff.jitter_percent,
         }
     }
@@ -226,12 +225,20 @@ impl RestartTracker {
     }
 }
 
-fn backoff_seconds(streak: u32, restart: &RestartConfig) -> u64 {
-    let exponent = streak.saturating_sub(1);
-    let factor = u64::from(restart.backoff.multiplier).saturating_pow(exponent);
-    restart
-        .backoff
-        .initial_seconds
-        .saturating_mul(factor)
-        .min(restart.backoff.max_seconds)
+/// Delay before the next attempt after `streak` failures, without jitter.
+fn backoff_seconds(streak: u32, initial: u64, multiplier: u32, max: u64) -> u64 {
+    let factor = u64::from(multiplier).saturating_pow(streak.saturating_sub(1));
+    initial.saturating_mul(factor).min(max)
+}
+
+impl BackoffConfig {
+    /// Delay before the next attempt after `streak` failures, without jitter.
+    pub(crate) fn delay_seconds(&self, streak: u32) -> u64 {
+        backoff_seconds(
+            streak,
+            self.initial_seconds,
+            self.multiplier,
+            self.max_seconds,
+        )
+    }
 }
