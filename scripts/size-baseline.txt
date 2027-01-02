@@ -1,10 +1,8 @@
 inline-test 233 crates/immortal-core/src/config/document.rs
 inline-test 226 crates/immortal-core/src/config/paths.rs
 inline-test 228 crates/immortal-core/src/config/validate.rs
-production 576 crates/immortal-core/src/control/message.rs
 production 590 crates/immortal-core/src/control/server.rs
 test 937 crates/immortal-core/src/control/tests.rs
-production 643 crates/immortal-core/src/executor/context.rs
 production 812 crates/immortal-core/src/executor/control.rs
 production 852 crates/immortal-core/src/executor/events.rs
 test 822 crates/immortal-core/src/executor/tests.rs
@@ -16,7 +14,6 @@ production 503 crates/immortal-core/src/process/spawn.rs
 production 700 crates/immortal-core/src/reconcile/snapshots.rs
 test 862 crates/immortal-core/src/reconcile/tests.rs
 production 721 crates/immortal-core/src/runtime.rs
-production 544 crates/immortal-core/src/status.rs
 inline-test 281 crates/immortal-core/src/watch.rs
 test 934 crates/immortal-core/tests/broker_retiring_group_contract.rs
 inline-test 432 crates/immortal/src/cli/commands/mod.rs

@@ -7,24 +7,27 @@
 //! serialized executor event, so no process or descriptor ownership crosses a
 //! concurrent boundary.
 
+mod loggers;
+mod runtime_status;
+
 use std::{
     collections::VecDeque,
-    io,
     path::PathBuf,
     time::{Duration, Instant},
 };
 
 use tokio::time::Instant as TokioInstant;
 
+pub(super) use self::{
+    loggers::{LoggerExecution, LoggerExecutionState, LoggerShutdownState, LoggerShutdownTier},
+    runtime_status::RuntimeStatus,
+};
 use super::{
     BrokerLoggerId, BrokerSignalScope, BrokerTaskId, ChildResult, ConditionTracker, ControlCommand,
-    DesiredState, FailureReason, Generation, LastResult, OverdueReports, OwnedPidFile,
-    ProcessBrokerClient, ProcessBrokerError, ProcessBrokerEvent, ProcessId, ProcessSignal,
-    Response, RestartTracker, ServiceConfig, StateMachine, StatusSnapshot, StopCompletion,
-    SupervisorState, elapsed_seconds, logger_status, reported_command,
+    DesiredState, FailureReason, Generation, OverdueReports, ProcessBrokerClient,
+    ProcessBrokerError, ProcessBrokerEvent, ProcessSignal, Response, RestartTracker, ServiceConfig,
+    StateMachine, StopCompletion,
 };
-use crate::diagnostic::report;
-use crate::status::{LoggerLastResult, LoggerStatus, SpawnDetail};
 
 pub(super) enum ExecutorEvent {
     Broker(ProcessBrokerEvent),
@@ -311,156 +314,6 @@ impl DescriptorExecution {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum LoggerShutdownTier {
-    FileAdapters,
-    SharedLogger,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum LoggerShutdownState {
-    Running,
-    Preparing {
-        deadline: TokioInstant,
-    },
-    ClosingInputs {
-        deadline: TokioInstant,
-    },
-    Draining {
-        deadline: TokioInstant,
-        tier: LoggerShutdownTier,
-    },
-    Terminating {
-        deadline: TokioInstant,
-        kill_sent: bool,
-        tier: LoggerShutdownTier,
-    },
-    Complete,
-}
-
-impl LoggerShutdownState {
-    pub(super) const fn deadline(self) -> Option<TokioInstant> {
-        match self {
-            Self::Preparing { deadline }
-            | Self::ClosingInputs { deadline }
-            | Self::Draining { deadline, .. }
-            | Self::Terminating { deadline, .. } => Some(deadline),
-            Self::Running | Self::Complete => None,
-        }
-    }
-
-    pub(super) const fn permits_restart(self) -> bool {
-        matches!(self, Self::Running)
-    }
-}
-
-/// One logger's most recent failure and where it falls among all of them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct LoggerFailure {
-    pub(super) result: LoggerLastResult,
-    /// Position in the supervisor-wide order of logger failures; a later
-    /// failure has a larger value.
-    pub(super) order: u64,
-    /// Task still awaiting collection after this failure. Its reap is cleanup
-    /// of the failed start, so it must not replace the recorded cause; a reap
-    /// of any other task is a new failure.
-    pub(super) cleanup: Option<BrokerTaskId>,
-}
-
-pub(super) struct LoggerExecution {
-    pub(super) failure_streak: u32,
-    /// Most recent failure, kept until this logger runs again so status can
-    /// say why it is not healthy.
-    pub(super) last_failure: Option<LoggerFailure>,
-    pub(super) logger: BrokerLoggerId,
-    pub(super) state: LoggerExecutionState,
-}
-
-impl LoggerExecution {
-    pub(super) const fn new(logger: BrokerLoggerId) -> Self {
-        Self {
-            failure_streak: 0,
-            last_failure: None,
-            logger,
-            state: LoggerExecutionState::Down,
-        }
-    }
-
-    /// Record this logger's newest failure and advance the shared `failures`
-    /// count that orders it after every earlier one.
-    ///
-    /// `cleanup` names the task whose later reap belongs to this failure.
-    pub(super) const fn record_failure(
-        &mut self,
-        failures: &mut u64,
-        result: LoggerLastResult,
-        cleanup: Option<BrokerTaskId>,
-    ) {
-        *failures = failures.saturating_add(1);
-        self.last_failure = Some(LoggerFailure {
-            result,
-            order: *failures,
-            cleanup,
-        });
-    }
-
-    /// Whether reaping `task` only completes the failure already recorded.
-    pub(super) fn reap_completes_failure(&self, task: BrokerTaskId) -> bool {
-        self.last_failure
-            .is_some_and(|failure| failure.cleanup == Some(task))
-    }
-}
-
-/// The most recent failure among loggers which have not run again since.
-pub(super) fn latest_logger_failure(loggers: &[LoggerExecution]) -> Option<LoggerLastResult> {
-    loggers
-        .iter()
-        .filter_map(|logger| logger.last_failure)
-        .max_by_key(|failure| failure.order)
-        .map(|failure| failure.result)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum LoggerExecutionState {
-    Down,
-    Starting {
-        task: BrokerTaskId,
-        deadline: TokioInstant,
-    },
-    Running {
-        task: BrokerTaskId,
-        started_at: Instant,
-    },
-    Backoff {
-        deadline: TokioInstant,
-    },
-    Failed,
-    Killing {
-        task: BrokerTaskId,
-        deadline: TokioInstant,
-    },
-}
-
-impl LoggerExecutionState {
-    pub(super) const fn task(self) -> Option<BrokerTaskId> {
-        match self {
-            Self::Starting { task, .. }
-            | Self::Running { task, .. }
-            | Self::Killing { task, .. } => Some(task),
-            Self::Down | Self::Backoff { .. } | Self::Failed => None,
-        }
-    }
-
-    pub(super) const fn deadline(self) -> Option<TokioInstant> {
-        match self {
-            Self::Starting { deadline, .. }
-            | Self::Backoff { deadline }
-            | Self::Killing { deadline, .. } => Some(deadline),
-            Self::Down | Self::Running { .. } | Self::Failed => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum AuxiliaryExecution {
     #[default]
@@ -519,125 +372,4 @@ pub(super) struct PendingDetach {
     pub(super) generation: Generation,
     pub(super) command: ControlCommand,
     pub(super) success: Response,
-}
-
-pub(super) struct RuntimeStatus {
-    pub(super) command: Vec<String>,
-    pub(super) down_since: Option<Instant>,
-    pub(super) failures: u64,
-    /// Generation which succeeded and was left down by its restart policy.
-    pub(super) completed: Option<Generation>,
-    pub(super) last_result: Option<ChildResult>,
-    pub(super) last_readiness_failed: bool,
-    pub(super) last_start_failed: bool,
-    /// Stage and cause of the most recent failed start, published only while
-    /// `last_start_failed` holds.
-    pub(super) last_spawn_failure: Option<SpawnDetail>,
-    pub(super) main_pid: Option<u32>,
-    pub(super) main_pid_file: Option<OwnedPidFile>,
-    pub(super) main_pid_path: Option<PathBuf>,
-    pub(super) readiness_failed: bool,
-    pub(super) started_at: Option<Instant>,
-}
-
-impl RuntimeStatus {
-    pub(super) fn new(config: &ServiceConfig) -> Self {
-        Self {
-            command: reported_command(&config.command),
-            down_since: None,
-            failures: 0,
-            completed: None,
-            last_result: None,
-            last_readiness_failed: false,
-            last_start_failed: false,
-            last_spawn_failure: None,
-            main_pid: None,
-            main_pid_file: None,
-            main_pid_path: config.pid_files.main.clone(),
-            readiness_failed: false,
-            started_at: None,
-        }
-    }
-
-    /// Record the running process and publish its PID file.
-    ///
-    /// The file only informs others. One that cannot be written, because its
-    /// directory is gone or the disk is full, is reported and never ends a
-    /// service that runs.
-    pub(super) fn publish_main_pid(&mut self, process: ProcessId) -> io::Result<()> {
-        let process = u32::try_from(process.get())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "child PID is outside u32"))?;
-        self.main_pid = Some(process);
-        self.main_pid_file = self.main_pid_path.as_deref().and_then(|path| {
-            OwnedPidFile::publish(path, process)
-                .inspect_err(|error| {
-                    report(format_args!(
-                        "immortal: unable to write PID file {}: {error}",
-                        path.display()
-                    ));
-                })
-                .ok()
-        });
-        Ok(())
-    }
-
-    pub(super) fn clear_main_pid(&mut self) {
-        self.main_pid = None;
-        self.main_pid_file = None;
-    }
-
-    pub(super) fn snapshot(
-        &self,
-        machine: &StateMachine,
-        tracker: &RestartTracker,
-        deadline: Option<TokioInstant>,
-        loggers: &[LoggerExecution],
-    ) -> StatusSnapshot {
-        let mut snapshot = StatusSnapshot::from_machine(machine);
-        snapshot.supervisor_pid = Some(std::process::id());
-        snapshot.main_pid = self.main_pid;
-        snapshot.uptime_seconds = self.started_at.map(elapsed_seconds);
-        snapshot.down_seconds = self.down_since.map(elapsed_seconds);
-        snapshot.starts = tracker.total_starts();
-        snapshot.failures = self.failures;
-        snapshot.completed = self.completed.is_some();
-        snapshot.last_result = self.last_result.map(|result| {
-            if self.last_readiness_failed {
-                LastResult::ReadinessTimeout
-            } else if self.last_start_failed {
-                LastResult::SpawnFailed
-            } else {
-                match result {
-                    ChildResult::Exited(code) => LastResult::Exited(code),
-                    ChildResult::Signaled(signal) => LastResult::Signaled(signal),
-                    ChildResult::LifetimeClosed => LastResult::LifetimeClosed,
-                    ChildResult::LifetimeFailed => LastResult::LifetimeFailed,
-                }
-            }
-        });
-        snapshot.backoff_seconds = if matches!(machine.state(), SupervisorState::Backoff { .. }) {
-            deadline.map(|deadline| {
-                deadline
-                    .saturating_duration_since(TokioInstant::now())
-                    .as_secs()
-            })
-        } else {
-            None
-        };
-        snapshot.last_spawn_failure = if snapshot.last_result == Some(LastResult::SpawnFailed) {
-            self.last_spawn_failure
-        } else {
-            None
-        };
-        snapshot.logger = logger_status(loggers);
-        // A failure is published only as the reason a stage is not running.
-        snapshot.logger_last_result = match snapshot.logger {
-            LoggerStatus::Starting | LoggerStatus::Backoff | LoggerStatus::Failed => {
-                latest_logger_failure(loggers)
-            }
-            LoggerStatus::NotConfigured | LoggerStatus::Ready => None,
-        };
-        snapshot.command.clone_from(&self.command);
-        snapshot
-    }
 }
