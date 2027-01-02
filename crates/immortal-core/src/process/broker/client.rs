@@ -26,9 +26,7 @@ use super::types::{BrokerSignalScope, BrokerTaskId};
 #[cfg(test)]
 use super::wire::write_event;
 use super::wire::{read_event, write_request};
-use super::{
-    BrokerEvent, BrokerRequest, BrokerSignalTarget, ProcessCommand, ProcessId, ProcessSignal,
-};
+use super::{BrokerEvent, BrokerRequest, ProcessCommand, ProcessId, ProcessSignal};
 
 const SUPERVISOR_EVENT_CAPACITY: usize = 32;
 
@@ -336,15 +334,11 @@ impl ProcessBrokerClient {
         let generation = task.generation().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "invalid auxiliary task ID")
         })?;
-        let target = match scope {
-            BrokerSignalScope::Process => BrokerSignalTarget::Process,
-            BrokerSignalScope::Group => BrokerSignalTarget::Group,
-        };
         write_request(
             &mut self.writer,
             &BrokerRequest::Signal {
                 generation,
-                target,
+                target: scope,
                 signal,
             },
         )
@@ -363,15 +357,11 @@ impl ProcessBrokerClient {
         scope: BrokerSignalScope,
         signal: ProcessSignal,
     ) -> Result<(), ProcessBrokerError> {
-        let target = match scope {
-            BrokerSignalScope::Process => BrokerSignalTarget::Process,
-            BrokerSignalScope::Group => BrokerSignalTarget::Group,
-        };
         write_request(
             &mut self.writer,
             &BrokerRequest::Signal {
                 generation,
-                target,
+                target: scope,
                 signal,
             },
         )

@@ -35,8 +35,8 @@ use super::logging::{BrokerLoggerId, BrokerLogging};
 use super::reap::collect_closed_helper;
 use super::retiring::RetiringGroups;
 use super::state::{
-    BrokerGeneration, BrokerOwnedProcess, BrokerRuntimeState, BrokerSpawnState,
-    LifetimeObservation, LifetimeState, ReadinessObservation,
+    BrokerGeneration, BrokerOwnedProcess, BrokerRuntimeState, LifetimeObservation, LifetimeState,
+    ReadinessObservation,
 };
 use super::wire::write_event;
 use super::{
@@ -55,49 +55,32 @@ pub(super) async fn handle_spawn<W>(
     readiness_timeout: Option<Duration>,
     lifetime_tracking: bool,
     writer: &mut W,
-    mut state: BrokerSpawnState<'_>,
+    state: &mut BrokerRuntimeState,
 ) -> Result<(), ProcessBrokerError>
 where
     W: AsyncWrite + Unpin,
 {
     if state.generations.contains_key(&generation) {
-        return write_event(
-            writer,
-            &BrokerEvent::SpawnFailed {
-                generation,
-                stage: SpawnStage::Specification,
-                failure: SpawnFailure::InvalidForkContract,
-                os_error: None,
-                cleanup_pending: None,
-            },
-        )
-        .await;
+        return write_event(writer, &refused_spawn(generation)).await;
     }
-    let prepared =
-        match prepare_service_spawn(command, readiness_timeout, lifetime_tracking, state.logging) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                return write_event(
-                    writer,
-                    &BrokerEvent::SpawnFailed {
-                        generation,
-                        stage: SpawnStage::DescriptorMapping,
-                        failure: SpawnFailure::OperatingSystem,
-                        os_error: error.raw_os_error(),
-                        cleanup_pending: None,
-                    },
-                )
-                .await;
-            }
-        };
+    let prepared = match prepare_service_spawn(
+        command,
+        readiness_timeout,
+        lifetime_tracking,
+        &state.logging,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return write_event(writer, &unprepared_spawn(generation, &error)).await;
+        }
+    };
     let PreparedServiceSpawn {
         command,
         descriptors,
         lifetime_waiter,
         readiness_waiter,
     } = prepared;
-    let spawn_result = spawn_guarded(command, startup_timeout, descriptors, state.retiring);
-    match spawn_result {
+    match spawn_guarded(command, startup_timeout, descriptors, &mut state.retiring) {
         Ok(guarded) => {
             let event = register_spawned_service(
                 generation,
@@ -105,30 +88,13 @@ where
                 lifetime_waiter,
                 lifetime_tracking,
                 readiness_waiter,
-                &mut state,
+                state,
             );
             write_event(writer, &event).await
         }
-        Err(GuardedSpawnFailure { error, helper }) => {
-            if let Some(helper) = helper {
-                collect_closed_helper(generation, helper, state.processes)?;
-            }
-            if let Some(process) = error.cleanup_pending() {
-                state
-                    .processes
-                    .insert(process, BrokerOwnedProcess::Generation(generation));
-            }
-            write_event(
-                writer,
-                &BrokerEvent::SpawnFailed {
-                    generation,
-                    stage: error.stage(),
-                    failure: error.failure(),
-                    os_error: error.raw_os_error(),
-                    cleanup_pending: error.cleanup_pending(),
-                },
-            )
-            .await
+        Err(failure) => {
+            let event = account_failed_spawn(generation, &failure, &mut state.processes)?;
+            write_event(writer, &event).await
         }
     }
 }
@@ -139,9 +105,8 @@ fn register_spawned_service(
     lifetime_waiter: Option<UnixStream>,
     lifetime_tracking: bool,
     readiness_waiter: Option<(UnixStream, Duration)>,
-    state: &mut BrokerSpawnState<'_>,
+    state: &mut BrokerRuntimeState,
 ) -> BrokerEvent {
-    let child = guarded.child;
     if let Some((mut broker_stream, timeout)) = readiness_waiter {
         let sender = state.readiness_sender.clone();
         state.awaiting_readiness.insert(generation);
@@ -161,25 +126,41 @@ fn register_spawned_service(
                 .await;
         });
     }
+    let lifetime = if lifetime_tracking {
+        LifetimeState::Tracking
+    } else {
+        LifetimeState::Foreground
+    };
+    register_guarded(generation, guarded, lifetime, state)
+}
+
+/// Record a guarded spawn, its child, and its helper as owned.
+fn register_guarded(
+    generation: Generation,
+    guarded: GuardedSpawn,
+    lifetime: LifetimeState,
+    state: &mut BrokerRuntimeState,
+) -> BrokerEvent {
+    let GuardedSpawn {
+        child,
+        guard,
+        guard_process,
+    } = guarded;
     state
         .processes
         .insert(child.process(), BrokerOwnedProcess::Generation(generation));
     state
         .processes
-        .insert(guarded.guard_process, BrokerOwnedProcess::Guard(generation));
+        .insert(guard_process, BrokerOwnedProcess::Guard(generation));
     register_generation(
-        state.generations,
-        state.retiring,
+        &mut state.generations,
+        &mut state.retiring,
         generation,
         BrokerGeneration {
             child: Some(child),
             group: child.group(),
-            guard: Some(guarded.guard),
-            lifetime: if lifetime_tracking {
-                LifetimeState::Tracking
-            } else {
-                LifetimeState::Foreground
-            },
+            guard: Some(guard),
+            lifetime,
         },
     );
     BrokerEvent::Started {
@@ -203,6 +184,54 @@ fn register_generation(
 ) {
     retiring.forget(entry.group);
     generations.insert(generation, entry);
+}
+
+/// Keep what a failed start left behind, until it is reaped, and report it.
+///
+/// # Errors
+///
+/// Returns a failure to collect the helper of the dropped guard.
+fn account_failed_spawn(
+    generation: Generation,
+    failure: &GuardedSpawnFailure,
+    processes: &mut BTreeMap<ProcessId, BrokerOwnedProcess>,
+) -> Result<BrokerEvent, ProcessBrokerError> {
+    if let Some(helper) = failure.helper {
+        collect_closed_helper(generation, helper, processes)?;
+    }
+    let error = &failure.error;
+    if let Some(process) = error.cleanup_pending() {
+        processes.insert(process, BrokerOwnedProcess::Generation(generation));
+    }
+    Ok(BrokerEvent::SpawnFailed {
+        generation,
+        stage: error.stage(),
+        failure: error.failure(),
+        os_error: error.raw_os_error(),
+        cleanup_pending: error.cleanup_pending(),
+    })
+}
+
+/// A request that the broker's own state rules out.
+const fn refused_spawn(generation: Generation) -> BrokerEvent {
+    BrokerEvent::SpawnFailed {
+        generation,
+        stage: SpawnStage::Specification,
+        failure: SpawnFailure::InvalidForkContract,
+        os_error: None,
+        cleanup_pending: None,
+    }
+}
+
+/// A start that failed before a group was reserved for it.
+fn unprepared_spawn(generation: Generation, error: &io::Error) -> BrokerEvent {
+    BrokerEvent::SpawnFailed {
+        generation,
+        stage: SpawnStage::DescriptorMapping,
+        failure: SpawnFailure::OperatingSystem,
+        os_error: error.raw_os_error(),
+        cleanup_pending: None,
+    }
 }
 
 struct PreparedServiceSpawn {
@@ -331,89 +360,25 @@ pub(super) async fn handle_logger_spawn<W>(
 where
     W: AsyncWrite + Unpin,
 {
-    let BrokerRuntimeState {
-        generations,
-        logging,
-        processes,
-        retiring,
-        ..
-    } = state;
-    if generations.contains_key(&generation) || !logging.is_available(logger, generation) {
-        return write_event(
-            writer,
-            &BrokerEvent::SpawnFailed {
-                generation,
-                stage: SpawnStage::Specification,
-                failure: SpawnFailure::InvalidForkContract,
-                os_error: None,
-                cleanup_pending: None,
-            },
-        )
-        .await;
+    if state.generations.contains_key(&generation)
+        || !state.logging.is_available(logger, generation)
+    {
+        return write_event(writer, &refused_spawn(generation)).await;
     }
-    let (command, descriptors) = match logging.logger_command(logger) {
+    let (command, descriptors) = match state.logging.logger_command(logger) {
         Ok(prepared) => prepared,
         Err(error) => {
-            return write_event(
-                writer,
-                &BrokerEvent::SpawnFailed {
-                    generation,
-                    stage: SpawnStage::DescriptorMapping,
-                    failure: SpawnFailure::OperatingSystem,
-                    os_error: error.raw_os_error(),
-                    cleanup_pending: None,
-                },
-            )
-            .await;
+            return write_event(writer, &unprepared_spawn(generation, &error)).await;
         }
     };
-    match spawn_guarded(command, startup_timeout, descriptors, retiring) {
+    let event = match spawn_guarded(command, startup_timeout, descriptors, &mut state.retiring) {
         Ok(guarded) => {
-            let child = guarded.child;
-            logging.register(logger, generation)?;
-            processes.insert(child.process(), BrokerOwnedProcess::Generation(generation));
-            processes.insert(guarded.guard_process, BrokerOwnedProcess::Guard(generation));
-            register_generation(
-                generations,
-                retiring,
-                generation,
-                BrokerGeneration {
-                    child: Some(child),
-                    group: child.group(),
-                    guard: Some(guarded.guard),
-                    lifetime: LifetimeState::Foreground,
-                },
-            );
-            write_event(
-                writer,
-                &BrokerEvent::Started {
-                    generation,
-                    process: child.process(),
-                    group: child.group(),
-                },
-            )
-            .await
+            state.logging.register(logger, generation)?;
+            register_guarded(generation, guarded, LifetimeState::Foreground, state)
         }
-        Err(GuardedSpawnFailure { error, helper }) => {
-            if let Some(helper) = helper {
-                collect_closed_helper(generation, helper, processes)?;
-            }
-            if let Some(process) = error.cleanup_pending() {
-                processes.insert(process, BrokerOwnedProcess::Generation(generation));
-            }
-            write_event(
-                writer,
-                &BrokerEvent::SpawnFailed {
-                    generation,
-                    stage: error.stage(),
-                    failure: error.failure(),
-                    os_error: error.raw_os_error(),
-                    cleanup_pending: error.cleanup_pending(),
-                },
-            )
-            .await
-        }
-    }
+        Err(failure) => account_failed_spawn(generation, &failure, &mut state.processes)?,
+    };
+    write_event(writer, &event).await
 }
 
 /// Start the stop hook of supervisor-loss cleanup in a guarded group.
@@ -432,35 +397,11 @@ pub(super) fn spawn_guarded_hook(
 ) -> Result<bool, ProcessBrokerError> {
     match spawn_guarded(command, startup_timeout, [], &mut state.retiring) {
         Ok(guarded) => {
-            let child = guarded.child;
-            state
-                .processes
-                .insert(child.process(), BrokerOwnedProcess::Generation(generation));
-            state
-                .processes
-                .insert(guarded.guard_process, BrokerOwnedProcess::Guard(generation));
-            register_generation(
-                &mut state.generations,
-                &mut state.retiring,
-                generation,
-                BrokerGeneration {
-                    child: Some(child),
-                    group: child.group(),
-                    guard: Some(guarded.guard),
-                    lifetime: LifetimeState::Foreground,
-                },
-            );
+            register_guarded(generation, guarded, LifetimeState::Foreground, state);
             Ok(true)
         }
-        Err(GuardedSpawnFailure { error, helper }) => {
-            if let Some(helper) = helper {
-                collect_closed_helper(generation, helper, &mut state.processes)?;
-            }
-            if let Some(process) = error.cleanup_pending() {
-                state
-                    .processes
-                    .insert(process, BrokerOwnedProcess::Generation(generation));
-            }
+        Err(failure) => {
+            account_failed_spawn(generation, &failure, &mut state.processes)?;
             Ok(false)
         }
     }

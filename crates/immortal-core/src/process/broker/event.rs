@@ -3,16 +3,12 @@
 //! [`ProcessBrokerEvent`] is the supervisor-facing projection of the wire
 //! [`BrokerEvent`]: its `From` conversion resolves each generation against
 //! [`BrokerTaskId`] so auxiliary hook and logger tasks surface their own
-//! `Task*` variants instead of the ordinary service ones, and maps the wire
-//! [`BrokerReadinessFailure`] onto the public [`ReadinessFailure`].
+//! `Task*` variants instead of the ordinary service ones.
 
 use crate::supervisor::Generation;
 
 use super::types::{BrokerTaskId, ReadinessFailure};
-use super::{
-    BrokerEvent, BrokerReadinessFailure, ChildEvent, ProcessGroupId, ProcessId, SpawnFailure,
-    SpawnStage,
-};
+use super::{BrokerEvent, ChildEvent, ProcessGroupId, ProcessId, SpawnFailure, SpawnStage};
 
 /// Typed observation delivered by the broker to its supervisor.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -182,11 +178,7 @@ impl From<BrokerEvent> for ProcessBrokerEvent {
                 failure,
             } => Self::ReadinessFailed {
                 generation,
-                failure: match failure {
-                    BrokerReadinessFailure::Timeout => ReadinessFailure::Timeout,
-                    BrokerReadinessFailure::Descriptor => ReadinessFailure::Descriptor,
-                    BrokerReadinessFailure::InvalidToken => ReadinessFailure::InvalidToken,
-                },
+                failure,
             },
             BrokerEvent::LifetimeClosed { generation } => Self::LifetimeClosed { generation },
             BrokerEvent::LifetimeFailed { generation } => Self::LifetimeFailed { generation },

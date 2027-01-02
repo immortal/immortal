@@ -9,12 +9,11 @@
 use super::codec::{
     decode_child_event, decode_generation, decode_optional_error, decode_optional_process,
     decode_process, encode_child_event, encode_generation, encode_optional_error,
-    encode_optional_process, encode_process, spawn_failure_code, spawn_failure_from_code,
-    spawn_stage_code, spawn_stage_from_code,
+    encode_optional_process, encode_process, spawn_failure_from_code, spawn_stage_from_code,
 };
 use super::error::BrokerProtocolError;
 use super::framing::{Cursor, decode_frame, encode_frame};
-use super::{ChildEvent, ProcessGroupId, ProcessId, SpawnFailure, SpawnStage};
+use super::{ChildEvent, ProcessGroupId, ProcessId, ReadinessFailure, SpawnFailure, SpawnStage};
 use crate::supervisor::Generation;
 
 const EVENT_STARTED: u8 = 1;
@@ -34,13 +33,6 @@ const EVENT_LIFETIME_CLOSED: u8 = 14;
 const EVENT_LIFETIME_FAILED: u8 = 15;
 const EVENT_CONTAINMENT_FAILED: u8 = 16;
 const EVENT_START_FAILED: u8 = 17;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::process) enum BrokerReadinessFailure {
-    Timeout,
-    Descriptor,
-    InvalidToken,
-}
 
 /// Event sent from the process broker to the Tokio supervisor.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -84,7 +76,7 @@ pub(in crate::process) enum BrokerEvent {
     },
     ReadinessFailed {
         generation: Generation,
-        failure: BrokerReadinessFailure,
+        failure: ReadinessFailure,
     },
     LifetimeClosed {
         generation: Generation,
@@ -129,8 +121,8 @@ impl BrokerEvent {
                 cleanup_pending,
             } => {
                 encode_generation(*generation, &mut payload);
-                payload.push(spawn_stage_code(*stage));
-                payload.push(spawn_failure_code(*failure));
+                payload.push(stage.code());
+                payload.push(failure.code());
                 encode_optional_error(*os_error, &mut payload);
                 encode_optional_process(*cleanup_pending, &mut payload);
                 EVENT_SPAWN_FAILED
@@ -170,9 +162,9 @@ impl BrokerEvent {
             } => {
                 encode_generation(*generation, &mut payload);
                 payload.push(match failure {
-                    BrokerReadinessFailure::Timeout => 1,
-                    BrokerReadinessFailure::Descriptor => 2,
-                    BrokerReadinessFailure::InvalidToken => 3,
+                    ReadinessFailure::Timeout => 1,
+                    ReadinessFailure::Descriptor => 2,
+                    ReadinessFailure::InvalidToken => 3,
                 });
                 EVENT_READINESS_FAILED
             }
@@ -241,9 +233,9 @@ impl BrokerEvent {
             EVENT_READINESS_FAILED => Self::ReadinessFailed {
                 generation: decode_generation(&mut cursor)?,
                 failure: match cursor.byte()? {
-                    1 => BrokerReadinessFailure::Timeout,
-                    2 => BrokerReadinessFailure::Descriptor,
-                    3 => BrokerReadinessFailure::InvalidToken,
+                    1 => ReadinessFailure::Timeout,
+                    2 => ReadinessFailure::Descriptor,
+                    3 => ReadinessFailure::InvalidToken,
                     _ => return Err(BrokerProtocolError::InvalidReadinessFailure),
                 },
             },
@@ -284,7 +276,7 @@ mod tests {
     use crate::process::{ChildEvent, ProcessGroupId, ProcessId, SpawnFailure, SpawnStage};
     use crate::supervisor::Generation;
 
-    use super::{BrokerEvent, BrokerReadinessFailure};
+    use super::{BrokerEvent, ReadinessFailure};
 
     #[test]
     fn every_broker_event_round_trips() -> Result<(), Box<dyn Error>> {
@@ -341,7 +333,7 @@ mod tests {
             BrokerEvent::GenerationReady { generation },
             BrokerEvent::ReadinessFailed {
                 generation,
-                failure: BrokerReadinessFailure::Timeout,
+                failure: ReadinessFailure::Timeout,
             },
             BrokerEvent::LifetimeClosed { generation },
             BrokerEvent::LifetimeFailed { generation },

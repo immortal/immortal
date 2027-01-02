@@ -360,16 +360,8 @@ pub(super) fn decode_child_event(
     }
 }
 
-pub(super) const fn spawn_stage_code(stage: SpawnStage) -> u8 {
-    stage.code()
-}
-
 pub(super) fn spawn_stage_from_code(code: u8) -> Result<SpawnStage, BrokerProtocolError> {
     SpawnStage::from_code(code).ok_or(BrokerProtocolError::InvalidSpawnStage)
-}
-
-pub(super) const fn spawn_failure_code(failure: SpawnFailure) -> u8 {
-    failure.code()
 }
 
 pub(super) fn spawn_failure_from_code(code: u8) -> Result<SpawnFailure, BrokerProtocolError> {

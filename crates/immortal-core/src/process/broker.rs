@@ -70,8 +70,8 @@ use super::{
     ProcessSignal, SignalTarget, SpawnError, SpawnFailure, SpawnStage, SpawnedProcess,
     acquire_subreaper,
     broker_protocol::{
-        BrokerEvent, BrokerProtocolError, BrokerReadinessFailure, BrokerRequest,
-        BrokerSignalTarget, HEADER_BYTES, MAX_FRAME_BYTES, declared_frame_length,
+        BrokerEvent, BrokerProtocolError, BrokerRequest, HEADER_BYTES, MAX_FRAME_BYTES,
+        declared_frame_length,
     },
     current_process_group, process_group_exists, reap_any_event, reap_event, signal,
     spawn_with_descriptors_in_group,

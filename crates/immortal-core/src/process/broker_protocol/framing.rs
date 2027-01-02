@@ -168,7 +168,7 @@ mod tests {
     use crate::supervisor::Generation;
 
     use super::super::error::BrokerProtocolError;
-    use super::super::request::{BrokerRequest, BrokerSignalTarget};
+    use super::super::{BrokerSignalScope, request::BrokerRequest};
     use super::MAX_FRAME_BYTES;
 
     #[test]
@@ -176,7 +176,7 @@ mod tests {
         let generation = Generation::new(1).ok_or("invalid test generation")?;
         let request = BrokerRequest::Signal {
             generation,
-            target: BrokerSignalTarget::Process,
+            target: BrokerSignalScope::Process,
             signal: ProcessSignal::Terminate,
         };
         let frame = request.encode()?;

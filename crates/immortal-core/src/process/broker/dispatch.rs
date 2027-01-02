@@ -28,12 +28,11 @@ use super::retiring::RetiringGroups;
 use super::shutdown::{ShutdownOutcome, shutdown_owned};
 use super::spawn::{handle_logger_spawn, handle_spawn};
 use super::state::{
-    BrokerGeneration, BrokerOwnedProcess, BrokerRuntimeState, BrokerSpawnState,
-    LifetimeObservation, LifetimeState,
+    BrokerGeneration, BrokerOwnedProcess, BrokerRuntimeState, LifetimeObservation, LifetimeState,
 };
 use super::wire::write_event;
 use super::{
-    BrokerEvent, BrokerRequest, BrokerSignalTarget, ProcessId, ProcessSignal, SignalTarget, signal,
+    BrokerEvent, BrokerRequest, BrokerSignalScope, ProcessId, ProcessSignal, SignalTarget, signal,
 };
 
 pub(super) async fn handle_broker_request<W>(
@@ -61,15 +60,7 @@ where
                 readiness_timeout,
                 lifetime_tracking,
                 writer,
-                BrokerSpawnState {
-                    generations: &mut state.generations,
-                    lifetime_sender: &state.lifetime_sender,
-                    processes: &mut state.processes,
-                    readiness_sender: &state.readiness_sender,
-                    awaiting_readiness: &mut state.awaiting_readiness,
-                    logging: &state.logging,
-                    retiring: &mut state.retiring,
-                },
+                state,
             )
             .await?;
         }
@@ -189,7 +180,7 @@ fn detachable_processes(processes: &BTreeMap<ProcessId, BrokerOwnedProcess>) -> 
 /// ordered shutdown awaits it even after the generation is gone.
 async fn handle_signal<W>(
     generation: Generation,
-    target: BrokerSignalTarget,
+    target: BrokerSignalScope,
     requested: ProcessSignal,
     writer: &mut W,
     generations: &BTreeMap<Generation, BrokerGeneration>,
@@ -210,10 +201,10 @@ where
                 io::Error::new(io::ErrorKind::NotFound, "generation has no direct child")
             })?;
             match target {
-                BrokerSignalTarget::Process => {
+                BrokerSignalScope::Process => {
                     signal(SignalTarget::Process(child.process()), requested)
                 }
-                BrokerSignalTarget::Group if requested == ProcessSignal::Kill => {
+                BrokerSignalScope::Group if requested == ProcessSignal::Kill => {
                     let pin = group_pin(generations, generation, entry);
                     kill_live_group(
                         child.process(),
@@ -224,7 +215,7 @@ where
                         None,
                     )
                 }
-                BrokerSignalTarget::Group => {
+                BrokerSignalScope::Group => {
                     let pin = group_pin(generations, generation, entry);
                     signal_live_group(
                         child.process(),

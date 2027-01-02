@@ -46,7 +46,7 @@ use super::state::{
 use super::supervisor_loss::cleanup_after_supervisor_loss;
 use super::types::BrokerLifetimePlan;
 use super::wire::{read_request, write_event};
-use super::{BrokerEvent, BrokerReadinessFailure, BrokerRequest, ProcessId};
+use super::{BrokerEvent, BrokerRequest, ProcessId, ReadinessFailure};
 
 const CHILD_REAP_INTERVAL: Duration = Duration::from_millis(250);
 const READINESS_EVENT_CAPACITY: usize = 32;
@@ -378,11 +378,11 @@ pub(super) fn record_lifetime_observation(
     Ok(Some(event))
 }
 
-fn readiness_failure(error: &ReadinessError) -> BrokerReadinessFailure {
+fn readiness_failure(error: &ReadinessError) -> ReadinessFailure {
     match error {
-        ReadinessError::Timeout => BrokerReadinessFailure::Timeout,
-        ReadinessError::Io(_) => BrokerReadinessFailure::Descriptor,
-        ReadinessError::InvalidToken => BrokerReadinessFailure::InvalidToken,
+        ReadinessError::Timeout => ReadinessFailure::Timeout,
+        ReadinessError::Io(_) => ReadinessFailure::Descriptor,
+        ReadinessError::InvalidToken => ReadinessFailure::InvalidToken,
     }
 }
 
@@ -402,7 +402,7 @@ mod tests {
     use crate::supervisor::Generation;
 
     use super::super::logging::{BrokerLogging, BrokerLoggingPlan};
-    use super::super::{BrokerSignalTarget, HEADER_BYTES};
+    use super::super::{BrokerSignalScope, HEADER_BYTES};
     use super::{BrokerRequest, ProcessBrokerError, RequestStream, run_broker};
 
     const TEST_DEADLINE: Duration = Duration::from_secs(10);
@@ -416,7 +416,7 @@ mod tests {
     fn signal_request(value: u64) -> Result<BrokerRequest, Box<dyn Error>> {
         Ok(BrokerRequest::Signal {
             generation: Generation::new(value).ok_or("invalid test generation")?,
-            target: BrokerSignalTarget::Group,
+            target: BrokerSignalScope::Group,
             signal: ProcessSignal::Terminate,
         })
     }

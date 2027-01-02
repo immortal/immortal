@@ -81,13 +81,3 @@ pub(super) struct LifetimeObservation {
     pub(super) generation: Generation,
     pub(super) result: io::Result<()>,
 }
-
-pub(super) struct BrokerSpawnState<'a> {
-    pub(super) generations: &'a mut BTreeMap<Generation, BrokerGeneration>,
-    pub(super) lifetime_sender: &'a mpsc::Sender<LifetimeObservation>,
-    pub(super) processes: &'a mut BTreeMap<ProcessId, BrokerOwnedProcess>,
-    pub(super) readiness_sender: &'a mpsc::Sender<ReadinessObservation>,
-    pub(super) awaiting_readiness: &'a mut BTreeSet<Generation>,
-    pub(super) logging: &'a BrokerLogging,
-    pub(super) retiring: &'a mut RetiringGroups,
-}

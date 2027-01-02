@@ -17,7 +17,7 @@ use super::codec::{
 };
 use super::error::BrokerProtocolError;
 use super::framing::{Cursor, decode_boolean, decode_frame, encode_frame};
-use super::{BrokerLoggerId, ProcessCommand, ProcessSignal};
+use super::{BrokerLoggerId, BrokerSignalScope, ProcessCommand, ProcessSignal};
 
 const REQUEST_SPAWN: u8 = 1;
 const REQUEST_SIGNAL: u8 = 2;
@@ -25,13 +25,6 @@ const REQUEST_SHUTDOWN: u8 = 3;
 const REQUEST_DETACH: u8 = 4;
 const REQUEST_SPAWN_LOGGER: u8 = 5;
 const REQUEST_CLOSE_LOGGER_INPUTS: u8 = 6;
-
-/// Logical target resolved against the broker's currently owned generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::process) enum BrokerSignalTarget {
-    Process,
-    Group,
-}
 
 /// Request sent from the Tokio supervisor to its single-threaded broker.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,7 +38,7 @@ pub(in crate::process) enum BrokerRequest {
     },
     Signal {
         generation: Generation,
-        target: BrokerSignalTarget,
+        target: BrokerSignalScope,
         signal: ProcessSignal,
     },
     Detach {
@@ -85,8 +78,8 @@ impl BrokerRequest {
             } => {
                 encode_generation(*generation, &mut payload);
                 payload.push(match target {
-                    BrokerSignalTarget::Process => 1,
-                    BrokerSignalTarget::Group => 2,
+                    BrokerSignalScope::Process => 1,
+                    BrokerSignalScope::Group => 2,
                 });
                 payload.push(signal.code());
                 REQUEST_SIGNAL
@@ -126,8 +119,8 @@ impl BrokerRequest {
             REQUEST_SIGNAL => {
                 let generation = decode_generation(&mut cursor)?;
                 let target = match cursor.byte()? {
-                    1 => BrokerSignalTarget::Process,
-                    2 => BrokerSignalTarget::Group,
+                    1 => BrokerSignalScope::Process,
+                    2 => BrokerSignalScope::Group,
                     _ => return Err(BrokerProtocolError::InvalidSignalTarget),
                 };
                 let signal = ProcessSignal::from_code(cursor.byte()?)
@@ -174,7 +167,7 @@ mod tests {
     use crate::supervisor::Generation;
 
     use super::super::error::BrokerProtocolError;
-    use super::{BrokerRequest, BrokerSignalTarget};
+    use super::{BrokerRequest, BrokerSignalScope};
 
     #[test]
     fn spawn_request_round_trips_non_utf8_operating_system_values() -> Result<(), Box<dyn Error>> {
@@ -211,12 +204,12 @@ mod tests {
         for request in [
             BrokerRequest::Signal {
                 generation,
-                target: BrokerSignalTarget::Process,
+                target: BrokerSignalScope::Process,
                 signal: ProcessSignal::User1,
             },
             BrokerRequest::Signal {
                 generation,
-                target: BrokerSignalTarget::Group,
+                target: BrokerSignalScope::Group,
                 signal: ProcessSignal::Terminate,
             },
             BrokerRequest::Detach { generation },
@@ -238,7 +231,7 @@ mod tests {
         let generation = Generation::new(1).ok_or("invalid test generation")?;
         let signal = BrokerRequest::Signal {
             generation,
-            target: BrokerSignalTarget::Process,
+            target: BrokerSignalScope::Process,
             signal: ProcessSignal::Terminate,
         };
         let mut frame = signal.encode()?;
