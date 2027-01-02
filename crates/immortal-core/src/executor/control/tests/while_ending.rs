@@ -8,7 +8,10 @@ use super::super::super::{
     AuxiliaryExecution, DesiredState, LoggerExecutionState, RestartDecision, SupervisorState,
     apply_control_command,
     completion::finish_detach,
-    control::{begin_descriptor_shutdown, begin_lost_runtime_shutdown},
+    control::{
+        begin_descriptor_shutdown, begin_lost_runtime_shutdown, begin_requested_shutdown,
+        begin_termination,
+    },
     prepare::prepare_execution,
     runtime::supervision_finished,
     test_support::Fixture,
@@ -291,6 +294,49 @@ async fn a_failed_detach_keeps_the_newer_goal() -> Result<(), Box<dyn Error>> {
     )
     .await?;
     assert_eq!(fixture.execution.machine.desired(), DesiredState::Down);
+    Ok(())
+}
+
+/// Regression: a TERM during a detach that then failed took the stop of a
+/// descriptor-tracked service, which an ordinary one does not have, and ended
+/// supervision with an error.
+#[tokio::test]
+async fn a_termination_after_a_failed_detach_stops_an_ordinary_service()
+-> Result<(), Box<dyn Error>> {
+    let mut fixture = Fixture::new()?;
+    let generation = fixture.notify_generation()?;
+    fixture.execution.loggers.clear();
+    let _response = request(&mut fixture, Operation::Exit).await?;
+    let prepared = prepare_execution(&fixture.config, true)?;
+    begin_termination(
+        &mut fixture.client,
+        &prepared.execution,
+        &fixture.config,
+        &mut fixture.execution,
+    )
+    .await?;
+    finish_detach(
+        &mut fixture.client,
+        generation,
+        false,
+        &mut fixture.execution,
+    )
+    .await?;
+    assert!(fixture.execution.shutdown_is_due());
+
+    begin_requested_shutdown(
+        &mut fixture.client,
+        &prepared.execution,
+        &fixture.config,
+        &mut fixture.execution,
+    )
+    .await?;
+    assert_eq!(
+        fixture.execution.machine.state(),
+        SupervisorState::Stopping(generation)
+    );
+    assert_eq!(fixture.execution.machine.desired(), DesiredState::Halt);
+    assert_eq!(fixture.execution.pending_stop, Some(StopCompletion::Halt));
     Ok(())
 }
 

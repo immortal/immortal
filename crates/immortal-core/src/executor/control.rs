@@ -495,26 +495,21 @@ pub(super) async fn begin_termination(
         execution.shutdown_requested = true;
         return Ok(());
     }
-    if config.process_mode == ProcessMode::DescriptorTracking
-        && execution.machine.state().live_generation().is_some()
-    {
+    if stops_with_a_hook(config, execution) {
         if execution.lifecycle.is_some() {
             execution.shutdown_requested = true;
             return Ok(());
         }
         execution.shutdown_requested = false;
         execution.shutdown_retry = None;
-        return begin_descriptor_shutdown(client, commands, config, execution).await;
     }
-    begin_supervisor_shutdown(
-        client,
-        &mut execution.machine,
-        &mut execution.pending_stop,
-        &mut execution.deadline,
-        &mut execution.stop_kill_sent,
-        &mut execution.pending_signals,
-    )
-    .await
+    begin_requested_shutdown(client, commands, config, execution).await
+}
+
+/// Whether a stop hook, rather than a signal, ends the live service.
+fn stops_with_a_hook(config: &ServiceConfig, execution: &ExecutionContext) -> bool {
+    config.process_mode == ProcessMode::DescriptorTracking
+        && execution.machine.state().live_generation().is_some()
 }
 
 /// End a supervisor whose runtime directory was lost as TERM would.
@@ -549,8 +544,9 @@ pub(super) async fn begin_lost_runtime_shutdown(
     begin_termination(client, commands, config, execution).await
 }
 
-/// Carry out a shutdown that was requested while a lifecycle hook was running.
+/// Stop the service the way its process mode asks for, and end.
 ///
+/// A shutdown that waited for a lifecycle hook or a detach comes here later.
 /// The hook may have ended the generation meanwhile, as a finished stop does;
 /// nothing is left to stop then, and the shutdown is the plain one.
 ///
@@ -563,7 +559,7 @@ pub(super) async fn begin_requested_shutdown(
     config: &ServiceConfig,
     execution: &mut ExecutionContext,
 ) -> Result<(), ExecutorError> {
-    if execution.machine.state().live_generation().is_some() {
+    if stops_with_a_hook(config, execution) {
         return begin_descriptor_shutdown(client, commands, config, execution).await;
     }
     begin_supervisor_shutdown(
