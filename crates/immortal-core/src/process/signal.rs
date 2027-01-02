@@ -5,7 +5,8 @@
 //! on the wire. `signal` is the single checked entry point that turns a typed
 //! `SignalTarget` into the correct `fork` process or process-group delivery
 //! call, and `process_group_exists` is the matching null-signal membership
-//! probe; no other code in this crate reaches `kill(2)` through `fork`.
+//! probe. Only `spawn` also signals through `fork`, to kill a child of its own
+//! that came back without the process group it was asked for.
 //! `current_process_group` reports which group a process belongs to now, so
 //! the broker can tell whether a child is still a member of its group before
 //! signalling it.

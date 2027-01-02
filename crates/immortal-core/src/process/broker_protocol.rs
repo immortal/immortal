@@ -1,8 +1,7 @@
 //! Private, bounded wire contract between one supervisor and its process broker.
 //!
 //! This facade only declares the child modules that own one cohesive part of
-//! the contract and re-exports the exact surface `super::broker` already
-//! depended on before this module was split:
+//! the contract and re-exports what `super::broker` uses:
 //!
 //! - `framing` owns the ten-byte frame header, the declared-length lookup,
 //!   and the bounded cursor payload reader shared by every codec.
@@ -13,9 +12,6 @@
 //!   and its `encode`/`decode` pair.
 //! - `error` owns the exhaustive `BrokerProtocolError` returned by every
 //!   codec in this contract.
-//!
-//! No behavior, wire byte, or validation precedence changed when this
-//! module was split; only the ownership boundaries between files did.
 
 mod codec;
 mod error;

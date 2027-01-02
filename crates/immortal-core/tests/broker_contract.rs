@@ -291,6 +291,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         assert_started(client.next_event().await?, descendant)?;
         let exited = tokio::time::timeout(EVENT_TIMEOUT, client.next_event()).await??;
         assert_child_exit(exited, descendant, 0)?;
+        // A descendant that survived writes its marker after one second.
         tokio::time::sleep(Duration::from_millis(1_250)).await;
         if marker.path().exists() {
             return Err(io::Error::other(
@@ -446,6 +447,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .into());
             }
         }
+        // Let the broker supervise the running task for a while before the kill.
         tokio::time::sleep(Duration::from_millis(1_200)).await;
         client
             .signal_task(killed_task, BrokerSignalScope::Group, ProcessSignal::Kill)

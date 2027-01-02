@@ -1,9 +1,9 @@
-# Rust rewrite design
+# Immortal design
 
 ## Purpose
 
-The current branch is a contract-first rebuild and remains a release candidate,
-not a production-ready supervisor. Configuration, lifecycle policy, process
+Immortal is a contract-first rebuild and remains a release candidate, not a
+production-ready supervisor. Configuration, lifecycle policy, process
 execution, control, logging, status, and reconciliation are connected through
 fork-backed native contracts. The binaries expose only behavior covered by
 those contracts and fail closed for deliberately gated compatibility options;
@@ -86,9 +86,8 @@ matches contain routing only; runtime creation, daemonization, transport, and
 supervision remain in action or core boundaries.
 
 `immortal` uses the Go options as a requirements inventory while adopting typed
-Clap names, validation, value hints, and conventions. Parsing an option does not
-imply its process behavior is implemented. New behavior arrives through typed
-dispatch and actions with contract tests.
+Clap names, validation, value hints, and conventions. New behavior arrives
+through typed dispatch and actions with contract tests.
 
 ## Core boundaries
 
@@ -229,12 +228,12 @@ capability supplied by `fork`. Creation follows one ordered transaction:
 The broker exclusively owns the write endpoint and the typed guard value. It
 keeps `SIGCHLD` non-ignored without `SA_NOCLDWAIT`, so helpers and workloads remain
 waitable until its serialized collection. Fork retains guard/spawn creation
-under auto-reaping for 0.10.0 compatibility, but owner-side cleanup refuses
+under auto-reaping, but owner-side cleanup refuses
 signals without waitable policy and a child pin; stopped helpers or failed
 spawn children can remain as cleanup obligations. The supervisor deliberately
 normalizes policy so it can collect children and complete that cleanup.
 Checked daemonization alone rejects auto-reaping before fork because its
-mandatory intermediate wait could not succeed under that policy in 0.10.0.
+mandatory intermediate wait could not succeed under that policy.
 Prepared child descriptor closure prevents the service, logger, control IPC,
 locks, and readiness channels from retaining that endpoint. If the broker is
 forcibly killed, kernel descriptor closure wakes the helper, which sends
@@ -287,6 +286,8 @@ sweep performs the same drain so a lost or platform-specific notification edge
 cannot leave an exited child unreaped; it runs whenever the broker owns children,
 holds the subreaper role, or awaits a killed group, and stays idle otherwise.
 
+### Signalling a group
+
 The broker signals a process group only while something pins its numeric ID
 to the group the broker created; no portable handle otherwise stops an empty
 group's ID from being reused, and the `fork` probe never proves identity. An
@@ -311,6 +312,7 @@ stays retired until it drains. This release uses fork's three-second helper
 cleanup deadline, followed by kernel-dependent final reaping; safety cleanup
 can outlast the signal/settle budget. Descriptor completion and detach still
 disarm intentionally.
+
 A release that misses fork's deadline is not a broker fault. Fork then kills
 and reaps the helper, which releases the pin without signalling the group, and
 a helper that died earlier fails the release with a socket error; the owner
@@ -326,12 +328,14 @@ supervising, and records a helper that is still an unreaped child so its later
 reap is collected rather than reported as an unowned child; the same holds for
 the helper of a guard closed fail-closed, and such a leftover never refuses a
 later detach.
+
 Such a residual helper is not part of the broker's own shutdown drain. If the
 broker exits first, the helper reparents to the broker's reaper: the
 supervisor, which acquires the subreaper role before forking the broker where
 the platform offers it and drains such orphans within its bounded broker
 teardown, or otherwise init or launchd. Only a violated waitable-child policy, or a helper whose
 state cannot be probed, ends the broker.
+
 Without an armed guard, for example once the helper exited, only an unreaped
 direct child whose PID equals the PGID and which is still a member pins the
 group; membership is checked with `getpgid` immediately before each group signal. A live nonleader can leave
@@ -352,6 +356,8 @@ retire or kill made on behalf of a generation which no longer pins it touches
 that ID, or the other generation could never be stopped. A daemon which calls
 `setsid` leaves the reserved group and is beyond any group signal. A probe
 reporting a group present is never a reason to signal it.
+
+### Retiring groups
 
 Killing a group does not end the broker's ownership of it, and neither does
 releasing one it can no longer signal. Every kill goes through one path that
@@ -383,6 +389,8 @@ group whose guard already exited is not killed again when its main child is
 reaped. An ID which a newly registered or detached
 generation leads has provably drained and is forgotten, at registration and
 before any acknowledgement is written.
+
+### Ordered shutdown
 
 Ordered shutdown sends TERM to every live generation as above and to every
 descriptor group whose guard is still armed, spends a 2-second grace on both
@@ -418,6 +426,9 @@ Each supervisor-loss stage likewise shares its deadline between helper
 exchanges, foreground-reap kills, and settling, rather than restarting the
 clock after a signal sweep.
 Processes which escaped the reserved group remain outside this guarantee.
+
+### Connection between supervisor and broker
+
 The supervisor owns one persistent broker-reader task feeding a bounded queue;
 selecting between process events, control work, timers, and Unix signals can
 therefore cancel a queue receive without cancelling a partially read frame.
@@ -429,17 +440,23 @@ Only that socket can report a lost supervisor: the wire layer marks its own
 read and write failures, so the same error kinds from a group helper's socket
 are never mistaken for a departed supervisor and never kill the services of
 one that is still connected.
+
+### Termination signals and startup order
+
 Long-running components share one owned TERM/INT intake boundary. The broker is
 forked into its own process group so a terminal interrupt, which is delivered
 to the whole foreground group, reaches only the supervisor: the broker has no
 terminal-signal handler, and its death fails every containment guard closed
 before the ordered shutdown can run. The service
 supervisor converts those signals into an ordered service/logger shutdown;
-`immortaldir` observes them only between complete reconciliation operations and
-then shuts down and reaps its launcher broker without cancelling a partial
-mutation.
+`immortaldir` notices them at any moment of a pass, but acts on them only between
+complete reconciliation operations. It then shuts down and reaps its launcher
+broker without cancelling a partial mutation.
 The controlled executor acquires exclusive runtime ownership before the broker
 fork and binds its authenticated socket only after the Tokio runtime exists.
+
+### Events that arrive late
+
 The broker's readiness watcher is independent of supervisor state, so a
 declaration or readiness failure can arrive after a concurrent lifecycle or
 job-control command has already moved the generation out of `Running`. The
@@ -447,6 +464,7 @@ executor therefore accepts readiness for any generation the supervisor still
 owns: a paused generation records it so resuming observes the declared value,
 a stopping or terminal generation discards it without disturbing the stop
 grace deadline, and only an unowned generation remains a protocol fault.
+
 Paused time counts toward the readiness window. The broker's watcher counts
 from the start of the generation and does not stop while job control holds the
 child, so a pause that outlasts the readiness timeout fails readiness. The
@@ -464,12 +482,14 @@ exit code matches, not as an invented exit status. The broker may reap several
 services at once; all of them are retired before the first is reported, so a
 declaration of any service of the same reap is forwarded, each before its exit. An operator command
 never ends supervision.
+
 Reaps follow the same rule for the same reason. A spawn which fails after the
 fork still leaves a process the broker must reap, so its `Child` event arrives
 once the supervisor has already handled the failure and moved into backoff, a
 terminal failure, or a newer generation. Any generation the supervisor has
 already issued is therefore stale bookkeeping and is absorbed, while a reap for
 a generation it never issued remains a protocol fault.
+
 Signal acknowledgements can trail a reap in the same way. A group stop sends
 TERM and then CONT as separate broker requests, so the broker can reap a service
 which dies on TERM before it reads CONT, and then acknowledge CONT as failed for
@@ -480,6 +500,7 @@ deadline to wake it; broker shutdown keeps rejecting any acknowledgement left
 unread. A failed acknowledgement settles an operator signal as failed even
 without an OS error, so a signal racing the service's exit is never reported as
 delivered.
+
 Broker tasks, the loggers, start conditions, post-exit hooks, and descriptor
 lifecycle hooks, follow the acknowledgement rule. The supervisor records one
 owed acknowledgement for every signal it sends to a task and retires it when
@@ -501,7 +522,11 @@ deadline that expires after the service went down or exited is the cleanup
 that has not finished, and is waited for as such. When a logger has used up
 its retries while a condition or hook is running, the task is cancelled and
 the event loop reads its reap before deciding, so it never loops without
-reading. A late broker answer never ends supervision. Every state that waits
+reading.
+
+### Late broker answers
+
+A late broker answer never ends supervision. Every state that waits
 for the broker to confirm something arms a deadline: a service, condition,
 hook, or logger start, a readiness outcome, and the reap that ends a killed
 process. The broker bounds each of those operations itself, so its answer is
@@ -529,9 +554,13 @@ descriptor lifecycle hook, keeps the bounded deadlines, because it is ending
 anyway: its broker teardown then cleans up within bounds instead of
 leaving shutdown waiting for ever. Startup, before supervision begins, still
 requires the broker to report ready within its bound.
+
 While loggers shut down only the shutdown state's own deadline
 wakes the loop. A shutdown requested while a lifecycle hook runs is carried
 out as the plain shutdown when that hook ended the generation.
+
+### Control requests and detach
+
 The supervisor event loop remains the sole lifecycle owner. The control accept
 loop treats peer-attributable and resource-attributable accept failures as
 transient: aborted or reset peers, interrupted accepts, and descriptor or
@@ -547,6 +576,8 @@ released group also leaves the retiring set, so shutdown never awaits it.
 A live service with a record in the `.definitions` directory beside its own is
 not detached: a missing supervisor tells `immortaldir` that the service has to be
 started, and nothing would tell it of the one left running.
+
+### Conditions and hooks
 
 Pre-start conditions and post-exit hooks use broker task identities rather than
 service generations, but retain the same bounded IPC, process-group isolation,
@@ -644,7 +675,8 @@ fan-in, tail drain, and TERM-resistant expiry are process contract-tested.
 
 ### Required `immortal/fork` contract
 
-The canonical sibling `fork` crate must provide safe, portable primitives for:
+The canonical `fork` crate provides the safe, portable primitives Immortal
+depends on:
 
 - typed nonblocking `Exited`, `Signalled`, `Stopped`, and `Continued` events,
   with child PID and `EINTR` handling;
@@ -659,10 +691,10 @@ The canonical sibling `fork` crate must provide safe, portable primitives for:
 - a precomputed exec specification whose post-fork path performs no allocation
   or non-async-signal-safe Rust cleanup.
 
-Upstream acceptance tests must cover exit, signal, stop/continue, exec failure,
-group cleanup, descriptor inheritance, startup failure, `EINTR`, and child
-draining on Linux, macOS, and FreeBSD. Immortal will not reproduce these calls
-with direct `libc` or add a second process library.
+Its own tests cover exit, signal, stop/continue, exec failure, group cleanup,
+descriptor inheritance, startup failure, `EINTR`, and child draining on Linux,
+macOS, and FreeBSD. Immortal does not reproduce these calls with direct `libc`
+or add a second process library.
 
 ## Engineering rules
 
@@ -687,20 +719,7 @@ with direct `libc` or add a second process library.
 - The Go implementation is a reference for externally visible behavior, not a
   constraint on the Rust architecture or internal APIs.
 
-## Incremental development
-
-Remaining milestones are vertical and contract-tested:
-
-1. Extend `immortal/fork` and prove the broker primitives on all three targets.
-2. Run one foreground process group and report exec/exit/signal accurately.
-3. Integrate readiness, hooks, logger chains, restart policy, and shutdown.
-4. Run the authenticated control loop and populate complete typed status.
-5. Apply `immortaldir` plans with bounded concurrency and idempotent recovery.
-6. Pass native lifecycle jobs, benchmarks, fuzzing, and packaging gates before
-   any production-readiness claim.
-
-Packaging, release branches, and Go deprecation are deliberately outside the
-skeleton milestone.
+## Native test evidence
 
 Native lifecycle evidence is separated from cross-compilation. GitHub-hosted
 Ubuntu and macOS jobs run all workspace contracts directly. The FreeBSD VM
@@ -713,18 +732,21 @@ through one broker and isolates descriptor exhaustion in a reduced-limit
 subprocess, so neither fault can contaminate the test runner or leave ownership
 to asynchronous cleanup.
 
-Milestone 2 is implemented for foreground and checked daemon launches. The CLI
-builds or loads the strict service model and resolves account data before any
-fork. Daemon mode performs checked double-fork detachment before the core
+## Launch
+
+Both foreground and checked daemon launches are supported. The CLI builds or
+loads the strict service model and resolves account data before any fork. Daemon mode performs checked double-fork detachment before the core
 executor creates its broker and current-thread Tokio runtime; the original
 invoker returns only after broker and optional control-listener readiness.
 Immediate readiness, restart/backoff decisions, bounded retry termination,
 successful exit, failed exec, atomic PID publication, and final broker reaping
 have black-box contracts.
 
-Milestone 4 is implemented for controlled foreground and daemon paths. Runtime
-locking, stale-socket safety, peer-authenticated bounded serving, optimistic
-generation matching, all lifecycle operations, raw signal delivery, live-child
+## Supervision under control
+
+Controlled foreground and daemon supervisors work alike. Runtime locking,
+stale-socket safety, peer-authenticated bounded serving, optimistic generation
+matching, all lifecycle operations, raw signal delivery, live-child
 detach, and complete status publication share the same serialized executor.
 Logger Starting, Ready, Backoff, and Failed health is published from the same
 owner; bounded exhaustion and explicit operator recovery are contract-tested.
@@ -736,6 +758,8 @@ backoff wait, initialization is pending start work without a child, so stop,
 halt, and termination cancel it: loggers that never start must not make a
 supervisor impossible to end. One predicate on the state names these waits for
 every caller that cancels them.
+
+## Runtime directories and discovery
 
 `immortal` resolves runtime identity before daemonization. An exact
 `--control-dir` is preserved unchanged; otherwise config launches derive a safe
@@ -757,9 +781,9 @@ resolution failure is also isolated so system discovery continues. Scope
 remains in status output, and duplicate names require an explicit system or
 user scope whenever one is named rather than relying on precedence.
 
-The readiness, lifecycle-hook, and descriptor-tracking portions of milestone 3
-are implemented. For each
-`notify-fd` generation the broker creates a CLOEXEC socket pair, maps the child
+## Readiness, hooks, and loggers
+
+For each `notify-fd` generation the broker creates a CLOEXEC socket pair, maps the child
 endpoint to descriptor 3, publishes `IMMORTAL_READY_FD=3`, and monitors the
 other endpoint on its current-thread Tokio runtime. Exact-token success,
 invalid input, early close, and timeout are generation-bound broker events;
@@ -770,12 +794,14 @@ readiness-failure context; hook failure, timeout, and shutdown cleanup are
 contract-tested. Descriptor tracking covers inherited lifetime EOF, launcher
 PID clearing, strict stop/reload hooks, HUP mapping, raw-signal rejection,
 hook failure and timeout recovery, and broker cleanup after supervisor loss.
-Broker-owned logger chains now cover external commands,
+Broker-owned logger chains cover external commands,
 replaceable file adapters, stable pipes across logger failure, combined and
 separate streams, multi-stage passthrough, status, EOF drain, and bounded
 downstream-first shutdown.
 
-The sequential portion of milestone 5 is operational. `immortaldir` creates
+## Reconciliation
+
+`immortaldir` creates
 one checked launcher broker before Tokio, compares complete scans with live
 authenticated supervisors, and persists normalized launch and applied-state
 snapshots below the owner-only runtime root. A bounded owner-only ledger records

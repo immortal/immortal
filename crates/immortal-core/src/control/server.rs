@@ -118,8 +118,6 @@ impl ControlCommand {
     }
 }
 
-/// Run the authenticated socket side of the control server.
-///
 /// Backoff applied after an accept failure caused by exhausted descriptors or
 /// kernel buffers.
 ///
@@ -166,6 +164,8 @@ pub(super) fn accept_error_is_exhaustion(error: &io::Error) -> bool {
     )
 }
 
+/// Run the authenticated socket side of the control server.
+///
 /// Each accepted client is bounded by [`ControlListener`], frame deadlines, and
 /// the supplied bounded command channel. The receiving supervisor event loop
 /// remains the only owner of lifecycle state. Malformed/disconnected clients
@@ -570,7 +570,6 @@ pub(in crate::control) const fn peer_is_authorized(peer_uid: u32, owner_uid: u32
 /// cannot stall the accept loop and concurrent rejections stay bounded by the
 /// same client limit as real connections. Failures are deliberately ignored:
 /// the peer is unauthorized either way.
-#[cfg(unix)]
 #[cfg(unix)]
 fn reject_unauthorized_peer(mut stream: UnixStream, permit: OwnedSemaphorePermit) {
     tokio::spawn(async move {

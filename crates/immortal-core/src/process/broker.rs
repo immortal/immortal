@@ -25,8 +25,7 @@
 //! upstream adapter exits.
 //!
 //! This facade only declares the child modules that own one cohesive part of
-//! the broker and re-exports the exact surface this crate already depended on
-//! before the split:
+//! the broker and re-exports what the rest of the crate uses:
 //!
 //! - `logging` owns the pre-runtime logging graph and its stable pipes.
 //! - `types` owns broker-local identity, signal scope, and the lifetime
@@ -48,9 +47,6 @@
 //! - `supervisor_loss` owns descriptor-tracked cleanup after supervisor loss.
 //! - `wire` owns the bounded frame read/write pairing used by every request
 //!   and event.
-//!
-//! No behavior, wire byte, ownership rule, or error precedence changed when
-//! this module was split; only the ownership boundaries between files did.
 
 mod client;
 mod dispatch;

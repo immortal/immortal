@@ -5,17 +5,29 @@
 //! a reaped child's restart decision onto the next observable state. All
 //! process I/O is performed by a separate executor.
 //!
-//! The lifecycle flows in one direction per generation:
+//! Each arrow is a method. *Live* means `Starting`, `Running`, `Ready`, `Paused`,
+//! or `Stopping` of generation `g`:
 //!
 //! ```text
-//! Down --preconditions_ready--> Starting(g) --child_started--> Running(g)
-//!   Running(g) --readiness--> Ready(g)
-//!   Running(g)/Ready(g) --child_paused/child_continued--> Paused(g)
-//!   Running(g)/Ready(g) --stop_requested--> Stopping(g)
-//!   any live state --child_reaped(g, decision)--> Backoff(g) | Down | Completed(g)
-//!   Backoff(g) --preconditions_ready--> Starting(g + 1)
-//!   Down/Backoff(g) --fail_without_child--> Failed(reason)
+//! Initializing --initialized--> Down
+//! Down --begin_start--> WaitingCondition --preconditions_ready--> Starting(g)
+//! Starting(g) --child_started--> Running(g) --child_ready--> Ready(g)
+//! Running(g) | Ready(g) --child_paused--> Paused(g) --child_continued--> back
+//! any live state but Stopping --begin_stop--> Stopping(g) --abort_stop--> back
+//! any live state but Stopping --child_detached--> Exited
+//!
+//! live --child_reaped(decision)--------------------------.
+//! live --child_completed--> Completed(g) --completion_finished(decision)--+
+//!                       Down | Backoff(g) | Failed(reason) | Exited <-----'
+//!
+//! Backoff(g) --backoff_elapsed--> Down, which starts g + 1
+//! Initializing | WaitingCondition | Backoff(g) --cancel_pending--> Down
+//! Down --fail_without_child--> Failed(reason) --reset_failure--> Down
+//! Down | Failed(reason) --exit_without_child--> Exited
 //! ```
+//!
+//! `backoff_elapsed` and `cancel_pending` lead to `Exited` instead when the goal
+//! is to halt or exit.
 //!
 //! Generations are monotonic and never reused: `next_generation` only ever
 //! advances, so an event carrying a generation below it was issued by this

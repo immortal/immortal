@@ -209,7 +209,8 @@ pub enum ReadinessMode {
     /// The child is ready as soon as it has been executed successfully.
     #[default]
     Immediate,
-    /// The child closes a descriptor inherited through `IMMORTAL_READY_FD`.
+    /// The child writes `READY` and a newline to the descriptor that
+    /// `IMMORTAL_READY_FD` names. Closing it without that is a failure.
     NotifyFd,
 }
 

@@ -254,7 +254,8 @@ pub fn scan_directory(directory: &Path, limits: ScanLimits) -> Result<ScanResult
         // ones the directory happened to enumerate first. Truncating in
         // `read_dir` order made the surviving set filesystem-dependent, so an
         // over-limit directory could start and stop different services on
-        // consecutive passes. Evicting here keeps memory bounded by the limit.
+        // consecutive passes. An evicted path is still reported, so that its
+        // service does not look deleted.
         if candidates.len() > limits.max_definitions
             && let Some(evicted) = candidates.pop_last()
         {
