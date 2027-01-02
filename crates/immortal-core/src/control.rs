@@ -8,10 +8,10 @@
 //! request-intent enums and public protocol limits, `message` owns request and
 //! response models plus their bounded codecs, `decision` owns pure supervisor
 //! intent validation, `transport` owns asynchronous frame I/O and timeouts,
-//! `server` owns the Unix-socket listener and peer authorization, and `wire`
-//! owns shared framing constants and cursor state. Every child is private; the
-//! public items below are re-exported so `immortal_core::control` remains the
-//! single canonical path.
+//! `listener` owns the Unix socket and peer authorization, `server` owns the
+//! accept loop and its client tasks, and `wire` owns shared framing constants
+//! and cursor state. Every child is private; the public items below are
+//! re-exported so `immortal_core::control` remains the single canonical path.
 
 mod decision;
 mod error;

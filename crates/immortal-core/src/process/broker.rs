@@ -38,8 +38,8 @@
 //!   loop, dispatch, spawn, and reap boundaries.
 //! - `dispatch` routes one decoded request to its handler.
 //! - `spawn` owns service/logger spawn preparation and group containment.
-//! - `reap` owns child reaping, adopted-orphan hygiene, guard disarming, and
-//!   group signaling.
+//! - `reap` owns child reaping, adopted-orphan hygiene, and guard disarming.
+//! - `group_signal` owns signals to a whole group and what pins its ID.
 //! - `retiring` owns the set of killed groups which must drain before the
 //!   broker exits.
 //! - `settle` owns the bounded wake-ups used by shutdown and cleanup waits.

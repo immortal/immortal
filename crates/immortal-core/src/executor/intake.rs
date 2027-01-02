@@ -40,7 +40,7 @@ pub(super) async fn next_executor_event(
 /// keep arriving; they are bounded by the processes the broker owns and by a
 /// 32-event queue, so a burst ends and the other sources are polled again.
 /// Every wait is cancellation-safe.
-pub(super) async fn select_executor_event<B, S, C, L, T>(
+async fn select_executor_event<B, S, C, L, T>(
     broker: B,
     shutdown: S,
     control: C,
@@ -70,7 +70,7 @@ where
     }
 }
 
-pub(super) async fn receive_control(
+async fn receive_control(
     controls: &mut Option<&mut mpsc::Receiver<ControlCommand>>,
 ) -> Option<ControlCommand> {
     match controls {
@@ -79,7 +79,7 @@ pub(super) async fn receive_control(
     }
 }
 
-pub(super) async fn wait_for_deadline(deadline: Option<TokioInstant>) {
+async fn wait_for_deadline(deadline: Option<TokioInstant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => pending().await,
