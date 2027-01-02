@@ -32,11 +32,14 @@ use super::{
     },
 };
 
-const SERVICES: [&str; 25] = [
+const SERVICES: [&str; 28] = [
     "first-scan",
     "torn",
     "shadow",
     "shadow-new",
+    "unwritten",
+    "unwritten-new",
+    "unremembered",
     "taken-first",
     "taken-second",
     "reclaimed",
@@ -106,6 +109,9 @@ struct Contract {
 
 impl Contract {
     async fn run(&mut self) -> Result<(), Box<dyn Error>> {
+        self.prove_a_stopped_service_without_records_waits().await?;
+        self.prove_a_failed_applied_write_preserves_the_observed_command()
+            .await?;
         self.prove_one_started_in_an_empty_slot_is_recorded()
             .await?;
         self.prove_launched_ones_are_stopped().await?;
@@ -366,6 +372,31 @@ impl Contract {
         Ok(())
     }
 
+    async fn prove_a_stopped_service_without_records_waits(
+        &mut self,
+    ) -> Result<(), Box<dyn Error>> {
+        let name = "unremembered";
+        self.launch(name, "27").await?;
+        let runtime = self.action.runtime_directory.clone();
+        set_desired_state(&runtime, name, Operation::Stop).await?;
+        wait_for_service_state(&runtime, name, ServiceState::Down).await?;
+        let before = self.status(name).await?.supervisor_pid;
+        for kind in ["applied", "launch"] {
+            fs::remove_file(self.record(name, kind))?;
+        }
+        self.define(name, "26", true)?;
+        self.pass().await?;
+        let after = self.status(name).await?;
+        if after.supervisor_pid != before || after.state != ServiceState::Down {
+            return Err(
+                format!("a stopped service without records was replaced: {after:?}").into(),
+            );
+        }
+        set_desired_state(&runtime, name, Operation::Start).await?;
+        self.pass().await?;
+        wait_for_ready_command(&runtime, name, "26").await
+    }
+
     /// Regression: an operator replaced a supervisor while the pass waited for
     /// another one, and the new one was reported as the successful launch.
     async fn prove_a_successor_is_no_successful_start(&mut self) -> Result<(), Box<dyn Error>> {
@@ -413,6 +444,33 @@ impl Contract {
             return Err("a service started by hand ran twice after a silent rename".into());
         }
         expect_failures(passed, &["shadow", "shadow-new"])
+    }
+
+    async fn prove_a_failed_applied_write_preserves_the_observed_command(
+        &mut self,
+    ) -> Result<(), Box<dyn Error>> {
+        self.define("unwritten", "25", false)?;
+        self.start_by_hand("unwritten").await?;
+        let applied = self.record("unwritten", "applied");
+        fs::create_dir(&applied)?;
+        let failed = self.pass().await;
+        fs::remove_dir(&applied)?;
+        expect_failure(failed, "unwritten")?;
+
+        let supervisor = self.remove_socket("unwritten").await?;
+        let checked = self.check_unwritten_rename().await;
+        self.terminate("unwritten", supervisor).await?;
+        checked
+    }
+
+    async fn check_unwritten_rename(&mut self) -> Result<(), Box<dyn Error>> {
+        fs::remove_file(self.action.directory.join("unwritten.yml"))?;
+        self.define("unwritten-new", "27", true)?;
+        let passed = self.pass().await;
+        if supervisor_is_active(&self.action.runtime_directory.join("unwritten-new"))? {
+            return Err("a failed applied-state write let a silent hand start run twice".into());
+        }
+        expect_failures(passed, &["unwritten-new"])
     }
 
     async fn prove_a_lost_socket_is_no_success(&mut self) -> Result<(), Box<dyn Error>> {
@@ -596,10 +654,11 @@ fn expect_failures(
     match error.downcast_ref::<ActionError>() {
         Some(ActionError::Partial(failures))
             if failures.len() == names.len()
-                && failures
-                    .iter()
-                    .zip(names)
-                    .all(|(failure, name)| failure.to_string().contains(name)) =>
+                && failures.iter().zip(names).all(|(failure, name)| {
+                    failure
+                        .to_string()
+                        .starts_with(&format!("service `{name}`:"))
+                }) =>
         {
             Ok(())
         }

@@ -126,8 +126,6 @@ pub(super) enum Running {
     AsDesired,
     /// A supervisor runs, and nothing shows that it runs the definition.
     Unknown,
-    /// A supervisor runs, and its records cannot be read.
-    Damaged,
     /// Nothing was ever launched or applied.
     Nothing,
 }
@@ -167,7 +165,7 @@ pub(super) async fn running_configuration(
     let (applied, launched) = match (applied, snapshots.load_launched(name)) {
         (Ok(applied), Ok(launched)) => (applied, launched),
         (Err(error), _) | (_, Err(error)) if record_is_damaged(&error) => {
-            return Ok(Running::Damaged);
+            return Ok(Running::Unknown);
         }
         (Err(error), _) | (_, Err(error)) => return Err(error.into()),
     };
@@ -198,7 +196,9 @@ pub(super) fn confirm_running(
         reported.is_none_or(|reported| reported == reported_command(&config.command))
     };
     match recorded {
-        Some(Running::Known(known)) if runs(&known) => Running::Known(known),
+        // A disabled record describes the last desired state. It need not
+        // match what an operator ran under that definition.
+        Some(Running::Known(known)) if !known.enabled || runs(&known) => Running::Known(known),
         Some(Running::AsDesired) if runs(desired) => Running::AsDesired,
         None if desired.enabled && reported.is_some() && runs(desired) => Running::AsDesired,
         _ => Running::Unknown,

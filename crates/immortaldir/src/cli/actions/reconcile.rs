@@ -292,7 +292,6 @@ async fn first_sight(
     snapshots: &DefinitionSnapshots,
     operational: &mut OperationalState,
 ) -> Result<Option<DesiredPlan>, ServiceFailureKind> {
-    operational.damaged.remove(name);
     if !config.enabled {
         if let Ok(Some(applied)) = snapshots.load_applied(name)
             && applied.enabled
@@ -310,10 +309,6 @@ async fn first_sight(
         }
         Running::AsDesired => Some(DesiredPlan::Adopt),
         Running::Unknown => Some(DesiredPlan::replace(config)),
-        Running::Damaged => {
-            operational.damaged.insert(name.to_owned());
-            Some(DesiredPlan::replace(config))
-        }
         Running::Nothing => None,
     })
 }

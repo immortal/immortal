@@ -841,11 +841,11 @@ the two differ the manager ended in between and the launch is what runs. Without
 either, its command is all a supervisor reports about
 its configuration, and only the same command is taken for the definition. At the
 first sight of a service the reported command also overrules the records, which
-may describe an earlier supervisor; a disabled service without a supervisor has
-no records once a manager saw it gone. A damaged record is evidence of nothing: its service is known
-by name only, and a running supervisor is replaced, unless an operator has
-stopped its service. A name in the ledger without any record is known by name
-too, because recording it may have failed. Records are parsed without
+may describe an earlier supervisor. The manager clears records for a disabled
+service once its supervisor is gone. A damaged record leaves the service known
+by name only. The supervisor's reported Down goal preserves an operator's stop
+even if its snapshots are missing or damaged. A ledger entry without a snapshot
+also retains the name, because a snapshot write may have failed. Records are parsed without
 asking whether they could run now, because a working directory that is gone does
 not change what was launched. A damaged ledger is rebuilt from the records.
 
@@ -876,8 +876,9 @@ supervisor is launched from the staged file, because the service is down. It is 
 after the lock is free, never before, since a launch snapshot that differs from
 the applied one means that it runs. Replacements of a batch are serial, each
 launched at once, so that a request to end is honoured between two of them and
-never leaves a halted service behind. Whether the service is still wanted is asked
-again right before its Halt, because an operator may have stopped it meanwhile.
+never leaves a halted service behind. The manager checks whether the service is
+still wanted before Halt and binds that request to the supervisor and generation
+that answered, because an operator may have stopped or replaced it meanwhile.
 
 The identity of the directory that last held a definition is kept beside the
 ledger. A directory with another identity and no definition that can be used is no evidence
@@ -915,11 +916,13 @@ change. A definition missing from a scan starts nothing until it returns or its
 deletion is confirmed. The same command under another name is withheld as long as
 the old supervisor lives. The command it reports decides, and what is
 recorded of it if it does not answer, also when its deletion is confirmed and it
-could not be halted. For a service that was started by
-hand under a disabled definition the command its supervisor reported is recorded,
-because the definition may name another. Without an answer and a record nothing is
-withheld, as it could be for ever. Ending that one at the first scan would bypass the
-confirmation, and starting the new one would run the service twice.
+could not be halted. For an operator's service under a disabled definition, the
+manager saves the command its supervisor reported in an independent record. The
+definition may name another command. If the observation write fails, the current
+manager retains the command in memory for rename detection. Without an answer or
+command evidence a rename can go unrecognized. Ending an unknown supervisor on
+the first scan would bypass deletion confirmation, and starting the new one
+could run the service twice.
 Confirmed deletions remain in the ledger until Halt, lock release, and snapshot
 removal succeed. The ledger holds twice as many names as a directory, since a
 full one may have every definition replaced at once. A black-box contract replaces

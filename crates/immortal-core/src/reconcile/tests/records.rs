@@ -13,6 +13,7 @@ use crate::{
         limits::{DEFAULT_MAX_DEFINITIONS, MAX_RECORDED_SERVICES},
         snapshots::TRACKER_STATE_FILE,
     },
+    status::{MAX_STATUS_COMMAND_BYTES, reported_command},
 };
 
 const DEFINITION: &str = "version: 2\ncommand: [/bin/true]\n";
@@ -20,6 +21,55 @@ const DEFINITION: &str = "version: 2\ncommand: [/bin/true]\n";
 fn snapshots(runtime: &TestDirectory) -> Result<DefinitionSnapshots, Box<dyn Error>> {
     fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700))?;
     Ok(DefinitionSnapshots::open(runtime.path())?)
+}
+
+#[test]
+fn observed_command_preserves_argv_without_becoming_a_configuration() -> Result<(), Box<dyn Error>>
+{
+    let runtime = TestDirectory::new("reconcile")?;
+    let snapshots = snapshots(&runtime)?;
+    let command = reported_command(&[
+        "/bin/true".to_owned(),
+        String::new(),
+        "line\nnext line".to_owned(),
+        "é".repeat(MAX_STATUS_COMMAND_BYTES),
+    ]);
+    assert_ne!(reported_command(&command), command);
+    snapshots.record_observed_command("api", &command)?;
+
+    assert_eq!(snapshots.load_observed_command("api")?, Some(command));
+    assert!(snapshots.load_launched("api")?.is_none());
+    let (restored, problems) = snapshots.load_tracker()?;
+    assert!(problems.is_empty());
+    assert!(restored.knows_services());
+    assert!(restored.desired().is_empty());
+
+    snapshots.remove_applied("api")?;
+    assert!(snapshots.load_observed_command("api")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn observed_command_rejects_invalid_argv_and_damaged_records() -> Result<(), Box<dyn Error>> {
+    let runtime = TestDirectory::new("reconcile")?;
+    let snapshots = snapshots(&runtime)?;
+    let invalid = snapshots.record_observed_command("api", &["/bin/true\0other".to_owned()]);
+    assert_eq!(
+        invalid.err().map(|error| error.kind()),
+        Some(io::ErrorKind::InvalidInput)
+    );
+
+    snapshots.record_observed_command("api", &["/bin/true".to_owned()])?;
+    let path = snapshots.directory.join("api.observed.argv");
+    for invalid in [b"2\n/bin/true\0".as_slice(), b"1\n/bin/true", b"1\n\0"] {
+        fs::write(&path, invalid)?;
+        let loaded = snapshots.load_observed_command("api");
+        assert_eq!(
+            loaded.err().map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+    }
+    Ok(())
 }
 
 /// Regression: a name too long for a control socket was accepted and recorded,

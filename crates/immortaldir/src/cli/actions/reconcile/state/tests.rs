@@ -105,6 +105,7 @@ async fn a_silent_supervisor_withholds_every_command_it_may_run() -> Result<(), 
     define("launched", "/bin/launched")?;
     define("applied", "/bin/applied")?;
     define("edited", "/bin/edited")?;
+    define("observed", "/bin/observed")?;
     define("other", "/bin/other")?;
     let mut pending = tracker.apply(&scan_directory(&action.directory, ScanLimits::default())?);
 
@@ -119,13 +120,19 @@ async fn a_silent_supervisor_withholds_every_command_it_may_run() -> Result<(), 
         pending,
         ..OperationalState::default()
     };
+    fs::create_dir(root.path().join(".definitions/old.observed.argv"))?;
+    assert!(
+        operational
+            .record_observed_command("old", vec!["/bin/observed".to_owned()], &snapshots)
+            .is_err()
+    );
     let withheld = operational
         .withhold_moved(&action, &tracker, &discover_live(root.path())?, &snapshots)
         .await;
     drop(supervisor);
 
-    assert_eq!(withheld.len(), 3, "{withheld:?}");
-    for name in ["launched", "applied", "edited"] {
+    assert_eq!(withheld.len(), 4, "{withheld:?}");
+    for name in ["launched", "applied", "edited", "observed"] {
         assert!(!operational.pending.contains_key(name), "{name}");
     }
     assert!(operational.pending.contains_key("other"));

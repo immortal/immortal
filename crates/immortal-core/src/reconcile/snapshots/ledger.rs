@@ -13,7 +13,9 @@ use std::{
 
 use super::{
     super::{limits::MAX_RECORDED_SERVICES, tracker::DesiredStateTracker},
-    DefinitionSnapshots, MAX_RECORDED_NAME_BYTES, record_is_damaged,
+    DefinitionSnapshots, MAX_RECORDED_NAME_BYTES,
+    observed::OBSERVED_COMMAND_SUFFIX,
+    record_is_damaged,
 };
 use crate::service_name::is_safe_service_name;
 
@@ -28,7 +30,8 @@ impl DefinitionSnapshots {
     /// Applied snapshots remain the configuration authority. The bounded tracker
     /// ledger contributes only safe service names and consecutive-absence counts.
     /// An entry launched but never recorded as applied keeps what it was launched
-    /// with, so its deletion is still noticed; one with neither is known by its name only.
+    /// with, so its deletion is still noticed. A service with neither snapshot
+    /// is known by name only, even if its last observed command was saved.
     ///
     /// Damage stays with what it touches: a service with a bad record is known
     /// by its name, and a bad ledger is rebuilt from the records, which costs at
@@ -195,6 +198,7 @@ impl DefinitionSnapshots {
             let Some(name) = file_name
                 .strip_suffix(".applied.yml")
                 .or_else(|| file_name.strip_suffix(".launch.yml"))
+                .or_else(|| file_name.strip_suffix(OBSERVED_COMMAND_SUFFIX))
             else {
                 continue;
             };

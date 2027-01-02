@@ -24,6 +24,8 @@ does not read its configuration.
   exits with `75`. Use `immortalctl halt --all` to stop services.
 - One `immortaldir` at a time may manage a runtime directory; a second one exits
   with `75`.
+- A disabled definition prevents automatic starts. A service an operator started
+  under that definition keeps running until stopped.
 - A renamed definition starts under its new name only after the old one is
   confirmed deleted, at the second scan.
 - Values in `environment` reach the service exactly as they are written. Unquoted

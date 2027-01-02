@@ -37,7 +37,7 @@ use super::{
     ActionError, DirectoryAction, LIFECYCLE_TIMEOUT, OperationalState, ServiceFailure,
     errors::{MutationError, ServiceFailureKind},
     planning::launch_form,
-    requests::mutate,
+    requests::{mutate_seen, status},
     waits::{confirm_started, unmet_requirement, wait_for_absence},
 };
 
@@ -135,22 +135,9 @@ impl Launching<'_> {
             if self.operational.ending.load(Ordering::Relaxed) {
                 break;
             }
-            // An operator may have stopped this service while an earlier one
-            // of the batch was ending.
-            match self
-                .operational
-                .change_waits(replacement.name, &discovery)
-                .await
-            {
-                Ok(false) => {}
-                Ok(true) => continue,
-                Err(error) => {
-                    progress.isolate(replacement.name, error.into())?;
-                    continue;
-                }
-            }
             match self.end_replaced(&replacement).await {
-                Ok(()) => self.launch(vec![replacement], &mut progress).await?,
+                Ok(true) => self.launch(vec![replacement], &mut progress).await?,
+                Ok(false) => {}
                 Err(error) => progress.isolate(replacement.name, error)?,
             }
         }
@@ -187,14 +174,18 @@ impl Launching<'_> {
         if !matches!(
             pending,
             Some(ReconcileAction::Start | ReconcileAction::Restart)
-        ) || self.operational.change_waits(name, discovery).await?
+        ) {
+            return Ok(None);
+        }
+        let replaces = discovery.services.get(name);
+        if let Some(service) = replaces
+            && self.operational.change_waits(name, &status(service).await?)
         {
             return Ok(None);
         }
         if let Some(requirement) = unmet_requirement(config, discovery).await? {
             return Err(ServiceFailureKind::RequirementNotReady(requirement).into());
         }
-        let replaces = discovery.services.get(name);
         if replaces.is_none() && supervisor_is_active(&self.action.runtime_directory.join(name))? {
             return Err(ServiceFailureKind::ActiveWithoutControl.into());
         }
@@ -220,12 +211,18 @@ impl Launching<'_> {
         }))
     }
 
-    async fn end_replaced(&self, launch: &PlannedLaunch<'_>) -> Result<(), MutationError> {
+    async fn end_replaced(&mut self, launch: &PlannedLaunch<'_>) -> Result<bool, MutationError> {
         if let Some(service) = launch.replaces {
-            mutate(service, Operation::Halt).await?;
+            // An operator may have stopped this service while another was
+            // ending. Bind Halt to the same supervisor and generation we check.
+            let current = status(service).await?;
+            if self.operational.change_waits(launch.name, &current) {
+                return Ok(false);
+            }
+            mutate_seen(service, Operation::Halt, &current).await?;
             wait_for_absence(&self.action.runtime_directory, launch.name).await?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Publish and launch services that have no supervisor now.

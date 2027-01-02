@@ -1,4 +1,4 @@
-//! Durable normalized definition snapshots and deletion-confirmation ledger.
+//! Durable definition snapshots, command observations, and deletion ledger.
 //!
 //! Applied snapshots remain the configuration authority while the tracker ledger
 //! stores only safe service names and bounded absence counts. Every read and
@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod ledger;
+mod observed;
 mod staged;
 
 const SNAPSHOT_DIRECTORY: &str = ".definitions";
@@ -209,8 +210,8 @@ impl DefinitionSnapshots {
     /// # Errors
     ///
     /// Returns the failures of [`Self::record_applied`], or a failure to remove
-    /// the outdated launch record. The next manager may then replace the
-    /// supervisor once.
+    /// outdated launch or observed-command records. The next manager may then
+    /// replace the supervisor once.
     pub fn record_launch(
         &self,
         name: &str,
@@ -218,10 +219,10 @@ impl DefinitionSnapshots {
         staged: &StagedSnapshot,
     ) -> io::Result<()> {
         self.record_applied(name, config)?;
-        if staged.published {
-            return Ok(());
+        if !staged.published {
+            self.remove_named(name, "launch")?;
         }
-        self.remove_named(name, "launch")
+        self.remove_observed_command(name)
     }
 
     /// Load the last applied desired state without following replacement links.
@@ -266,12 +267,16 @@ impl DefinitionSnapshots {
     /// Returns an error for an unsafe name or filesystem removal failure.
     pub fn remove_applied(&self, name: &str) -> io::Result<()> {
         self.remove_named(name, "launch")?;
-        self.remove_named(name, "applied")
+        self.remove_named(name, "applied")?;
+        self.remove_observed_command(name)
     }
 
     fn remove_named(&self, name: &str, kind: &str) -> io::Result<()> {
-        let path = self.named_path(name, kind)?;
-        let metadata = match fs::symlink_metadata(&path) {
+        self.remove_record(&self.named_path(name, kind)?)
+    }
+
+    fn remove_record(&self, path: &Path) -> io::Result<()> {
+        let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
@@ -449,12 +454,16 @@ impl DefinitionSnapshots {
     }
 
     fn named_path(&self, name: &str, kind: &str) -> io::Result<PathBuf> {
+        self.state_path(name, &format!(".{kind}.yml"))
+    }
+
+    fn state_path(&self, name: &str, suffix: &str) -> io::Result<PathBuf> {
         if !is_safe_service_name(name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unsafe snapshot service name",
             ));
         }
-        Ok(self.directory.join(record_file_name(name, kind)))
+        Ok(self.directory.join(format!("{name}{suffix}")))
     }
 }

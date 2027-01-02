@@ -93,24 +93,33 @@ enum Disabling {
 /// owed until the service is down.
 async fn disable(service: &RuntimeService) -> Result<Disabling, ServiceFailureKind> {
     let current = status(service).await?;
-    let Some(seen) = current.status.as_ref() else {
-        return Err(ServiceFailureKind::Remote(current.code));
-    };
-    match seen.ownership {
-        Ownership::Operator | Ownership::Released => {
-            Ok(Disabling::LeftAlone(Box::new(seen.clone())))
-        }
-        Ownership::Disabled if seen.desired == DesiredState::Down => {
-            if is_stopped(seen.state) {
+    match current.status {
+        Some(
+            seen @ StatusSnapshot {
+                ownership: Ownership::Operator | Ownership::Released,
+                ..
+            },
+        ) => Ok(Disabling::LeftAlone(Box::new(seen))),
+        Some(StatusSnapshot {
+            ownership: Ownership::Disabled,
+            desired: DesiredState::Down,
+            state,
+            ..
+        }) => {
+            if is_stopped(state) {
                 Ok(Disabling::Settled)
             } else {
                 Err(ServiceFailureKind::StillStopping)
             }
         }
-        Ownership::Manager | Ownership::Disabled => {
+        Some(StatusSnapshot {
+            ownership: Ownership::Manager | Ownership::Disabled,
+            ..
+        }) => {
             mutate_seen(service, Operation::Disable, &current).await?;
             Ok(Disabling::Accepted)
         }
+        None => Err(ServiceFailureKind::Remote(current.code)),
     }
 }
 
@@ -143,7 +152,7 @@ async fn apply_one_stop(
         }
         // A supervisor that appears later was started by hand and is looked at
         // as such, which also records it for the next manager.
-        operational.known.remove(name);
+        operational.forget_service(name);
         return Ok(());
     };
     if let Some(config) = desired.get(name) {
@@ -166,25 +175,24 @@ async fn apply_one_stop(
         // like no change, and it stayed down.
         operational.pending.remove(name);
         operational.known.insert(name.to_owned(), config.clone());
+        // A failed definition write must not lose the independent observation.
+        let accepted = matches!(disabling, Disabling::Accepted);
+        let observed = match disabling {
+            Disabling::LeftAlone(seen) if !seen.command.is_empty() => {
+                operational.record_observed_command(name, seen.command, snapshots)
+            }
+            _ => Ok(()),
+        };
         snapshots.record_applied(name, config)?;
-        if let Disabling::LeftAlone(seen) = &disabling
-            && seen.ownership == Ownership::Operator
-            && !seen.command.is_empty()
-        {
-            // The definition need not say what was started by hand, and this is
-            // all there is to recognize it by once it does not answer.
-            let mut runs = config.clone();
-            runs.command.clone_from(&seen.command);
-            snapshots.publish(name, &runs)?;
-        }
-        if matches!(disabling, Disabling::Accepted) {
+        observed?;
+        if accepted {
             wait_for_down(&action.runtime_directory, name).await?;
         }
     } else {
         mutate(service, Operation::Halt).await?;
         wait_for_absence(&action.runtime_directory, name).await?;
         snapshots.remove_applied(name)?;
-        operational.known.remove(name);
+        operational.forget_service(name);
     }
     Ok(())
 }
