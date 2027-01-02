@@ -1,4 +1,4 @@
-//! Discovery, contact, lifecycle, and output-rendering tests for the control action.
+//! Contact, lifecycle, and output-rendering tests for the control action.
 
 mod rendering;
 mod short_jobs;
@@ -6,9 +6,6 @@ mod unanswered;
 
 use std::{
     error::Error,
-    fs, io,
-    os::unix::fs::PermissionsExt,
-    os::unix::net::UnixListener as StdUnixListener,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -27,12 +24,11 @@ use immortal_core::supervisor::{Generation, StateMachine};
 use tokio::time::sleep;
 
 use super::{
-    super::{ColorMode, OutputFormat},
-    ActionError, ControlAction, DiscoveryRoot, Initial, OutputRecord, RuntimeDiscovery,
-    RuntimeOrigin, RuntimeScope, ScopedService, Target, WaitOutcome, abandoned, contact,
-    discover_from_roots, discovery_roots_with, exchange,
+    super::{ColorMode, OutputFormat, RuntimeDiscovery, Target},
+    ActionError, ControlAction, Initial, OutputRecord, RuntimeOrigin, ScopedService, WaitOutcome,
+    abandoned, contact, exchange,
     output::render_output,
-    record, reply_error, reply_timeout, select_targets, status_request,
+    record, reply_error, reply_timeout, status_request,
     waiting::operation_outcome,
 };
 use crate::test_directory::TestDirectory;
@@ -47,97 +43,6 @@ fn custom_service(name: &str, directory: &Path, socket: PathBuf, owner_uid: u32)
             owner_uid,
         },
     }
-}
-
-fn bind_discovered_service(root: &Path, name: &str) -> Result<StdUnixListener, Box<dyn Error>> {
-    let directory = root.join(name);
-    fs::create_dir(&directory)?;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
-    let socket = directory.join("immortal.sock");
-    let listener = StdUnixListener::bind(&socket)?;
-    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
-}
-
-#[test]
-fn automatic_roots_merge_scopes_and_reject_ambiguous_names() -> Result<(), Box<dyn Error>> {
-    let system = TestDirectory::new("control")?;
-    let user = TestDirectory::new("control")?;
-    let _system_listener = bind_discovered_service(system.path(), "api")?;
-    let _user_listener = bind_discovered_service(user.path(), "api")?;
-    let roots = vec![
-        DiscoveryRoot {
-            origin: RuntimeOrigin::System,
-            path: system.path().to_owned(),
-            user_owned: false,
-            optional: true,
-        },
-        DiscoveryRoot {
-            origin: RuntimeOrigin::User,
-            path: user.path().to_owned(),
-            user_owned: true,
-            optional: true,
-        },
-    ];
-    let mut diagnostics = Vec::new();
-    let (services, failed) = discover_from_roots(roots, &mut diagnostics)?;
-    assert!(!failed);
-    assert_eq!(diagnostics, Vec::<u8>::new());
-    assert_eq!(services.len(), 2);
-    assert!(matches!(
-        select_targets(services, &Target::Service("api".to_owned()), false),
-        Err(ActionError::AmbiguousService(service)) if service == "api"
-    ));
-    Ok(())
-}
-
-#[test]
-fn automatic_roots_isolate_an_unsafe_peer_root() -> Result<(), Box<dyn Error>> {
-    let system = TestDirectory::new("control")?;
-    let user = TestDirectory::new("control")?;
-    let _listener = bind_discovered_service(user.path(), "worker")?;
-    fs::set_permissions(system.path(), fs::Permissions::from_mode(0o777))?;
-    let roots = vec![
-        DiscoveryRoot {
-            origin: RuntimeOrigin::System,
-            path: system.path().to_owned(),
-            user_owned: false,
-            optional: true,
-        },
-        DiscoveryRoot {
-            origin: RuntimeOrigin::User,
-            path: user.path().to_owned(),
-            user_owned: true,
-            optional: true,
-        },
-    ];
-    let mut diagnostics = Vec::new();
-    let (services, failed) = discover_from_roots(roots, &mut diagnostics)?;
-    assert!(failed);
-    assert_eq!(services.len(), 1);
-    assert_eq!(
-        services.first().map(|service| service.origin),
-        Some(RuntimeOrigin::User)
-    );
-    assert_ne!(diagnostics, Vec::<u8>::new());
-    Ok(())
-}
-
-#[test]
-fn automatic_roots_isolate_user_path_resolution_failure() {
-    let (roots, error) =
-        discovery_roots_with(&RuntimeDiscovery::Automatic(RuntimeScope::All), || {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "missing home",
-            ))
-        });
-    assert!(error.is_some());
-    assert_eq!(roots.len(), 1);
-    assert_eq!(
-        roots.first().map(|root| root.origin),
-        Some(RuntimeOrigin::System)
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]

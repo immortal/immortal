@@ -1,5 +1,4 @@
-//! Waiting for jobs that start and finish between two status polls, and
-//! discovery for a user without a home.
+//! Waiting for jobs that start and finish between two status polls.
 
 use std::{io, time::Duration};
 
@@ -12,8 +11,7 @@ use immortal_core::{
 };
 
 use super::super::{
-    ActionError, Initial, RuntimeDiscovery, RuntimeOrigin, RuntimeScope, ScopedService,
-    WaitOutcome, discovery_roots_with, timed_out,
+    ActionError, Initial, RuntimeOrigin, ScopedService, WaitOutcome, timed_out,
     waiting::{operation_outcome, supervisor_has_gone},
 };
 
@@ -134,18 +132,4 @@ fn a_timeout_shows_the_last_status() {
     assert_eq!(record.result, "timeout");
     assert_eq!(record.last_result.as_deref(), Some("exit:7"));
     assert!(record.message.contains("still `backoff` after 30 s"));
-}
-
-/// Regression: an account whose home does not exist has no user services, but
-/// every command it ran ended with the partial-failure status.
-#[test]
-fn a_missing_home_is_an_empty_user_root() {
-    let discovery = RuntimeDiscovery::Automatic(RuntimeScope::All);
-    let (roots, error) = discovery_roots_with(&discovery, || Err(io::ErrorKind::NotFound.into()));
-    assert_eq!(roots.len(), 1, "the system root remains");
-    assert!(error.is_none());
-
-    let (_, error) =
-        discovery_roots_with(&discovery, || Err(io::ErrorKind::PermissionDenied.into()));
-    assert!(error.is_some(), "an unsafe home is still reported");
 }
