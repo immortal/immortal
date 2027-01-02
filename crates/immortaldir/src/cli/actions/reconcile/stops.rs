@@ -55,11 +55,6 @@ pub(super) async fn apply_stops(
             apply_one_stop(action, desired, snapshots, operational, &name, discovery).await;
         match result {
             Ok(()) => {
-                if let Some(config) = desired.get(&name) {
-                    operational.known.insert(name.clone(), config.clone());
-                } else {
-                    operational.known.remove(&name);
-                }
                 operational.pending.remove(&name);
                 if deleting {
                     outcome.deleted.push(name);
@@ -144,6 +139,9 @@ async fn apply_one_stop(
             }
             snapshots.remove_applied(name)?;
         }
+        // A supervisor that appears later was started by hand and is looked at
+        // as such, which also records it for the next manager.
+        operational.known.remove(name);
         return Ok(());
     };
     if let Some(config) = desired.get(name) {
@@ -173,6 +171,7 @@ async fn apply_one_stop(
         mutate(service, Operation::Halt).await?;
         wait_for_absence(&action.runtime_directory, name).await?;
         snapshots.remove_applied(name)?;
+        operational.known.remove(name);
     }
     Ok(())
 }

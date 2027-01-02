@@ -25,13 +25,17 @@ use tokio::{
 
 use super::{
     DEADLINE,
+    processes::TestProcess,
     services::{
         halt_if_present, service_status, set_desired_state, wait_for_ready_command,
         wait_for_service_absence, wait_for_service_state,
     },
 };
 
-const SERVICES: [&str; 16] = [
+const SERVICES: [&str; 19] = [
+    "reclaimed",
+    "slot",
+    "slot-new",
     "recorded",
     "unrecorded",
     "older-same",
@@ -59,7 +63,7 @@ pub(super) fn prove_hand_started_supervisors(root: &Path) -> Result<(), Box<dyn 
     }
     // Brokers are created before any Tokio runtime exists.
     let mut brokers = Vec::new();
-    for _pass in 0..50 {
+    for _pass in 0..56 {
         brokers.push(start_process_broker()?);
     }
     let mut contract = Contract {
@@ -96,15 +100,54 @@ struct Contract {
 
 impl Contract {
     async fn run(&mut self) -> Result<(), Box<dyn Error>> {
+        self.prove_one_started_in_an_empty_slot_is_recorded()
+            .await?;
         self.prove_launched_ones_are_stopped().await?;
         self.prove_hand_started_ones_are_kept().await?;
         self.prove_a_released_one_is_kept().await?;
+        self.prove_one_started_during_its_stop_is_kept().await?;
         self.prove_an_unrecorded_disable_is_undone().await?;
         self.prove_a_failed_stop_is_repeated().await?;
         self.prove_an_unanswered_look_changes_nothing().await?;
         self.prove_a_lost_socket_is_no_success().await?;
         self.prove_a_renamed_one_runs_once().await?;
         self.prove_a_renamed_one_without_a_socket_runs_once().await
+    }
+
+    /// Regression: a disabled service without a supervisor was remembered as
+    /// settled, so one started by hand later was never recorded, and ran twice
+    /// once its definition was renamed while no manager ran.
+    async fn prove_one_started_in_an_empty_slot_is_recorded(
+        &mut self,
+    ) -> Result<(), Box<dyn Error>> {
+        self.define("slot", "27", false)?;
+        let runtime = self.action.runtime_directory.clone();
+        let mut manager = TestProcess::spawn_manager(
+            &self.action.supervisor_binary,
+            &self.action.directory,
+            &runtime,
+        )?;
+        let seen = runtime.join(".definitions/tracker.state");
+        wait_until("the first scan", || {
+            fs::read_to_string(&seen).is_ok_and(|ledger| ledger.contains("slot"))
+        })
+        .await?;
+        self.start_by_hand("slot").await?;
+        // Writing the same definition again prompts the next scan.
+        self.define("slot", "27", false)?;
+        let applied = self.record("slot", "applied");
+        let recorded = wait_until("a record of `slot`", || applied.exists()).await;
+        manager.terminate()?;
+        recorded?;
+
+        fs::remove_file(self.action.directory.join("slot.yml"))?;
+        self.define("slot-new", "27", true)?;
+        expect_failure(self.pass().await, "slot-new")?;
+        if supervisor_is_active(&runtime.join("slot-new"))? {
+            return Err("a service started by hand ran twice after a rename".into());
+        }
+        self.pass().await?;
+        wait_for_ready_command(&runtime, "slot-new", "27").await
     }
 
     async fn prove_launched_ones_are_stopped(&mut self) -> Result<(), Box<dyn Error>> {
@@ -190,6 +233,32 @@ impl Contract {
 
     /// Regression: a manager was killed after its request to disable the service
     /// had been carried out. Enabling it again looked like no change.
+    /// Regression: an operator started the service again while it was stopping, and
+    /// the pass waited for an end that did not come, and reported a failure.
+    async fn prove_one_started_during_its_stop_is_kept(&mut self) -> Result<(), Box<dyn Error>> {
+        let name = "reclaimed";
+        fs::write(
+            self.action.directory.join("reclaimed.yml"),
+            "version: 2\ncommand: [/bin/sleep, '27']\npost_exit:\n  command: [/bin/sleep, '2']\n  timeout_seconds: 10\n",
+        )?;
+        self.pass().await?;
+        let runtime = self.action.runtime_directory.clone();
+        wait_for_ready_command(&runtime, name, "27").await?;
+        self.define(name, "27", false)?;
+        let (passed, started) = tokio::join!(self.pass(), async {
+            wait_for_ownership(&runtime, name, Ownership::Disabled).await?;
+            set_desired_state(&runtime, name, Operation::Start).await
+        });
+        started?;
+        passed?;
+        wait_for_ready_command(&runtime, name, "27").await?;
+        let ownership = self.status(name).await?.ownership;
+        if ownership != Ownership::Released {
+            return Err(format!("`{name}` was started again and is {ownership:?}").into());
+        }
+        Ok(())
+    }
+
     async fn prove_an_unrecorded_disable_is_undone(&mut self) -> Result<(), Box<dyn Error>> {
         self.launch("unsettled", "27").await?;
         let runtime = &self.action.runtime_directory;
@@ -441,5 +510,34 @@ fn expect_failure(passed: Result<(), Box<dyn Error>>, name: &str) -> Result<(), 
             Ok(())
         }
         _ => Err(error),
+    }
+}
+
+async fn wait_until(what: &str, reached: impl Fn() -> bool) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + DEADLINE;
+    while !reached() {
+        if Instant::now() >= deadline {
+            return Err(format!("the manager did not get to {what}").into());
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    Ok(())
+}
+
+async fn wait_for_ownership(
+    runtime: &Path,
+    name: &str,
+    expected: Ownership,
+) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let status = service_status(runtime, name).await?.1.status;
+        if status.is_some_and(|status| status.ownership == expected) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("`{name}` did not become {expected:?}").into());
+        }
+        sleep(Duration::from_millis(10)).await;
     }
 }

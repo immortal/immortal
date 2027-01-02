@@ -19,7 +19,7 @@ use std::{
 use immortal_core::{
     config::ServiceConfig,
     runtime::{DiscoveryResult, discover_live, supervisor_is_active},
-    status::{ServiceState, StartEnd, StatusSnapshot},
+    status::{Ownership, ServiceState, StartEnd, StatusSnapshot},
     supervisor::DesiredState,
 };
 use tokio::time::{Instant, sleep, timeout};
@@ -93,14 +93,17 @@ pub(super) fn start_outcome(
     }))
 }
 
-/// Wait for a stopped service to have no process.
+/// Wait for a disabled service to have no process, or to be an operator's, who
+/// started it again meanwhile.
 ///
 /// One that had given up before the stop stays `failed`, which is as good.
 pub(super) async fn wait_for_down(root: &Path, name: &str) -> Result<(), MutationError> {
     timeout(LIFECYCLE_TIMEOUT, async {
         loop {
             let stopped = match observe(root, name).await? {
-                Some(current) => is_stopped(current.state),
+                Some(current) => {
+                    is_stopped(current.state) || current.ownership == Ownership::Released
+                }
                 // It may have lost its socket only, and its service still runs.
                 None => !supervisor_is_active(&root.join(name))?,
             };
