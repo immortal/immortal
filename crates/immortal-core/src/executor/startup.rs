@@ -9,14 +9,25 @@
 use std::{error::Error, io, path::Path};
 
 use super::{DaemonStartup, ExecutorError, RuntimeOwner};
+use crate::status::Ownership;
 
-/// Who started a supervisor, which it reports for as long as it lives.
+/// Who starts a supervisor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SupervisorOrigin {
     /// Somebody other than the directory manager.
     Operator,
-    /// `immortaldir`, which may end it again when its definition is disabled.
+    /// `immortaldir`, which stops the service again when its definition is
+    /// disabled.
     Manager,
+}
+
+impl From<SupervisorOrigin> for Ownership {
+    fn from(origin: SupervisorOrigin) -> Self {
+        match origin {
+            SupervisorOrigin::Operator => Self::Operator,
+            SupervisorOrigin::Manager => Self::Manager,
+        }
+    }
 }
 
 pub(super) struct ControlSetup {

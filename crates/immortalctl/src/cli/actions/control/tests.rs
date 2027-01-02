@@ -18,7 +18,8 @@ use immortal_core::exit::ExitClass;
 use immortal_core::process::{SpawnFailure, SpawnStage};
 use immortal_core::runtime::RuntimeService;
 use immortal_core::status::{
-    LastResult, LoggerLastResult, LoggerStatus, ServiceState, SpawnDetail, StatusSnapshot,
+    LastResult, LoggerLastResult, LoggerStatus, Ownership, ServiceState, SpawnDetail,
+    StatusSnapshot,
 };
 use immortal_core::supervisor::{Generation, StateMachine};
 use tokio::time::sleep;
@@ -98,7 +99,7 @@ async fn contact_sends_typed_request_and_receives_status() -> Result<(), Box<dyn
             service: "api".to_owned(),
             result: "ok".to_owned(),
             supervisor_pid: None,
-            managed: Some(false),
+            ownership: Some("operator".to_owned()),
             main_pid: None,
             generation: None,
             desired: Some("up".to_owned()),
@@ -159,7 +160,7 @@ async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>
                 message: "state=ready".to_owned(),
                 status: Some(StatusSnapshot {
                     supervisor_pid: Some(4242),
-                    managed: true,
+                    ownership: Ownership::Manager,
                     ..StatusSnapshot::from_machine(&ready_machine()?)
                 }),
             },

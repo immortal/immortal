@@ -76,15 +76,14 @@ impl OperationalState {
     ) -> Vec<ServiceFailure> {
         let mut moving = MovingServices::default();
         for name in tracker.missing() {
-            let Some(service) = discovery.services.get(name) else {
-                continue;
-            };
             if !supervisor_is_active(&action.runtime_directory.join(name)).unwrap_or(true) {
                 continue;
             }
-            let reported = status(service)
-                .await
-                .ok()
+            let answer = match discovery.services.get(name) {
+                Some(service) => status(service).await.ok(),
+                None => None,
+            };
+            let reported = answer
                 .and_then(|response| response.status)
                 .map(|status| status.command)
                 .or_else(|| {

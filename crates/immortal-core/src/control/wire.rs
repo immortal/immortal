@@ -23,8 +23,9 @@ pub(super) const STATUS_SPAWN_FAILURE: u16 = 1 << 6;
 pub(super) const STATUS_LOGGER_LAST_RESULT: u16 = 1 << 7;
 /// Carries no payload of its own.
 pub(super) const STATUS_COMPLETED: u16 = 1 << 8;
-/// Carries no payload of its own.
-pub(super) const STATUS_MANAGED: u16 = 1 << 9;
+/// Two bits that hold the ownership code, so they carry no payload either.
+pub(super) const STATUS_OWNERSHIP: u16 = 0b11 << STATUS_OWNERSHIP_SHIFT;
+pub(super) const STATUS_OWNERSHIP_SHIFT: u16 = 9;
 pub(super) const STATUS_KNOWN_FLAGS: u16 = STATUS_SUPERVISOR_PID
     | STATUS_MAIN_PID
     | STATUS_UPTIME
@@ -34,7 +35,7 @@ pub(super) const STATUS_KNOWN_FLAGS: u16 = STATUS_SUPERVISOR_PID
     | STATUS_SPAWN_FAILURE
     | STATUS_LOGGER_LAST_RESULT
     | STATUS_COMPLETED
-    | STATUS_MANAGED;
+    | STATUS_OWNERSHIP;
 pub(super) const LOGGER_RESULT_SPAWN_FAILED: u8 = 1;
 pub(super) const LOGGER_RESULT_EXITED: u8 = 2;
 pub(super) const LOGGER_RESULT_SIGNALED: u8 = 3;

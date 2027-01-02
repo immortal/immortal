@@ -6,13 +6,13 @@ use tokio::time::Instant as TokioInstant;
 
 use super::super::{
     ChildResult, Generation, LastResult, OwnedPidFile, ProcessId, RestartTracker, ServiceConfig,
-    StateMachine, StatusSnapshot, SupervisorOrigin, SupervisorState, elapsed_seconds,
-    logger_status, reported_command,
+    StateMachine, StatusSnapshot, SupervisorState, elapsed_seconds, logger_status,
+    reported_command,
 };
 use super::loggers::{LoggerExecution, latest_logger_failure};
 use crate::{
     diagnostic::report,
-    status::{LoggerStatus, SpawnDetail},
+    status::{LoggerStatus, Ownership, SpawnDetail},
 };
 
 pub(in crate::executor) struct RuntimeStatus {
@@ -28,7 +28,7 @@ pub(in crate::executor) struct RuntimeStatus {
     /// `last_start_failed` holds.
     pub(in crate::executor) last_spawn_failure: Option<SpawnDetail>,
     pub(in crate::executor) main_pid: Option<u32>,
-    pub(in crate::executor) origin: SupervisorOrigin,
+    pub(in crate::executor) ownership: Ownership,
     pub(in crate::executor) main_pid_file: Option<OwnedPidFile>,
     pub(in crate::executor) main_pid_path: Option<PathBuf>,
     pub(in crate::executor) readiness_failed: bool,
@@ -47,7 +47,7 @@ impl RuntimeStatus {
             last_start_failed: false,
             last_spawn_failure: None,
             main_pid: None,
-            origin: SupervisorOrigin::Operator,
+            ownership: Ownership::default(),
             main_pid_file: None,
             main_pid_path: config.pid_files.main.clone(),
             readiness_failed: false,
@@ -92,7 +92,7 @@ impl RuntimeStatus {
         let mut snapshot = StatusSnapshot::from_machine(machine);
         snapshot.supervisor_pid = Some(std::process::id());
         snapshot.main_pid = self.main_pid;
-        snapshot.managed = self.origin == SupervisorOrigin::Manager;
+        snapshot.ownership = self.ownership;
         snapshot.uptime_seconds = self.started_at.map(elapsed_seconds);
         snapshot.down_seconds = self.down_since.map(elapsed_seconds);
         snapshot.starts = tracker.total_starts();

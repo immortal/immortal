@@ -281,6 +281,9 @@ fn scan_definitions(
 
 /// Learn what a service runs that this manager has not seen yet, and decide
 /// where comparing the definition with it is not enough.
+///
+/// Whether a disabled service is to be stopped only its supervisor can tell, so
+/// the stop is always planned, and the records serve to report it.
 async fn first_sight(
     name: &str,
     config: &ServiceConfig,
@@ -288,12 +291,15 @@ async fn first_sight(
     snapshots: &DefinitionSnapshots,
     operational: &mut OperationalState,
 ) -> Result<Option<DesiredPlan>, ServiceFailureKind> {
-    let running = running_configuration(name, config, service, snapshots).await?;
-    // A stop that an earlier manager did not see answered may have been carried
-    // out, so the service is brought up anew.
-    if config.enabled && service.is_some() && snapshots.stop_is_unsettled(name)? {
+    if !config.enabled {
+        if let Ok(Some(applied)) = snapshots.load_applied(name)
+            && applied.enabled
+        {
+            operational.known.insert(name.to_owned(), applied);
+        }
         return Ok(Some(DesiredPlan::replace(config)));
     }
+    let running = running_configuration(name, config, service, snapshots).await?;
     Ok(match running {
         Running::Known(applied) => {
             operational.known.insert(name.to_owned(), *applied);

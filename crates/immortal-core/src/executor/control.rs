@@ -44,6 +44,7 @@ pub(super) async fn apply_control_command(
         && !matches!(operation, Operation::Status | Operation::Signal)
     {
         execution.goal_revision = execution.goal_revision.wrapping_add(1);
+        execution.status.ownership = execution.status.ownership.after(operation);
     }
     // A start of a service that already runs changes nothing, its budget
     // included.
@@ -377,7 +378,12 @@ fn preflight_reason(
     let reload = execution.shutdown_requested && request.signal == Some(Signal::Hangup);
     let changes_the_goal = matches!(
         operation,
-        Operation::Start | Operation::Once | Operation::Restart | Operation::Stop | Operation::Exit
+        Operation::Start
+            | Operation::Once
+            | Operation::Restart
+            | Operation::Stop
+            | Operation::Disable
+            | Operation::Exit
     );
     if reload || (changes_the_goal && ending(&execution.machine, execution.shutdown_requested)) {
         return Some((

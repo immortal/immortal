@@ -157,7 +157,7 @@ fn begin_execution(
     let mut execution = ExecutionContext::new(config, loggers, setup.is_some());
     execution.service_directory = setup.map(|setup| setup.owner.directory().to_owned());
     if let Some(setup) = setup {
-        execution.status.origin = setup.origin;
+        execution.status.ownership = setup.origin.into();
     }
     execution
 }

@@ -114,7 +114,7 @@ pub fn decide_request(
             machine.set_desired(DesiredState::Once);
             start_effect(machine.state())
         }
-        Operation::Stop => {
+        Operation::Stop | Operation::Disable => {
             machine.set_desired(DesiredState::Down);
             stop_effect(machine.state(), StopCompletion::Down)
         }

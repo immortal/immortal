@@ -364,32 +364,3 @@ fn a_definition_with_an_unknown_account_is_a_problem() -> Result<(), Box<dyn Err
     );
     Ok(())
 }
-
-/// A launch must not be taken for the disabled service before it, nor a stop
-/// without an answer for one that never was.
-#[test]
-fn a_record_is_settled_by_the_next_applied_state() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new("reconcile")?;
-    let snapshots = snapshots(&runtime)?;
-    let enabled = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
-    let mut disabled = enabled.clone();
-    disabled.enabled = false;
-    snapshots.forget_disabled("api")?;
-    snapshots.record_applied("api", &enabled)?;
-    snapshots.forget_disabled("api")?;
-    assert_eq!(snapshots.load_applied("api")?, Some(enabled));
-
-    assert!(!snapshots.stop_is_unsettled("api")?);
-    snapshots.note_stop("api", &disabled)?;
-    assert!(snapshots.stop_is_unsettled("api")?);
-    snapshots.record_applied("api", &disabled)?;
-    assert!(!snapshots.stop_is_unsettled("api")?);
-    snapshots.forget_disabled("api")?;
-    assert_eq!(snapshots.load_applied("api")?, None);
-
-    snapshots.note_stop("api", &disabled)?;
-    snapshots.remove_applied("api")?;
-    assert!(!snapshots.stop_is_unsettled("api")?);
-    assert!(snapshots.stop_is_unsettled("../api").is_err());
-    Ok(())
-}

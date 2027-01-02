@@ -16,7 +16,7 @@ use immortal_core::{
     config::ServiceConfig,
     reconcile::{DefinitionSnapshots, ReconcileAction, record_is_damaged},
     runtime::RuntimeService,
-    status::reported_command,
+    status::{Ownership, reported_command},
 };
 
 use super::{errors::ServiceFailureKind, status};
@@ -130,16 +130,18 @@ pub(super) enum Running {
     Nothing,
 }
 
-/// Find out what the supervisor of `name` runs.
+/// Find out what the supervisor of `name`, whose definition is enabled, runs.
 ///
 /// The records tell, unless the supervisor itself reports another command: it
 /// was then started by hand after the one they describe. A damaged record tells
-/// nothing, and neither is it trusted.
+/// nothing, and neither is it trusted. One of a disabled service is older than a
+/// supervisor that was launched and never disabled, and a supervisor that was
+/// disabled is replaced, whether or not that was recorded.
 ///
 /// # Errors
 ///
-/// Returns a failure to read the recorded state, or to ask a supervisor without
-/// any record.
+/// Returns a failure to read the recorded state or to ask the supervisor, which
+/// leaves the decision to the next scan.
 pub(super) async fn running_configuration(
     name: &str,
     desired: &ServiceConfig,
@@ -155,22 +157,24 @@ pub(super) async fn running_configuration(
             Err(error) => Err(error.into()),
         };
     };
-    let recorded = match (applied, snapshots.load_launched(name)) {
-        (Ok(applied), Ok(launched)) => recorded_configuration(desired, applied, launched),
+    let (applied, launched) = match (applied, snapshots.load_launched(name)) {
+        (Ok(applied), Ok(launched)) => (applied, launched),
         (Err(error), _) | (_, Err(error)) if record_is_damaged(&error) => {
             return Ok(Running::Unknown);
         }
         (Err(error), _) | (_, Err(error)) => return Err(error.into()),
     };
-    let reported = match status(service).await {
-        Ok(response) => response
-            .status
-            .map(|status| status.command)
-            .filter(|command| !command.is_empty()),
-        // A supervisor too busy to answer keeps what is recorded of it.
-        Err(_) if recorded.is_some() => None,
-        Err(error) => return Err(error),
-    };
+    let status = status(service).await?.status;
+    let ownership = status.as_ref().map(|status| status.ownership);
+    if matches!(ownership, Some(Ownership::Disabled | Ownership::Released)) {
+        return Ok(Running::Unknown);
+    }
+    let applied =
+        applied.filter(|applied| applied.enabled || ownership != Some(Ownership::Manager));
+    let recorded = recorded_configuration(desired, applied, launched);
+    let reported = status
+        .map(|status| status.command)
+        .filter(|command| !command.is_empty());
     Ok(confirm_running(desired, recorded, reported.as_deref()))
 }
 

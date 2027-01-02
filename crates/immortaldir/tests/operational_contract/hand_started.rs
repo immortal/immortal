@@ -1,24 +1,23 @@
-//! Disabling a service beside supervisors of either origin.
+//! Disabling a service beside supervisors of every ownership.
 //!
 //! Regression: only the records told who had started a supervisor, and they may
 //! be missing, older, or of the supervisor before it. A service that the manager
 //! had launched then outlived being disabled, and one that an operator ran was
-//! stopped. Each case leaves one such state behind, disables the service, and
-//! looks at what one pass does.
+//! stopped. Each case leaves the records in one such state, as a manager that
+//! was killed does, and looks at what one pass of a new manager makes of it.
 
 use std::{error::Error, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 use immortal_core::{
-    config::ServiceConfig,
     control::Operation,
     process::{
         ProcessBrokerEndpoint, ProcessId, ProcessSignal, SignalTarget, signal, start_process_broker,
     },
-    reconcile::{DefinitionSnapshots, LaunchConcurrency},
+    reconcile::LaunchConcurrency,
     runtime::supervisor_is_active,
-    status::{ServiceState, StatusSnapshot},
+    status::{Ownership, ServiceState, StatusSnapshot},
 };
-use immortaldir::cli::actions::{ReconcileAction as DirectoryAction, reconcile};
+use immortaldir::cli::actions::{ActionError, ReconcileAction as DirectoryAction, reconcile};
 use tokio::{
     runtime::Builder,
     time::{Duration, Instant, sleep},
@@ -32,7 +31,7 @@ use super::{
     },
 };
 
-const SERVICES: [&str; 11] = [
+const SERVICES: [&str; 15] = [
     "recorded",
     "unrecorded",
     "older-same",
@@ -40,10 +39,14 @@ const SERVICES: [&str; 11] = [
     "same-command",
     "damaged",
     "adopted",
+    "edited",
     "unsettled",
+    "refusing",
     "socketless",
     "old-name",
     "new-name",
+    "old-mute",
+    "new-mute",
 ];
 
 pub(super) fn prove_hand_started_supervisors(root: &Path) -> Result<(), Box<dyn Error>> {
@@ -55,7 +58,7 @@ pub(super) fn prove_hand_started_supervisors(root: &Path) -> Result<(), Box<dyn 
     }
     // Brokers are created before any Tokio runtime exists.
     let mut brokers = Vec::new();
-    for _pass in 0..34 {
+    for _pass in 0..45 {
         brokers.push(start_process_broker()?);
     }
     let mut contract = Contract {
@@ -92,57 +95,52 @@ struct Contract {
 
 impl Contract {
     async fn run(&mut self) -> Result<(), Box<dyn Error>> {
-        self.prove_managed_ones_are_stopped().await?;
+        self.prove_launched_ones_are_stopped().await?;
         self.prove_hand_started_ones_are_kept().await?;
-        self.prove_an_unsettled_stop_is_made_good().await?;
+        self.prove_a_released_one_is_kept().await?;
+        self.prove_an_unrecorded_disable_is_undone().await?;
+        self.prove_a_failed_stop_is_repeated().await?;
         self.prove_a_lost_socket_is_no_success().await?;
-        self.prove_a_renamed_one_runs_once().await
+        self.prove_a_renamed_one_runs_once().await?;
+        self.prove_a_renamed_one_without_a_socket_runs_once().await
     }
 
-    async fn prove_managed_ones_are_stopped(&mut self) -> Result<(), Box<dyn Error>> {
+    async fn prove_launched_ones_are_stopped(&mut self) -> Result<(), Box<dyn Error>> {
         self.launch("recorded", "27").await?;
         self.disable_and_pass("recorded", "27").await?;
-        self.expect("recorded", false).await?;
+        self.expect_stopped("recorded").await?;
 
-        // The manager ended before a launch whose record it could not publish.
+        // Nothing of the launch could be recorded.
         self.launch("unrecorded", "27").await?;
         for kind in ["applied", "launch"] {
             fs::remove_file(self.record("unrecorded", kind))?;
         }
         self.disable_and_pass("unrecorded", "27").await?;
-        self.expect("unrecorded", false).await?;
+        self.expect_stopped("unrecorded").await?;
 
-        // The manager is killed after the launch of a service that was disabled
-        // before, and has not recorded it yet.
+        // It had been disabled before, and only that is recorded.
         for (name, seconds) in [("older-same", "27"), ("older-other", "26")] {
             self.launch(name, "27").await?;
             self.disable_and_pass(name, "27").await?;
-            self.expect(name, false).await?;
-            self.define(name, seconds, true)?;
+            self.expect_stopped(name).await?;
+            let applied = self.record(name, "applied");
+            let disabled = fs::read(&applied)?;
+            self.launch(name, seconds).await?;
+            fs::write(&applied, &disabled)?;
+            let launched = self.status(name).await?.supervisor_pid;
             self.pass().await?;
-            wait_for_ready_command(&self.action.runtime_directory, name, seconds).await?;
-            fs::remove_file(self.record(name, "applied"))?;
+            if self.status(name).await?.supervisor_pid != launched {
+                return Err(format!("`{name}` was replaced for an older record").into());
+            }
+            fs::write(&applied, &disabled)?;
             self.disable_and_pass(name, seconds).await?;
-            self.expect(name, false).await?;
+            self.expect_stopped(name).await?;
         }
-        // It finds only the launch then, because the older record is gone before
-        // the launch is made, as one that fails shows.
-        let snapshots = DefinitionSnapshots::open(&self.action.runtime_directory)?;
-        let mut disabled = ServiceConfig::for_command(vec!["/bin/sleep".to_owned()])?;
-        disabled.enabled = false;
-        snapshots.record_applied("launch-failure", &disabled)?;
-        self.define("launch-failure", "27", true)?;
-        if self.pass().await.is_ok() {
-            return Err("an injected launcher failure was not reported".into());
-        }
-        if snapshots.load_applied("launch-failure")?.is_some() {
-            return Err("a launched service is still recorded as disabled".into());
-        }
-        self.disable_and_pass("launch-failure", "27").await
+        Ok(())
     }
 
     async fn prove_hand_started_ones_are_kept(&mut self) -> Result<(), Box<dyn Error>> {
-        // A record of the supervisor before it, with the same command.
+        // The record is of the supervisor before it, with the same command.
         for name in ["same-command", "damaged"] {
             self.launch(name, "27").await?;
             set_desired_state(&self.action.runtime_directory, name, Operation::Halt).await?;
@@ -151,68 +149,90 @@ impl Contract {
             if name == "damaged" {
                 fs::write(self.record(name, "applied"), "command: [")?;
             }
-            self.disable_and_pass(name, "27").await?;
-            self.expect(name, true).await?;
+            self.disable_and_keep(name, Ownership::Operator).await?;
         }
-        // Kept by the definition while that was enabled.
+        // An enabled definition had taken it over.
         self.start_by_hand("adopted").await?;
         self.define("adopted", "27", true)?;
         self.pass().await?;
-        self.disable_and_pass("adopted", "27").await?;
-        self.expect("adopted", true).await?;
-        // No later pass changes its mind.
-        self.pass().await?;
-        for name in ["same-command", "damaged", "adopted"] {
-            self.expect(name, true).await?;
+        if !self.record("adopted", "applied").exists() {
+            return Err("a supervisor running the definition was not adopted".into());
         }
-        // Enabled again, the definition takes the service over.
+        self.disable_and_keep("adopted", Ownership::Operator)
+            .await?;
+        // Enabled again, the definition replaces it.
         self.launch("adopted", "27").await?;
         self.disable_and_pass("adopted", "27").await?;
-        self.expect("adopted", false).await
+        self.expect_stopped("adopted").await
     }
 
-    /// The manager was killed while it waited for the answer to a stop, which
-    /// was carried out. Enabling the service again looked like no change.
-    async fn prove_an_unsettled_stop_is_made_good(&mut self) -> Result<(), Box<dyn Error>> {
-        self.launch("unsettled", "27").await?;
-        let enabled = fs::read(self.record("unsettled", "applied"))?;
-        self.disable_and_pass("unsettled", "27").await?;
-        self.expect("unsettled", false).await?;
-        if self.record("unsettled", "stop").exists() {
-            return Err("a stop that was answered is still noted".into());
+    /// Regression: a command changed in the edit that disabled the service made
+    /// a later start by an operator look like the run that had to be stopped.
+    async fn prove_a_released_one_is_kept(&mut self) -> Result<(), Box<dyn Error>> {
+        self.launch("edited", "27").await?;
+        // An operator who stops and starts an enabled service changes nothing.
+        for (operation, state) in [
+            (Operation::Stop, ServiceState::Down),
+            (Operation::Start, ServiceState::Ready),
+        ] {
+            set_desired_state(&self.action.runtime_directory, "edited", operation).await?;
+            wait_for_service_state(&self.action.runtime_directory, "edited", state).await?;
         }
-        let applied = self.record("unsettled", "applied");
-        fs::copy(&applied, self.record("unsettled", "stop"))?;
-        fs::write(&applied, enabled)?;
+        self.disable_and_pass("edited", "26").await?;
+        self.expect_stopped("edited").await?;
+        set_desired_state(&self.action.runtime_directory, "edited", Operation::Start).await?;
+        wait_for_ready_command(&self.action.runtime_directory, "edited", "27").await?;
+        self.disable_and_keep("edited", Ownership::Released).await?;
+        self.launch("edited", "26").await
+    }
+
+    /// Regression: a manager was killed after its request to disable the service
+    /// had been carried out. Enabling it again looked like no change.
+    async fn prove_an_unrecorded_disable_is_undone(&mut self) -> Result<(), Box<dyn Error>> {
         self.launch("unsettled", "27").await?;
-        if self.record("unsettled", "stop").exists() {
-            return Err("a stop made good is still noted".into());
-        }
-        Ok(())
+        let runtime = &self.action.runtime_directory;
+        set_desired_state(runtime, "unsettled", Operation::Disable).await?;
+        wait_for_service_state(runtime, "unsettled", ServiceState::Down).await?;
+        self.launch("unsettled", "27").await
+    }
+
+    /// A stop command that fails leaves the service up, which is no operator's
+    /// doing, so the next pass has to ask again.
+    async fn prove_a_failed_stop_is_repeated(&mut self) -> Result<(), Box<dyn Error>> {
+        let root = self.action.runtime_directory.with_file_name("refusing");
+        let root = root.display();
+        let definition = self.action.directory.join("refusing.yml");
+        let define = |enabled: bool| {
+            fs::write(
+                &definition,
+                format!(
+                    "version: 2\nenabled: {enabled}\ncommand:\n  - /bin/sh\n  - -c\n  - 'rm -f {root}.stop; (while [ ! -e {root}.stop ]; do /bin/sleep 0.05; done) & exit 0'\nprocess_mode: descriptor-tracking\ndescriptor_tracking:\n  stop:\n    command: [/bin/sh, -c, 'test -e {root}.allowed && : > {root}.stop']\n    timeout_seconds: 5\n  reload:\n    command: [/usr/bin/true]\n    timeout_seconds: 2\n  lifetime_timeout_seconds: 5\n"
+                ),
+            )
+        };
+        define(true)?;
+        self.pass().await?;
+        wait_for_service_state(
+            &self.action.runtime_directory,
+            "refusing",
+            ServiceState::Ready,
+        )
+        .await?;
+        define(false)?;
+        let failed = self.pass().await;
+        fs::write(format!("{root}.allowed"), b"")?;
+        expect_failure(failed, "refusing")?;
+        self.pass().await?;
+        self.expect_stopped("refusing").await
     }
 
     async fn prove_a_lost_socket_is_no_success(&mut self) -> Result<(), Box<dyn Error>> {
-        self.launch("socketless", "27").await?;
-        let directory = self.action.runtime_directory.join("socketless");
-        let supervisor = self
-            .status("socketless")
-            .await?
-            .supervisor_pid
-            .ok_or("the supervisor published no PID")?;
-        fs::remove_file(directory.join("immortal.sock"))?;
+        let supervisor = self.launch_without_socket("socketless").await?;
+        // Only the launch was recorded.
+        fs::remove_file(self.record("socketless", "applied"))?;
         let passed = self.disable_and_pass("socketless", "27").await;
-        let supervisor = ProcessId::try_from(i32::try_from(supervisor)?)?;
-        signal(SignalTarget::Process(supervisor), ProcessSignal::Terminate)?;
-        let deadline = Instant::now() + DEADLINE;
-        while supervisor_is_active(&directory)? {
-            if Instant::now() >= deadline {
-                return Err("the supervisor without a socket did not end".into());
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-        if passed.is_ok() {
-            return Err("a disabled service kept running and the pass succeeded".into());
-        }
+        self.terminate("socketless", supervisor).await?;
+        expect_failure(passed, "socketless")?;
         self.pass().await
     }
 
@@ -227,13 +247,52 @@ impl Contract {
         if supervisor_is_active(&self.action.runtime_directory.join("new-name"))? {
             return Err("a renamed service ran twice".into());
         }
-        if passed.is_ok() {
-            return Err("a withheld service was not reported".into());
-        }
+        expect_failure(passed, "new-name")?;
         // The deletion is confirmed, and the new name starts.
         self.pass().await?;
         wait_for_ready_command(&self.action.runtime_directory, "new-name", "27").await?;
         wait_for_service_absence(&self.action.runtime_directory, "old-name").await
+    }
+
+    async fn prove_a_renamed_one_without_a_socket_runs_once(
+        &mut self,
+    ) -> Result<(), Box<dyn Error>> {
+        let supervisor = self.launch_without_socket("old-mute").await?;
+        fs::remove_file(self.action.directory.join("old-mute.yml"))?;
+        self.define("new-mute", "27", true)?;
+        let passed = self.pass().await;
+        let twice = supervisor_is_active(&self.action.runtime_directory.join("new-mute"))?;
+        self.terminate("old-mute", supervisor).await?;
+        if twice {
+            return Err("a renamed service without a control socket ran twice".into());
+        }
+        expect_failure(passed, "new-mute")?;
+        self.pass().await?;
+        wait_for_ready_command(&self.action.runtime_directory, "new-mute", "27").await
+    }
+
+    async fn launch_without_socket(&mut self, name: &str) -> Result<ProcessId, Box<dyn Error>> {
+        self.launch(name, "27").await?;
+        let supervisor = self
+            .status(name)
+            .await?
+            .supervisor_pid
+            .ok_or("the supervisor published no PID")?;
+        let directory = self.action.runtime_directory.join(name);
+        fs::remove_file(directory.join("immortal.sock"))?;
+        Ok(ProcessId::try_from(i32::try_from(supervisor)?)?)
+    }
+
+    async fn terminate(&self, name: &str, supervisor: ProcessId) -> Result<(), Box<dyn Error>> {
+        signal(SignalTarget::Process(supervisor), ProcessSignal::Terminate)?;
+        let deadline = Instant::now() + DEADLINE;
+        while supervisor_is_active(&self.action.runtime_directory.join(name))? {
+            if Instant::now() >= deadline {
+                return Err(format!("the supervisor of `{name}` did not end").into());
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
     }
 
     fn record(&self, name: &str, kind: &str) -> std::path::PathBuf {
@@ -259,8 +318,9 @@ impl Contract {
         self.define(name, seconds, true)?;
         self.pass().await?;
         wait_for_ready_command(&self.action.runtime_directory, name, seconds).await?;
-        if !self.status(name).await?.managed {
-            return Err(format!("`{name}` does not say that the manager launched it").into());
+        let ownership = self.status(name).await?.ownership;
+        if ownership != Ownership::Manager {
+            return Err(format!("`{name}` was launched and is {ownership:?}").into());
         }
         Ok(())
     }
@@ -293,21 +353,44 @@ impl Contract {
             .ok_or_else(|| format!("`{name}` published no status").into())
     }
 
-    async fn expect(&self, name: &str, running: bool) -> Result<(), Box<dyn Error>> {
-        let state = if running {
-            ServiceState::Ready
-        } else {
-            ServiceState::Down
-        };
-        // It is settled when the pass returns, so a wrong state is no race.
+    /// What is meant to be settled when a pass returns, so neither may wait.
+    async fn expect_stopped(&self, name: &str) -> Result<(), Box<dyn Error>> {
         let status = self.status(name).await?;
-        if status.state != state || status.managed == running {
-            return Err(format!(
-                "`{name}` is {:?}, managed {}, and not {state:?}",
-                status.state, status.managed
-            )
-            .into());
+        if status.state != ServiceState::Down || status.ownership != Ownership::Disabled {
+            return Err(format!("`{name}` is {status:?}, not disabled").into());
         }
-        wait_for_service_state(&self.action.runtime_directory, name, state).await
+        Ok(())
+    }
+
+    /// Disable a service that an operator runs; no pass may touch it.
+    async fn disable_and_keep(
+        &mut self,
+        name: &str,
+        ownership: Ownership,
+    ) -> Result<(), Box<dyn Error>> {
+        let before = self.status(name).await?;
+        self.disable_and_pass(name, "27").await?;
+        self.pass().await?;
+        let after = self.status(name).await?;
+        if after.ownership != ownership
+            || after.state != ServiceState::Ready
+            || (after.supervisor_pid, after.main_pid) != (before.supervisor_pid, before.main_pid)
+        {
+            return Err(format!("`{name}` was touched: {before:?}, then {after:?}").into());
+        }
+        Ok(())
+    }
+}
+
+/// The pass has to fail for this one service.
+fn expect_failure(passed: Result<(), Box<dyn Error>>, name: &str) -> Result<(), Box<dyn Error>> {
+    let Err(error) = passed else {
+        return Err(format!("the pass did not report `{name}`").into());
+    };
+    match error.downcast_ref::<ActionError>() {
+        Some(ActionError::Partial(failures)) if matches!(failures.as_slice(), [failure] if failure.to_string().contains(name)) => {
+            Ok(())
+        }
+        _ => Err(error),
     }
 }

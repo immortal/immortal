@@ -319,7 +319,9 @@ pub(super) fn operation_outcome(
             status.state == ServiceState::Ready || ran,
             settled || status.state == ServiceState::Paused,
         ),
-        Operation::Stop => outcome(status.state == ServiceState::Down || settled, false),
+        Operation::Stop | Operation::Disable => {
+            outcome(status.state == ServiceState::Down || settled, false)
+        }
         Operation::Restart => outcome(
             ran || (status.state == ServiceState::Ready
                 && current_generation != initial.generation),

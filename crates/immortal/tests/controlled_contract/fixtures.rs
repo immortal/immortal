@@ -141,7 +141,7 @@ impl ConfigFile {
         Ok(Self(path))
     }
 
-    fn path_str(&self) -> Result<&str, Box<dyn Error>> {
+    pub(crate) fn path_str(&self) -> Result<&str, Box<dyn Error>> {
         path_str(&self.0)
     }
 }

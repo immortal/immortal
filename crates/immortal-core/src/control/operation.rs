@@ -27,6 +27,9 @@ pub enum Operation {
     Start,
     /// Stop the process group and remain supervised Down.
     Stop,
+    /// The same, because `immortaldir` found the definition disabled. Whoever
+    /// starts the service afterwards does so on purpose.
+    Disable,
     /// Stop, reap, and create a new generation.
     Restart,
     /// Run one generation and remain Down afterward.
@@ -50,6 +53,7 @@ impl Operation {
             Self::Exit => 6,
             Self::Halt => 7,
             Self::Signal => 8,
+            Self::Disable => 9,
         }
     }
 
@@ -63,6 +67,7 @@ impl Operation {
             6 => Some(Self::Exit),
             7 => Some(Self::Halt),
             8 => Some(Self::Signal),
+            9 => Some(Self::Disable),
             _ => None,
         }
     }

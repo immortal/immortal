@@ -42,7 +42,7 @@ struct OutputRecord {
     service: String,
     result: String,
     supervisor_pid: Option<u32>,
-    managed: Option<bool>,
+    ownership: Option<String>,
     main_pid: Option<u32>,
     generation: Option<u64>,
     desired: Option<String>,
@@ -101,7 +101,7 @@ async fn run(action: &ControlAction) -> Result<(), ActionError> {
                     service: service.service.name,
                     result: error_result(&error).to_owned(),
                     supervisor_pid: None,
-                    managed: None,
+                    ownership: None,
                     main_pid: None,
                     generation: None,
                     desired: None,
@@ -192,6 +192,7 @@ async fn contact(
             operation,
             Operation::Start
                 | Operation::Stop
+                | Operation::Disable
                 | Operation::Restart
                 | Operation::Once
                 | Operation::Exit
@@ -307,7 +308,7 @@ fn record(service: &ScopedService, response: Response) -> OutputRecord {
         service: service.service.name.clone(),
         result: response.code.name().to_owned(),
         supervisor_pid: status.and_then(|value| value.supervisor_pid),
-        managed: status.map(|value| value.managed),
+        ownership: status.map(|value| value.ownership.name().to_owned()),
         main_pid: status.and_then(|value| value.main_pid),
         generation: response.generation.map(Generation::get),
         desired: status.map(|value| desired_state_name(value.desired).to_owned()),

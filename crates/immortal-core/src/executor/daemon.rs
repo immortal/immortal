@@ -18,7 +18,7 @@ use super::{
 /// The original invoker returns only after the detached child has acquired any
 /// configured runtime ownership, started the broker and runtime, and bound the
 /// authenticated control listener. The detached child continues supervision, and
-/// reports `origin` in its status for as long as it lives.
+/// reports in its status what `origin` makes of its ownership.
 ///
 /// # Errors
 ///

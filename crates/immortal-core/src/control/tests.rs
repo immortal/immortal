@@ -11,7 +11,8 @@ use super::{
     write_response,
 };
 use crate::status::{
-    LastResult, LoggerStatus, MAX_STATUS_ARGUMENTS, ReadinessStatus, ServiceState, StatusSnapshot,
+    LastResult, LoggerStatus, MAX_STATUS_ARGUMENTS, Ownership, ReadinessStatus, ServiceState,
+    StatusSnapshot,
 };
 use crate::supervisor::{
     DesiredState, FailureReason, Generation, RestartDecision, StateMachine, SupervisorState,
@@ -166,6 +167,7 @@ fn every_lifecycle_operation_round_trips() -> Result<(), Box<dyn Error>> {
         Operation::Status,
         Operation::Start,
         Operation::Stop,
+        Operation::Disable,
         Operation::Restart,
         Operation::Once,
         Operation::Exit,
@@ -332,7 +334,7 @@ fn bounded_response_round_trips() -> Result<(), Box<dyn Error>> {
 fn typed_status_payload_round_trips_every_field() -> Result<(), Box<dyn Error>> {
     let status = StatusSnapshot {
         supervisor_pid: Some(101),
-        managed: true,
+        ownership: Ownership::Released,
         main_pid: Some(202),
         desired: DesiredState::Up,
         state: ServiceState::Backoff,

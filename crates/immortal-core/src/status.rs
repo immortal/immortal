@@ -1,7 +1,9 @@
 //! Typed, transport-independent supervisor status.
 
+mod ownership;
 mod results;
 
+pub use self::ownership::Ownership;
 pub use self::results::{LastResult, LoggerLastResult, SpawnDetail};
 use crate::supervisor::{DesiredState, FailureReason, StateMachine, SupervisorState};
 
@@ -217,9 +219,8 @@ impl LoggerStatus {
 pub struct StatusSnapshot {
     /// Supervisor process ID after the status-serving runtime has started.
     pub supervisor_pid: Option<u32>,
-    /// `immortaldir` launched this supervisor, and no operator did. Only the
-    /// supervisor can tell: a record of a launch may be of the one before it.
-    pub managed: bool,
+    /// Who decides about the service.
+    pub ownership: Ownership,
     /// Owned main-child PID, never an adopted PID-file value.
     pub main_pid: Option<u32>,
     /// Persistent operator intent.
@@ -359,7 +360,7 @@ impl StatusSnapshot {
         };
         Self {
             supervisor_pid: None,
-            managed: false,
+            ownership: Ownership::default(),
             main_pid: None,
             desired: machine.desired(),
             state: machine.state().into(),

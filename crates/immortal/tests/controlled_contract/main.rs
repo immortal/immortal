@@ -10,6 +10,7 @@ mod fixtures;
 mod lifecycle;
 mod logger_unavailable;
 mod lost_runtime;
+mod ownership;
 mod readiness_pause;
 mod stop_retry;
 
@@ -55,6 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     prove_readiness_racing_a_stop_is_not_fatal(binary)?;
     readiness_pause::prove_a_pause_outlasting_readiness_fails_readiness_on_continue(binary)?;
     stop_retry::prove_a_termination_outlasts_failed_stop_hooks(binary)?;
+    ownership::prove_a_managed_service_is_released(binary)?;
     lost_runtime::prove_a_moved_root_ends_the_supervisor(binary)?;
     lost_runtime::prove_a_removed_directory_ends_a_tracked_service(binary)?;
     broker_stall::prove_a_stalled_broker_delays_but_does_not_end_a_restart(binary)

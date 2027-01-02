@@ -238,10 +238,7 @@ impl Launching<'_> {
         let mut submitted = Vec::with_capacity(launches.len());
         let mut specifications = Vec::with_capacity(launches.len());
         for mut launch in launches {
-            let published = launch
-                .staged
-                .publish()
-                .and_then(|()| self.snapshots.forget_disabled(launch.name));
+            let published = launch.staged.publish();
             let runtime_directory = self.action.runtime_directory.join(launch.name);
             let snapshot = launch.staged.path().to_owned();
             specifications.push(SupervisorLaunch::new(snapshot, runtime_directory));

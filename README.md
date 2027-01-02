@@ -780,7 +780,7 @@ fields; change the definition directly. The launch-only `-f`/`--foreground` and
 `--control-dir` options remain valid with either source. `--managed` is what
 `immortaldir` adds to the definitions it launches, and is not meant for operators:
 it needs `--config` and `--control-dir`, excludes `--foreground`, and lets
-`immortaldir` stop the supervisor when its definition is disabled. `-n`/`--name` is
+`immortaldir` stop the service when its definition is disabled. `-n`/`--name` is
 direct-command-only and conflicts with both `--config` and `--control-dir`.
 `--check-config` validates and emits the same canonical schema without creating
 runtime state or modifying the input. Without `--config`, either a service name
@@ -914,8 +914,10 @@ failure in the same form, or its exit status or terminating signal. Both are
 fixed-size typed values, never free text. `completed` in JSON is `true` when
 the service ended successfully and its restart policy, or `once`, left it down;
 a service an operator stopped is never completed, even if it exited with the
-same status. `managed` in JSON is `true` when `immortaldir` launched the
-supervisor, and `false` when somebody started it by hand. Command
+same status. `ownership` in JSON tells who decides about the service:
+`operator` when the supervisor was started by hand, `manager` when `immortaldir`
+launched it, `disabled` once its definition was disabled, and `released` when
+somebody started it after that. Command
 argument count, individual argument length, and total frame size are bounded.
 `immortalctl` alone converts this payload to stable JSON or a
 control-character-safe table. A failed start is shown as
@@ -1127,7 +1129,7 @@ owner-only ledger is atomically checkpointed before mutations; applied
 snapshots remain configuration authority. This preserves confirmation across
 manager restarts and retains a confirmed deletion until the supervisor and its
 applied snapshot have both been removed. The reconciler preserves an unchanged
-healthy supervisor, stops an enabled supervisor when the definition becomes
+healthy supervisor, stops a service it launched when the definition becomes
 disabled, relaunches on re-enable, preserves an operator-requested Down state
 across configuration changes, also while that stop is still under way, and says
 once that the change waits, and halts a supervisor only after stable

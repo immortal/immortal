@@ -27,7 +27,6 @@ use crate::{
 
 mod ledger;
 mod staged;
-mod transitions;
 
 const SNAPSHOT_DIRECTORY: &str = ".definitions";
 const DIRECTORY_STATE_FILE: &str = "directory.state";
@@ -198,7 +197,7 @@ impl DefinitionSnapshots {
     /// [`Self::publish`].
     pub fn record_applied(&self, name: &str, config: &ServiceConfig) -> io::Result<()> {
         let _path = self.publish_named(name, "applied", config)?;
-        self.remove_named(name, "stop")
+        Ok(())
     }
 
     /// Record that `name` was launched with `staged` and now runs `config`.
@@ -266,7 +265,6 @@ impl DefinitionSnapshots {
     ///
     /// Returns an error for an unsafe name or filesystem removal failure.
     pub fn remove_applied(&self, name: &str) -> io::Result<()> {
-        self.remove_named(name, "stop")?;
         self.remove_named(name, "launch")?;
         self.remove_named(name, "applied")
     }

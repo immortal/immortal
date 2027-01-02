@@ -15,6 +15,8 @@ use immortal_core::{
     control::Operation,
     reconcile::{DefinitionSnapshots, ReconcileAction},
     runtime::{RuntimeOwner, RuntimeService, supervisor_is_active},
+    status::Ownership,
+    supervisor::DesiredState,
 };
 
 use super::{
@@ -74,25 +76,34 @@ pub(super) async fn apply_stops(
     Ok(outcome)
 }
 
-/// Stop a service because its definition is disabled, unless an operator
-/// started its supervisor: disabling only keeps a service from starting by
-/// itself. Returns whether the stop was asked for.
+/// What a disabled definition means for the supervisor that runs.
+enum Disabling {
+    /// It took the request now.
+    Accepted,
+    /// It had been disabled before, and its service is meant to be down.
+    Settled,
+    /// An operator runs the service on purpose.
+    LeftAlone,
+}
+
+/// Stop a service because its definition is disabled, unless an operator runs
+/// it: disabling only keeps a service from starting by itself.
 ///
-/// The stop is noted first. A note that cannot be written must not keep a
-/// service running; it only matters when this manager ends before the answer.
-async fn stop_managed(
-    service: &RuntimeService,
-    snapshots: &DefinitionSnapshots,
-    config: &ServiceConfig,
-) -> Result<bool, ServiceFailureKind> {
+/// The supervisor knows, so nothing recorded takes part. One that was disabled
+/// but could not stop its service still means it to be up, and is asked again.
+async fn disable(service: &RuntimeService) -> Result<Disabling, ServiceFailureKind> {
     let current = status(service).await?;
-    if !current.status.as_ref().is_some_and(|status| status.managed) {
-        return Ok(false);
+    let Some(seen) = current.status.as_ref() else {
+        return Err(ServiceFailureKind::Remote(current.code));
+    };
+    match seen.ownership {
+        Ownership::Operator | Ownership::Released => Ok(Disabling::LeftAlone),
+        Ownership::Disabled if seen.desired == DesiredState::Down => Ok(Disabling::Settled),
+        Ownership::Manager | Ownership::Disabled => {
+            mutate_seen(service, Operation::Disable, &current).await?;
+            Ok(Disabling::Accepted)
+        }
     }
-    let noted = snapshots.note_stop(&service.name, config);
-    mutate_seen(service, Operation::Stop, &current).await?;
-    noted?;
-    Ok(true)
 }
 
 async fn apply_one_stop(
@@ -121,27 +132,24 @@ async fn apply_one_stop(
         return Ok(());
     };
     if let Some(config) = desired.get(name) {
-        match stop_managed(service, snapshots, config).await {
-            Ok(true) => {}
-            Ok(false) => {
-                if operational
-                    .known
-                    .get(name)
-                    .is_some_and(|known| known.enabled)
-                {
-                    let _ = writeln!(
-                        io::stderr().lock(),
-                        "service `{name}`: disabled, but left running: its supervisor was \
-                         started by hand; stop it with immortalctl"
-                    );
-                }
-                snapshots.record_applied(name, config)?;
-                return Ok(());
-            }
+        let disabling = match disable(service).await {
+            Ok(disabling) => disabling,
             Err(error) => {
                 operational.unanswered_stops.insert(name.to_owned());
                 return Err(error.into());
             }
+        };
+        if matches!(disabling, Disabling::LeftAlone)
+            && operational
+                .known
+                .get(name)
+                .is_some_and(|known| known.enabled)
+        {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "service `{name}`: disabled, but left running: it was started by hand; \
+                 stop it with immortalctl"
+            );
         }
         // The accepted stop is carried out however long it takes. Recording it
         // only once it was seen to end made enabling the service again look
@@ -149,7 +157,9 @@ async fn apply_one_stop(
         operational.pending.remove(name);
         operational.known.insert(name.to_owned(), config.clone());
         snapshots.record_applied(name, config)?;
-        wait_for_down(&action.runtime_directory, name).await?;
+        if matches!(disabling, Disabling::Accepted) {
+            wait_for_down(&action.runtime_directory, name).await?;
+        }
     } else {
         mutate(service, Operation::Halt).await?;
         wait_for_absence(&action.runtime_directory, name).await?;

@@ -8,15 +8,16 @@ use super::super::{
     wire::{
         Cursor, LOGGER_RESULT_EXITED, LOGGER_RESULT_SIGNALED, LOGGER_RESULT_SPAWN_FAILED,
         STATUS_BACKOFF, STATUS_COMPLETED, STATUS_DOWN_TIME, STATUS_KNOWN_FLAGS, STATUS_LAST_RESULT,
-        STATUS_LOGGER_LAST_RESULT, STATUS_MAIN_PID, STATUS_MANAGED, STATUS_SPAWN_FAILURE,
-        STATUS_SUPERVISOR_PID, STATUS_UPTIME,
+        STATUS_LOGGER_LAST_RESULT, STATUS_MAIN_PID, STATUS_OWNERSHIP, STATUS_OWNERSHIP_SHIFT,
+        STATUS_SPAWN_FAILURE, STATUS_SUPERVISOR_PID, STATUS_UPTIME,
     },
 };
 use crate::{
     process::{SpawnFailure, SpawnStage},
     status::{
-        LastResult, LoggerLastResult, LoggerStatus, MAX_STATUS_ARGUMENTS, ReadinessStatus,
-        ServiceState, SpawnDetail, StatusSnapshot, desired_state_code, desired_state_from_code,
+        LastResult, LoggerLastResult, LoggerStatus, MAX_STATUS_ARGUMENTS, Ownership,
+        ReadinessStatus, ServiceState, SpawnDetail, StatusSnapshot, desired_state_code,
+        desired_state_from_code,
     },
 };
 
@@ -56,9 +57,7 @@ pub(super) fn encode_status(
     if status.completed {
         flags |= STATUS_COMPLETED;
     }
-    if status.managed {
-        flags |= STATUS_MANAGED;
-    }
+    flags |= status.ownership.code() << STATUS_OWNERSHIP_SHIFT;
     frame.extend_from_slice(&flags.to_be_bytes());
     frame.push(desired_state_code(status.desired));
     frame.push(status.state.code());
@@ -125,6 +124,8 @@ pub(super) fn decode_status(cursor: &mut Cursor<'_>) -> Result<StatusSnapshot, P
         .ok_or(ProtocolError::MalformedStatus("unknown readiness state"))?;
     let logger = LoggerStatus::from_code(cursor.byte()?)
         .ok_or(ProtocolError::MalformedStatus("unknown logger state"))?;
+    let ownership = Ownership::from_code((flags & STATUS_OWNERSHIP) >> STATUS_OWNERSHIP_SHIFT)
+        .ok_or(ProtocolError::MalformedStatus("unknown ownership"))?;
     let supervisor_pid = decode_optional_u32(cursor, flags, STATUS_SUPERVISOR_PID)?;
     let main_pid = decode_optional_u32(cursor, flags, STATUS_MAIN_PID)?;
     let uptime_seconds = decode_optional_u64(cursor, flags, STATUS_UPTIME)?;
@@ -183,7 +184,7 @@ pub(super) fn decode_status(cursor: &mut Cursor<'_>) -> Result<StatusSnapshot, P
     }
     Ok(StatusSnapshot {
         supervisor_pid,
-        managed: flags & STATUS_MANAGED != 0,
+        ownership,
         main_pid,
         desired,
         state,
