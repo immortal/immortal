@@ -18,7 +18,8 @@
 //! `overdue` owns waiting for a late broker answer instead of giving up,
 //! `readiness` owns readiness failures that arrive while the generation is
 //! paused or a lifecycle hook runs,
-//! `control` owns authenticated requests and signal conversion, `events`,
+//! `intake` owns the choice of the next event, `control` owns authenticated
+//! requests and signal conversion, `events`,
 //! `completion`, and `auxiliary` own broker event state transitions, and
 //! `broker`/`utilities` own broker teardown and shared time/backoff helpers.
 //! Every child is private; public items are re-exported below to preserve the
@@ -33,6 +34,7 @@ mod daemon;
 mod error;
 mod events;
 mod foreground;
+mod intake;
 mod logger;
 mod lost_runtime;
 mod outcome;
@@ -88,11 +90,12 @@ use self::{
     control::{
         LifecycleHookRequest, apply_control_command, begin_group_stop, begin_lifecycle_hook,
         begin_lost_runtime_shutdown, begin_requested_shutdown, begin_termination,
-        cancel_pending_work, next_executor_event,
+        cancel_pending_work,
     },
     events::{
         finish_lifecycle_failure, handle_broker_event, handle_readiness_failure, respond_lifecycle,
     },
+    intake::next_executor_event,
     logger::{
         advance_logger_shutdown, fail_childless_start_on_logger_exhaustion,
         handle_due_logger_timers, logger_status, logger_tier_is_down, schedule_logger_restart,
