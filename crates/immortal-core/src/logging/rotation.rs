@@ -1,8 +1,9 @@
 //! Rotating file sink and Immortal-owned archive retention.
 //!
-//! This child owns sync-before-rename rotation and archive-name allocation; its
-//! private `archive` child lists the archives and removes those beyond the
-//! limits, and its private `age` child tells how old the live file is.
+//! This module owns sync-before-rename rotation. Of its private children,
+//! `policy` owns the limits, `archive` names and lists the archives and removes
+//! those beyond the limits, `age` tells how old the live file is, `live_file`
+//! opens and replaces it, and `deferred` holds a failed step for its retry.
 //!
 //! Output comes first. The sink rotates only between lines, and a rotation or
 //! retention step that fails is reported and retried later while the current
@@ -29,21 +30,19 @@ pub use self::archive::{Archive, archives};
 use self::deferred::{Deferred, Step, StepError};
 pub(crate) use self::live_file::resolve_link;
 use self::live_file::{Progress, open_append, open_replacement, put_back, remaining, sync_parent};
+pub use self::policy::{MAX_ROTATED_NAME_BYTES, RotationPolicy};
+use self::policy::{validate_rotated_name, validate_rotation_policy};
 use self::{
     age::FileAge,
     archive::{archive_location, prune},
 };
-use super::LoggingError;
-use crate::{config::FileLogConfig, platform::FileIdentity};
+use crate::platform::FileIdentity;
 
 mod age;
 mod archive;
 mod deferred;
 mod live_file;
-
-/// Longest live-file name, in bytes, whose archive names still fit in the 255
-/// bytes common to the supported file systems.
-pub const MAX_ROTATED_NAME_BYTES: usize = 200;
+mod policy;
 
 /// How long output waits for space on a full disk before the adapter gives up.
 ///
@@ -63,40 +62,6 @@ const LINE_OVERRUN_BYTES: u64 = 64 * 1024;
 /// The latest time taken from a clock for an archive name, in the year 2554. The
 /// numbers above it let later archives still sort after one of that time.
 const LATEST_ARCHIVE_TIME: u64 = u64::MAX - (1 << 32);
-
-/// Rotation and retention policy used by the external file adapter.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RotationPolicy {
-    /// Rotate before the next whole line would exceed this many bytes.
-    pub max_bytes: Option<u64>,
-    /// Rotate a nonempty file after this elapsed age.
-    pub max_age: Option<Duration>,
-    /// Maximum number of Immortal-owned archives.
-    pub keep: Option<usize>,
-    /// Maximum combined bytes across Immortal-owned archives.
-    pub max_total_bytes: Option<u64>,
-}
-
-impl RotationPolicy {
-    /// Convert validated service configuration into adapter limits.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the archive count cannot fit the target platform's
-    /// address space.
-    pub fn from_config(config: &FileLogConfig) -> Result<Self, LoggingError> {
-        Ok(Self {
-            max_bytes: config.max_bytes,
-            max_age: config.max_age_seconds.map(Duration::from_secs),
-            keep: config
-                .keep
-                .map(usize::try_from)
-                .transpose()
-                .map_err(|_| LoggingError::RetentionCountTooLarge)?,
-            max_total_bytes: None,
-        })
-    }
-}
 
 /// Append-only file sink with atomic rename rotation and bounded retention.
 ///
@@ -553,38 +518,6 @@ fn archive_path_is_available(path: &Path) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(error),
     }
-}
-
-fn validate_rotation_policy(policy: RotationPolicy) -> io::Result<()> {
-    if policy.max_bytes == Some(0)
-        || policy.max_age == Some(Duration::ZERO)
-        || policy.keep == Some(0)
-        || policy.max_total_bytes == Some(0)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "configured rotation limits must be greater than zero",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_rotated_name(path: &Path, policy: RotationPolicy) -> io::Result<()> {
-    let rotates = policy.max_bytes.is_some() || policy.max_age.is_some();
-    if rotates
-        && path
-            .file_name()
-            .is_some_and(|name| name.len() > MAX_ROTATED_NAME_BYTES)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "log filename exceeds {MAX_ROTATED_NAME_BYTES} bytes, which leaves no room for \
-                 the names of its rotated files"
-            ),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
