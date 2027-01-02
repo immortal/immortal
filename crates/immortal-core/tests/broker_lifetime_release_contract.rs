@@ -19,6 +19,8 @@
 
 #[path = "support/bounded_shell.rs"]
 mod bounded_shell;
+#[path = "support/broker_events.rs"]
+mod broker_events;
 #[path = "support/broker_guard.rs"]
 mod broker_guard;
 #[path = "support/group_guard.rs"]
@@ -51,6 +53,7 @@ use immortal_core::{
 };
 use tokio::runtime::Builder;
 
+use crate::broker_events::{expect, receive};
 use crate::broker_guard::BrokerGuard;
 use crate::group_guard::GroupGuard;
 use crate::residual_children::assert_no_residual_children;
@@ -444,34 +447,6 @@ async fn expect_ready(client: &mut ProcessBrokerClient) -> Result<(), Box<dyn Er
         matches!(event, ProcessBrokerEvent::Ready)
     })
     .await
-}
-
-async fn receive(
-    client: &mut ProcessBrokerClient,
-    description: &str,
-) -> Result<ProcessBrokerEvent, Box<dyn Error>> {
-    tokio::time::timeout(EVENT_TIMEOUT, client.next_event())
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("timed out waiting for {description}"),
-            )
-        })?
-        .map_err(Into::into)
-}
-
-async fn expect(
-    client: &mut ProcessBrokerClient,
-    description: &str,
-    predicate: impl FnOnce(&ProcessBrokerEvent) -> bool,
-) -> Result<(), Box<dyn Error>> {
-    let event = receive(client, description).await?;
-    if predicate(&event) {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("expected {description}, received {event:?}")).into())
-    }
 }
 
 /// Handshake and marker files shared with the service script.

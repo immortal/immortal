@@ -135,7 +135,7 @@ impl ConfigFile {
         let path = std::env::temp_dir().join(format!(
             "immortal-{name}-{}-{}.yml",
             std::process::id(),
-            Instant::now().elapsed().as_nanos()
+            RUNTIME_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         fs::write(&path, contents)?;
         Ok(Self(path))

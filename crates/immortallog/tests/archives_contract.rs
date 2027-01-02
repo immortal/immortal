@@ -1,26 +1,16 @@
 //! Bounded black-box contract for archive discovery, rendering, and failures.
 
+#[path = "../../immortal-core/tests/support/command.rs"]
+mod command;
 #[path = "../../immortal-core/tests/support/test_directory.rs"]
 mod test_directory;
 
-use std::{
-    error::Error,
-    ffi::OsStr,
-    fs,
-    io::{self, Read},
-    os::unix::fs::symlink,
-    path::Path,
-    process::{Child, Command, ExitStatus, Output, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{error::Error, ffi::OsStr, fs, os::unix::fs::symlink, path::Path, process::Output};
 
 use immortal_core::exit::ExitClass;
 
+use crate::command::{require_status, run};
 use crate::test_directory::TestDirectory;
-
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let binary = Path::new(env!("CARGO_BIN_EXE_immortallog"));
@@ -204,34 +194,6 @@ fn prove_stable_failures(binary: &Path, directory: &Path) -> Result<(), Box<dyn 
     Ok(())
 }
 
-fn run(binary: &Path, arguments: &[&OsStr]) -> Result<Output, Box<dyn Error>> {
-    let child = Command::new(binary)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    ChildGuard::new(child)
-        .wait_with_output(COMMAND_TIMEOUT)
-        .map_err(Into::into)
-}
-
-fn require_status(
-    status: ExitStatus,
-    expected: ExitClass,
-    context: &str,
-) -> Result<(), Box<dyn Error>> {
-    if status.code() == Some(i32::from(expected.value())) {
-        Ok(())
-    } else {
-        Err(format!(
-            "{context} returned {status}; expected exit {}",
-            expected.value()
-        )
-        .into())
-    }
-}
-
 fn require_empty_stderr(output: &Output, context: &str) -> Result<(), Box<dyn Error>> {
     if output.stderr.is_empty() {
         Ok(())
@@ -256,67 +218,4 @@ fn require_diagnostic(output: &Output, expected: &str) -> Result<(), Box<dyn Err
 fn utf8_path(path: &Path) -> Result<&str, Box<dyn Error>> {
     path.to_str()
         .ok_or_else(|| "contract path is not valid UTF-8".into())
-}
-
-struct ChildGuard {
-    child: Child,
-    reaped: bool,
-}
-
-impl ChildGuard {
-    const fn new(child: Child) -> Self {
-        Self {
-            child,
-            reaped: false,
-        }
-    }
-
-    fn wait_with_output(mut self, timeout: Duration) -> io::Result<Output> {
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            if let Some(status) = self.child.try_wait()? {
-                self.reaped = true;
-                break status;
-            }
-            if Instant::now() >= deadline {
-                self.child.kill()?;
-                let _status = self.child.wait()?;
-                self.reaped = true;
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "immortallog archives contract exceeded its deadline",
-                ));
-            }
-            thread::sleep(POLL_INTERVAL);
-        };
-
-        let mut stdout = Vec::new();
-        self.child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("archive command stdout was not piped"))?
-            .read_to_end(&mut stdout)?;
-        let mut stderr = Vec::new();
-        self.child
-            .stderr
-            .take()
-            .ok_or_else(|| io::Error::other("archive command stderr was not piped"))?
-            .read_to_end(&mut stderr)?;
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if self.reaped {
-            return;
-        }
-        let _killed = self.child.kill();
-        let _status = self.child.wait();
-        self.reaped = true;
-    }
 }

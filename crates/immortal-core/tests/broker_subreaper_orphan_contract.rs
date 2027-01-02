@@ -15,6 +15,8 @@
 //! path, and each `next_event` wait is bounded so a stuck broker fails fast
 //! instead of hanging the suite.
 
+#[path = "support/broker_events.rs"]
+mod broker_events;
 #[path = "support/broker_guard.rs"]
 mod broker_guard;
 #[path = "support/residual_children.rs"]
@@ -33,6 +35,7 @@ use immortal_core::{
 };
 use tokio::runtime::Builder;
 
+use crate::broker_events::{expect, receive};
 use crate::broker_guard::BrokerGuard;
 use crate::residual_children::assert_no_residual_children;
 
@@ -82,13 +85,13 @@ where
         .build()?;
     runtime.block_on(async {
         let mut client = endpoint.connect()?;
-        expect_event(&mut client, "broker readiness", |event| {
+        expect(&mut client, "broker readiness", |event| {
             matches!(event, ProcessBrokerEvent::Ready)
         })
         .await?;
         scenario(&mut client).await?;
         client.shutdown().await?;
-        expect_event(&mut client, "broker shutdown completion", |event| {
+        expect(&mut client, "broker shutdown completion", |event| {
             matches!(event, ProcessBrokerEvent::ShutdownComplete)
         })
         .await?;
@@ -116,8 +119,8 @@ async fn killed_group_drains_before_shutdown_completes(
         .argument("-c")
         .argument("for i in 1 2 3 4 5 6 7 8; do /bin/sleep 30 & done; exit 0");
     client.spawn(service, command, STARTUP_TIMEOUT).await?;
-    expect_event(client, "service start", |event| started(event, service)).await?;
-    expect_event(client, "service exit", |event| {
+    expect(client, "service start", |event| started(event, service)).await?;
+    expect(client, "service exit", |event| {
         child_exited(event, service, 0)
     })
     .await?;
@@ -137,8 +140,8 @@ async fn group_killed_orphan_is_hygiene(
     let mut command = ProcessCommand::new("/bin/sh");
     command.argument("-c").argument("/bin/sleep 30 & exit 0");
     client.spawn(service, command, STARTUP_TIMEOUT).await?;
-    expect_event(client, "service start", |event| started(event, service)).await?;
-    expect_event(client, "service exit", |event| {
+    expect(client, "service start", |event| started(event, service)).await?;
+    expect(client, "service exit", |event| {
         child_exited(event, service, 0)
     })
     .await?;
@@ -151,8 +154,8 @@ async fn group_killed_orphan_is_hygiene(
             STARTUP_TIMEOUT,
         )
         .await?;
-    expect_event(client, "follow-up start", |event| started(event, follow_up)).await?;
-    expect_event(client, "follow-up exit", |event| {
+    expect(client, "follow-up start", |event| started(event, follow_up)).await?;
+    expect(client, "follow-up exit", |event| {
         child_exited(event, follow_up, 0)
     })
     .await?;
@@ -179,7 +182,7 @@ async fn self_exiting_orphan_is_hygiene(
     client
         .spawn_with_lifetime(service, command, STARTUP_TIMEOUT, None)
         .await?;
-    expect_event(client, "service start", |event| started(event, service)).await?;
+    expect(client, "service start", |event| started(event, service)).await?;
     expect_pair(
         client,
         "service exit and inherited lifetime closure",
@@ -197,8 +200,8 @@ async fn self_exiting_orphan_is_hygiene(
     let mut command = ProcessCommand::new("/bin/sleep");
     command.argument("0.5");
     client.spawn(keepalive, command, STARTUP_TIMEOUT).await?;
-    expect_event(client, "keepalive start", |event| started(event, keepalive)).await?;
-    expect_event(client, "keepalive exit", |event| {
+    expect(client, "keepalive start", |event| started(event, keepalive)).await?;
+    expect(client, "keepalive exit", |event| {
         child_exited(event, keepalive, 0)
     })
     .await?;
@@ -219,14 +222,14 @@ async fn orphan_does_not_disturb_owned_service(
     let mut command = ProcessCommand::new("/bin/sleep");
     command.argument("30");
     client.spawn(resident, command, STARTUP_TIMEOUT).await?;
-    expect_event(client, "resident start", |event| started(event, resident)).await?;
+    expect(client, "resident start", |event| started(event, resident)).await?;
 
     let transient = generation(2)?;
     let mut command = ProcessCommand::new("/bin/sh");
     command.argument("-c").argument("/bin/sleep 30 & exit 0");
     client.spawn(transient, command, STARTUP_TIMEOUT).await?;
-    expect_event(client, "transient start", |event| started(event, transient)).await?;
-    expect_event(client, "transient exit", |event| {
+    expect(client, "transient start", |event| started(event, transient)).await?;
+    expect(client, "transient exit", |event| {
         child_exited(event, transient, 0)
     })
     .await?;
@@ -234,54 +237,18 @@ async fn orphan_does_not_disturb_owned_service(
     client
         .signal(resident, BrokerSignalScope::Group, ProcessSignal::Terminate)
         .await?;
-    expect_event(client, "resident signal acknowledgement", |event| {
+    expect(client, "resident signal acknowledgement", |event| {
         matches!(
             event,
             ProcessBrokerEvent::SignalDelivered { generation } if *generation == resident
         )
     })
     .await?;
-    expect_event(client, "resident termination", |event| {
+    expect(client, "resident termination", |event| {
         child_signaled(event, resident)
     })
     .await?;
     Ok(())
-}
-
-/// Await the next broker event under a hard deadline.
-///
-/// The bounded timeout keeps a wedged broker from hanging the suite instead of
-/// blocking forever on a broker that died while reaping an adopted orphan.
-async fn receive_event(
-    client: &mut ProcessBrokerClient,
-    description: &str,
-) -> Result<ProcessBrokerEvent, Box<dyn Error>> {
-    let event = tokio::time::timeout(EVENT_TIMEOUT, client.next_event())
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("timed out waiting for {description}"),
-            )
-        })??;
-    Ok(event)
-}
-
-/// Await the next event and assert its shape.
-///
-/// A mismatch is reported with its description so a stray adopted-orphan event
-/// fails loudly at the exact step that expected a workload event.
-async fn expect_event(
-    client: &mut ProcessBrokerClient,
-    description: &str,
-    predicate: impl FnOnce(&ProcessBrokerEvent) -> bool,
-) -> Result<(), Box<dyn Error>> {
-    let event = receive_event(client, description).await?;
-    if predicate(&event) {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("expected {description}, received {event:?}")).into())
-    }
 }
 
 /// Await exactly two events that satisfy two predicates in either order.
@@ -299,7 +266,7 @@ async fn expect_pair(
     let mut need_first = true;
     let mut need_second = true;
     for _ in 0..2 {
-        let event = receive_event(client, description).await?;
+        let event = receive(client, description).await?;
         if need_first && first(&event) {
             need_first = false;
         } else if need_second && second(&event) {

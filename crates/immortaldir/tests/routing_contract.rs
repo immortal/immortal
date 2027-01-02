@@ -1,26 +1,17 @@
 //! Black-box contract for directory-action startup and routing.
 
+#[path = "../../immortal-core/tests/support/command.rs"]
+mod command;
 #[path = "../../immortal-core/tests/support/test_directory.rs"]
 mod test_directory;
 
-use std::{
-    error::Error,
-    ffi::OsStr,
-    fs,
-    io::{self, Read},
-    os::unix::fs::PermissionsExt,
-    path::Path,
-    process::{Child, Command, ExitStatus, Output, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{error::Error, ffi::OsStr, fs, os::unix::fs::PermissionsExt, path::Path};
 
 use immortal_core::exit::ExitClass;
 
+use crate::command::{require_status, run};
 use crate::test_directory::TestDirectory;
 
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
 fn main() -> Result<(), Box<dyn Error>> {
     let binary = Path::new(env!("CARGO_BIN_EXE_immortaldir"));
     let root = TestDirectory::new("routing")?;
@@ -126,93 +117,4 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let invalid = run(binary, &[])?;
     require_status(invalid.status, ExitClass::Usage, "missing directory")
-}
-
-fn run(binary: &Path, arguments: &[&OsStr]) -> Result<Output, Box<dyn Error>> {
-    let child = Command::new(binary)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    ChildGuard::new(child)
-        .wait_with_output(COMMAND_TIMEOUT)
-        .map_err(Into::into)
-}
-
-fn require_status(
-    status: ExitStatus,
-    expected: ExitClass,
-    context: &str,
-) -> Result<(), Box<dyn Error>> {
-    if status.code() == Some(i32::from(expected.value())) {
-        Ok(())
-    } else {
-        Err(format!(
-            "{context} returned {status}; expected exit {}",
-            expected.value()
-        )
-        .into())
-    }
-}
-
-struct ChildGuard {
-    child: Child,
-    reaped: bool,
-}
-
-impl ChildGuard {
-    const fn new(child: Child) -> Self {
-        Self {
-            child,
-            reaped: false,
-        }
-    }
-
-    fn wait_with_output(mut self, timeout: Duration) -> io::Result<Output> {
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            if let Some(status) = self.child.try_wait()? {
-                self.reaped = true;
-                break status;
-            }
-            if Instant::now() >= deadline {
-                self.child.kill()?;
-                let _status = self.child.wait()?;
-                self.reaped = true;
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "immortaldir routing contract exceeded its deadline",
-                ));
-            }
-            thread::sleep(POLL_INTERVAL);
-        };
-
-        let mut stdout = Vec::new();
-        self.child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("directory command stdout was not piped"))?
-            .read_to_end(&mut stdout)?;
-        let mut stderr = Vec::new();
-        self.child
-            .stderr
-            .take()
-            .ok_or_else(|| io::Error::other("directory command stderr was not piped"))?
-            .read_to_end(&mut stderr)?;
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if !self.reaped {
-            let _killed = self.child.kill();
-            let _status = self.child.wait();
-        }
-    }
 }
