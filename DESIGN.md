@@ -838,7 +838,8 @@ What a supervisor runs is known from the applied snapshot. The launch snapshot
 is published before each launch and the applied one recorded after it, so where
 the two differ the manager ended in between and the launch is what runs. Without
 either, the supervisor was started by hand; its command is all it reports about
-its configuration, and only the same command is taken for the definition. At the
+its configuration, and only the same command is taken for the definition. Under a
+disabled definition it is the operator's own and is left alone. At the
 first sight of a service the reported command also overrules the records, which
 may describe an earlier supervisor; a disabled service without a supervisor has
 no records at all. A damaged record is evidence of nothing: its service is known

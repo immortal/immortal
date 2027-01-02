@@ -1079,8 +1079,10 @@ runtime is reclaimed only by the normal checked supervisor acquisition path. App
 snapshots preserve semantic comparison and enabled/Down intent when
 `immortaldir` restarts, and the launch snapshot shows what runs when it ended
 between a launch and its record. A supervisor started by hand under the name of
-a definition is kept when it runs the same command, and otherwise replaced, or
-stopped when the definition is disabled. The command is compared when
+a definition is kept when it runs the same command, and otherwise replaced. Under
+a disabled definition it is kept whatever it runs: disabling stops a service that
+`immortaldir` started and keeps it from starting by itself, but an operator may run
+it. Enabling the definition replaces such a supervisor. The command is compared when
 `immortaldir` first sees the service, so start one by hand only while
 `immortaldir` is stopped or the definition is disabled. TERM or INT lets the
 change in progress finish and begins no further one: a service whose supervisor
@@ -1130,8 +1132,8 @@ requirements and the name together. An invalid file still counts as present, so 
 the old name keeps its service beside the new one. Replacements are made one after
 the other, so two services that exchange a port or a lock need a restart policy that
 retries; under `restart: never` the one that found it taken stays down. A disabled service
-that an operator starts through its supervisor stays up until it is stopped or that
-supervisor ends. A failed service retains one typed pending mutation for a later scan
+that an operator starts, through its supervisor or with a new one, stays up until it
+is stopped or that supervisor ends. A failed service retains one typed pending mutation for a later scan
 without blocking independent services in the current scan. A `requires:` target
 which is missing, disabled, or part of a dependency cycle does not stop the
 pass: the affected service and everything that transitively requires it are

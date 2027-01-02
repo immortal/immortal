@@ -46,7 +46,7 @@ pub(super) fn prove_lost_supervisors(root: &Path) -> Result<(), Box<dyn Error>> 
     }
     // Brokers are created before any Tokio runtime exists.
     let mut passes = Vec::new();
-    for _pass in 0..17 {
+    for _pass in 0..19 {
         passes.push(start_process_broker()?);
     }
     let tokio = Builder::new_current_thread().enable_all().build()?;
@@ -192,8 +192,8 @@ pub(super) fn is_running(process: u32) -> std::io::Result<bool> {
     Ok(!state.trim().is_empty() && !state.trim().starts_with('Z'))
 }
 
-/// A supervisor without any record: the same command is kept, another one is
-/// replaced, and a disabled definition stops it.
+/// A supervisor without any record: the same command is kept and another one is
+/// replaced, but under a disabled definition it is the operator's own.
 async fn prove_supervisors_started_by_hand(
     action: &DirectoryAction,
     pass: &mut impl FnMut() -> Result<ProcessBrokerEndpoint, &'static str>,
@@ -221,16 +221,7 @@ async fn prove_supervisors_started_by_hand(
     wait_for_service_absence(runtime, "hand").await?;
     let by_hand = runtime.with_file_name("by-hand.yml");
     fs::write(&by_hand, "version: 2\ncommand: [/bin/sleep, '27']\n")?;
-    let started = Command::new(&action.supervisor_binary)
-        .arg("--config")
-        .arg(&by_hand)
-        .arg("--control-dir")
-        .arg(runtime.join("hand"))
-        .status()?;
-    if !started.success() {
-        return Err(format!("the supervisor started by hand ended with {started}").into());
-    }
-    wait_for_ready_command(runtime, "hand", "27").await?;
+    start_by_hand(action, &by_hand).await?;
     reconcile::execute_with_endpoint(action, Some(pass()?)).await?;
     wait_for_ready_command(runtime, "hand", "29").await?;
 
@@ -239,13 +230,41 @@ async fn prove_supervisors_started_by_hand(
     reconcile::execute_with_endpoint(action, Some(pass()?)).await?;
     wait_for_ready_command(runtime, "hand", "29").await?;
 
-    forget(runtime, "hand")?;
+    // What the manager launched is stopped once it is disabled.
     fs::write(
         definitions.join("hand.yml"),
         "version: 2\nenabled: false\ncommand: [/bin/sleep, '29']\n",
     )?;
     reconcile::execute_with_endpoint(action, Some(pass()?)).await?;
-    wait_for_service_state(runtime, "hand", ServiceState::Down).await
+    wait_for_service_state(runtime, "hand", ServiceState::Down).await?;
+
+    // Regression: what an operator starts while it is disabled was stopped.
+    set_desired_state(runtime, "hand", Operation::Halt).await?;
+    wait_for_service_absence(runtime, "hand").await?;
+    start_by_hand(action, &by_hand).await?;
+    let before = supervisor_pid(runtime, "hand").await?;
+    for _ in 0..2 {
+        reconcile::execute_with_endpoint(action, Some(pass()?)).await?;
+        wait_for_ready_command(runtime, "hand", "27").await?;
+    }
+    if supervisor_pid(runtime, "hand").await? != before {
+        return Err("a disabled service started by hand was replaced".into());
+    }
+    Ok(())
+}
+
+/// Start a supervisor for `hand` without the manager, running `config`.
+async fn start_by_hand(action: &DirectoryAction, config: &Path) -> Result<(), Box<dyn Error>> {
+    let started = Command::new(&action.supervisor_binary)
+        .arg("--config")
+        .arg(config)
+        .arg("--control-dir")
+        .arg(action.runtime_directory.join("hand"))
+        .status()?;
+    if !started.success() {
+        return Err(format!("the supervisor started by hand ended with {started}").into());
+    }
+    wait_for_ready_command(&action.runtime_directory, "hand", "27").await
 }
 
 /// A changed service an operator stopped only waits; whether its requirement is

@@ -144,9 +144,54 @@ fn a_reported_command_overrules_the_record() -> Result<(), Box<dyn Error>> {
         Running::Unknown
     );
     assert_eq!(confirm_running(&desired, None, None), Running::Unknown);
+    Ok(())
+}
+
+/// Regression: a service an operator started by hand while its definition was
+/// disabled was stopped at the next scan.
+#[test]
+fn a_disabled_service_started_by_hand_is_kept() -> Result<(), Box<dyn Error>> {
+    let desired = disabled("/api")?;
+    let (api, other) = (["/api".to_owned()], ["/other".to_owned()]);
+    for reported in [&api, &other] {
+        assert_eq!(
+            confirm_running(&desired, None, Some(reported)),
+            Running::ByHand
+        );
+    }
+    for recorded in [config("/api")?, desired.clone()] {
+        assert_eq!(
+            confirm_running(
+                &desired,
+                Some(Running::Known(recorded.into())),
+                Some(&other)
+            ),
+            Running::ByHand
+        );
+    }
+
+    // One the manager launched is known, and disabling it still stops it.
+    let launched = config("/api")?;
     assert_eq!(
-        confirm_running(&disabled("/api")?, None, Some(&api)),
-        Running::Unknown
+        confirm_running(
+            &desired,
+            Some(Running::Known(launched.clone().into())),
+            Some(&api)
+        ),
+        Running::Known(launched.clone().into())
+    );
+    assert_eq!(
+        desired_plan(true, &desired, Some(&launched)),
+        DesiredPlan::Apply(ReconcileAction::Stop)
+    );
+    // Once kept it is recorded as disabled, and enabling it applies the definition.
+    assert_eq!(
+        desired_plan(true, &desired, Some(&desired)),
+        DesiredPlan::Keep
+    );
+    assert_eq!(
+        desired_plan(true, &launched, Some(&desired)),
+        DesiredPlan::Apply(ReconcileAction::Restart)
     );
     Ok(())
 }

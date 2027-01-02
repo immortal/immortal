@@ -316,7 +316,7 @@ async fn scan_and_apply(
                 Ok(Running::Known(applied)) => {
                     operational.known.insert(name.clone(), *applied);
                 }
-                Ok(Running::AsDesired) => plan = Some(DesiredPlan::Adopt),
+                Ok(Running::AsDesired | Running::ByHand) => plan = Some(DesiredPlan::Adopt),
                 Ok(Running::Unknown) => plan = Some(DesiredPlan::replace(config)),
                 Ok(Running::Nothing) => {}
                 Err(error) => {

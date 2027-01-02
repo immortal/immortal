@@ -122,6 +122,9 @@ pub(super) enum Running {
     Known(Box<ServiceConfig>),
     /// The supervisor runs the current definition, though nothing recorded it.
     AsDesired,
+    /// An operator started the supervisor while the definition is disabled.
+    /// Disabling only keeps a service from starting by itself, so it stays.
+    ByHand,
     /// A supervisor runs, and nothing shows that it runs the definition.
     Unknown,
     /// Nothing was ever launched or applied.
@@ -175,7 +178,9 @@ pub(super) async fn running_configuration(
 /// Hold what is recorded against the command the supervisor reports.
 ///
 /// The command is all a supervisor tells about its configuration, so for one
-/// without a record a different command is the only difference to be seen.
+/// without a record a different command is the only difference to be seen. This
+/// manager launches nothing without a record of it, so a supervisor the records
+/// do not describe was started by hand.
 pub(super) fn confirm_running(
     desired: &ServiceConfig,
     recorded: Option<Running>,
@@ -187,7 +192,8 @@ pub(super) fn confirm_running(
     match recorded {
         Some(Running::Known(known)) if runs(&known) => Running::Known(known),
         Some(Running::AsDesired) if runs(desired) => Running::AsDesired,
-        None if desired.enabled && reported.is_some() && runs(desired) => Running::AsDesired,
+        _ if !desired.enabled => Running::ByHand,
+        None if reported.is_some() && runs(desired) => Running::AsDesired,
         _ => Running::Unknown,
     }
 }
