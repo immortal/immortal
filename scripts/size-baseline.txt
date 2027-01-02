@@ -1,6 +1,5 @@
 production 589 crates/immortal-core/src/control/server.rs
 test 899 crates/immortal-core/src/control/tests.rs
-test 806 crates/immortal-core/src/executor/tests.rs
 production 799 crates/immortal-core/src/logging/rotation.rs
 production 818 crates/immortal-core/src/process/broker/reap.rs
 production 503 crates/immortal-core/src/process/spawn.rs
