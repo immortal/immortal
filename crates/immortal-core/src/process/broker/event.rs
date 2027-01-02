@@ -87,13 +87,14 @@ pub enum ProcessBrokerEvent {
     LifetimeFailed {
         generation: Generation,
     },
-    /// The fail-closed helper disappeared, so the broker ended the containment of this
-    /// generation: its group was killed, or only retired when nothing was left.
+    /// The fail-closed helper disappeared, so the broker no longer contains this
+    /// generation: it killed the group if the child still pinned its ID, and
+    /// otherwise only waits for the group to empty.
     ContainmentFailed {
         generation: Generation,
     },
-    /// The fail-closed helper disappeared, so the broker ended the containment of this
-    /// task in the same way.
+    /// The fail-closed helper disappeared, so the broker no longer contains this
+    /// task, and dealt with its group in the same way.
     TaskContainmentFailed {
         task: BrokerTaskId,
     },

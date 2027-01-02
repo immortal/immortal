@@ -691,7 +691,7 @@ depends on:
 - a precomputed exec specification whose post-fork path performs no allocation
   or non-async-signal-safe Rust cleanup.
 
-Its own tests cover exit, signal, stop/continue, exec failure, group cleanup,
+Its own tests must cover exit, signal, stop/continue, exec failure, group cleanup,
 descriptor inheritance, startup failure, `EINTR`, and child draining on Linux,
 macOS, and FreeBSD. Immortal does not reproduce these calls with direct `libc`
 or add a second process library.

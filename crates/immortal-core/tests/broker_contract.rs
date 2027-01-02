@@ -447,8 +447,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .into());
             }
         }
-        // Let the broker supervise the running task for a while before the kill.
-        tokio::time::sleep(Duration::from_millis(1_200)).await;
         client
             .signal_task(killed_task, BrokerSignalScope::Group, ProcessSignal::Kill)
             .await?;

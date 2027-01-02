@@ -12,8 +12,9 @@
 //! Initializing --initialized--> Down
 //! Down --begin_start--> WaitingCondition --preconditions_ready--> Starting(g)
 //! Starting(g) --child_started--> Running(g) --child_ready--> Ready(g)
-//! Running(g) | Ready(g) --child_paused--> Paused(g) --child_continued--> back
-//! any live state but Stopping --begin_stop--> Stopping(g) --abort_stop--> back
+//! Running(g) | Ready(g) --child_paused--> Paused(g) --child_continued--> Running(g) | Ready(g)
+//! any live state but Stopping --begin_stop--> Stopping(g)
+//! Stopping(g) --abort_stop--> Running(g) | Ready(g)
 //! any live state but Stopping --child_detached--> Exited
 //!
 //! live --child_reaped(decision)--------------------------.
