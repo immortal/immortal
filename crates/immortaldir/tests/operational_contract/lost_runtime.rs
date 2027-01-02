@@ -17,7 +17,7 @@ use tokio::time::sleep;
 use super::{
     DEADLINE,
     lost_supervisors::{is_running, sleep_definition},
-    service_status, wait_for_ready_command,
+    services::{service_status, wait_for_ready_command},
 };
 
 pub(super) async fn prove_one_copy_after_the_root_moved(

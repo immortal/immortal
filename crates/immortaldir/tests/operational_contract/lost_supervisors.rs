@@ -27,8 +27,12 @@ use immortaldir::cli::actions::{ReconcileAction as DirectoryAction, reconcile};
 use tokio::{runtime::Builder, time::sleep};
 
 use super::{
-    DEADLINE, halt_if_present, lost_runtime::prove_one_copy_after_the_root_moved, service_status,
-    set_desired_state, wait_for_ready_command, wait_for_service_absence, wait_for_service_state,
+    DEADLINE,
+    lost_runtime::prove_one_copy_after_the_root_moved,
+    services::{
+        halt_if_present, service_status, set_desired_state, wait_for_ready_command,
+        wait_for_service_absence, wait_for_service_state,
+    },
 };
 
 const SERVICES: [&str; 6] = ["api", "other", "gone", "hand", "needed", "moved"];

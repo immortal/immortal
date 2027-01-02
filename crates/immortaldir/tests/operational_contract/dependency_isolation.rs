@@ -18,8 +18,10 @@ use immortaldir::cli::actions::{ActionError, ReconcileAction as DirectoryAction,
 use tokio::runtime::Builder;
 
 use super::{
-    deletion_confirmation::wait_for_first_deletion_confirmation, halt_if_present,
-    wait_for_ready_command, wait_for_service_absence, wait_for_service_state,
+    deletion_confirmation::wait_for_first_deletion_confirmation,
+    services::{
+        halt_if_present, wait_for_ready_command, wait_for_service_absence, wait_for_service_state,
+    },
 };
 
 /// Regression: one unresolvable `requires` must not wedge the whole pass.

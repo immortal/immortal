@@ -23,8 +23,12 @@ use immortal_core::{
 use tokio::runtime::Builder;
 
 use super::{
-    TestProcess, halt_if_present, service_status, set_desired_state, wait_for_ready_command,
-    wait_for_reconciliation_window, wait_for_service_state,
+    processes::TestProcess,
+    services::{
+        halt_if_present, service_status, set_desired_state, wait_for_ready_command,
+        wait_for_service_state,
+    },
+    wait_for_reconciliation_window,
 };
 
 const SERVICES: [&str; 3] = ["a-fast", "b-slow", "c-slow"];

@@ -16,7 +16,7 @@ use immortal_core::{
 use immortaldir::cli::actions::{ActionError, ReconcileAction as DirectoryAction, reconcile};
 use tokio::runtime::Builder;
 
-use super::{halt_if_present, wait_for_ready_command, wait_for_service_state};
+use super::services::{halt_if_present, wait_for_ready_command, wait_for_service_state};
 
 const SERVICES: [&str; 3] = ["after", "job", "typo"];
 

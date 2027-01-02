@@ -13,7 +13,11 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use super::{DEADLINE, TestProcess, halt_if_present, service_status};
+use super::{
+    DEADLINE,
+    processes::TestProcess,
+    services::{halt_if_present, service_status},
+};
 
 const SERVICES: [&str; 2] = ["hook", "tracked"];
 /// Longer than the fifteen-second lifecycle deadline, within the hook timeout.

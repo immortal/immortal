@@ -11,14 +11,20 @@
 mod deletion_confirmation;
 #[path = "operational_contract/dependency_isolation.rs"]
 mod dependency_isolation;
+#[path = "operational_contract/fake_immortal.rs"]
+mod fake_immortal;
 #[path = "operational_contract/finished_jobs.rs"]
 mod finished_jobs;
 #[path = "operational_contract/lost_runtime.rs"]
 mod lost_runtime;
 #[path = "operational_contract/lost_supervisors.rs"]
 mod lost_supervisors;
+#[path = "operational_contract/processes.rs"]
+mod processes;
 #[path = "operational_contract/replacements.rs"]
 mod replacements;
+#[path = "operational_contract/services.rs"]
+mod services;
 #[path = "operational_contract/slow_stops.rs"]
 mod slow_stops;
 
@@ -27,15 +33,12 @@ use std::{
     fs, io,
     os::unix::{fs::PermissionsExt, net::UnixListener as StdUnixListener},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use immortal_core::{
-    config::{parse_file, parse_str},
-    control::{GenerationMatch, Operation, Request, SignalScope, exchange},
-    executor::{DaemonRunOutcome, run_daemon},
+    config::parse_str,
+    control::Operation,
     process::{ProcessId, ProcessSignal, SignalTarget, signal, start_process_broker},
     reconcile::{
         DefinitionSnapshots, LaunchConcurrency, LauncherError, SupervisorLaunch, SupervisorLauncher,
@@ -55,9 +58,15 @@ use self::{
         prove_confirmation_poll_tolerates_replacement, wait_for_first_deletion_confirmation,
     },
     dependency_isolation::prove_dependency_isolation,
+    fake_immortal::run_fake_immortal,
     finished_jobs::prove_finished_jobs,
     lost_supervisors::prove_lost_supervisors,
+    processes::{TestProcess, TestRoot, halt_supervisors_under},
     replacements::prove_replacements,
+    services::{
+        halt_if_present, service_status, set_desired_state, wait_for_ready_command,
+        wait_for_service_absence, wait_for_service_state,
+    },
     slow_stops::prove_slow_stops,
 };
 
@@ -214,121 +223,6 @@ fn prove_cross_restart_deletion(root: &Path) -> Result<(), Box<dyn Error>> {
     match (result, cleanup) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), _) | (Ok(()), Err(error)) => Err(error),
-    }
-}
-
-struct TestProcess {
-    child: Child,
-}
-
-impl TestProcess {
-    fn spawn_manager(executable: &Path, definitions: &Path, runtime: &Path) -> io::Result<Self> {
-        Command::new(executable)
-            .arg("--manager")
-            .arg(definitions)
-            .arg(runtime)
-            .spawn()
-            .map(|child| Self { child })
-    }
-
-    fn spawn_contract(executable: &Path, contract: &str) -> io::Result<Self> {
-        Command::new(executable)
-            .arg(contract)
-            .spawn()
-            .map(|child| Self { child })
-    }
-
-    fn terminate(&mut self) -> Result<(), Box<dyn Error>> {
-        if let Some(status) = self.child.try_wait()? {
-            return successful_status(status, "manager");
-        }
-        let process = ProcessId::try_from(i32::try_from(self.child.id())?)?;
-        signal(SignalTarget::Process(process), ProcessSignal::Terminate)?;
-        self.wait_for_success("manager shutdown")
-    }
-
-    fn wait_for_success(&mut self, context: &str) -> Result<(), Box<dyn Error>> {
-        self.wait_for_success_within(context, DEADLINE)
-    }
-
-    fn wait_for_success_within(
-        &mut self,
-        context: &str,
-        limit: Duration,
-    ) -> Result<(), Box<dyn Error>> {
-        let deadline = Instant::now() + limit;
-        loop {
-            if let Some(status) = self.child.try_wait()? {
-                return successful_status(status, context);
-            }
-            if Instant::now() >= deadline {
-                self.child.kill()?;
-                let _status = self.child.wait()?;
-                return Err(format!("{context} deadline exceeded").into());
-            }
-            // Bounded polling observes process exit without assuming signal latency.
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
-impl Drop for TestProcess {
-    fn drop(&mut self) {
-        let abandoned = self.child.id();
-        if self.child.try_wait().ok().flatten().is_none() {
-            let _ignored = self.child.kill();
-            let _ignored = self.child.wait();
-        }
-        rescue_abandoned_supervisors(abandoned);
-    }
-}
-
-/// Halt any supervisor a killed or failed contract subprocess left behind.
-///
-/// A subprocess killed for exceeding its deadline never runs its own cleanup,
-/// and one whose contract failed keeps its tree because its cleanup may have
-/// failed too. The supervisors it started are daemons in their own sessions, so they
-/// outlive both the subprocess and its process group and keep restarting their
-/// workloads indefinitely. Their runtime tree is named after the subprocess, so
-/// the parent can still reach them once the subprocess is gone. Every step is
-/// best effort: this is a rescue path for an already failing test, and a
-/// successful contract removes its own tree before this runs.
-fn rescue_abandoned_supervisors(child: u32) {
-    let root = Path::new("/var/tmp").join(format!("immortaldir-operational-contract-{child}"));
-    if !root.is_dir() {
-        return;
-    }
-    halt_supervisors_under(&root);
-    let _ignored = fs::remove_dir_all(&root);
-}
-
-/// Halt, best effort, every supervisor reachable through a runtime directory
-/// directly under `root`.
-///
-/// It builds its own runtime, so it must run outside any other.
-fn halt_supervisors_under(root: &Path) {
-    if let Ok(tokio) = Builder::new_current_thread().enable_all().build()
-        && let Ok(entries) = fs::read_dir(root)
-    {
-        for runtime in entries.flatten().map(|entry| entry.path()) {
-            let Ok(discovered) = discover(&runtime) else {
-                continue;
-            };
-            let names: Vec<String> = discovered.services.keys().cloned().collect();
-            tokio.block_on(async {
-                for name in names {
-                    let _ignored = halt_if_present(&runtime, &name).await;
-                }
-            });
-        }
-    }
-}
-
-fn successful_status(status: ExitStatus, context: &str) -> Result<(), Box<dyn Error>> {
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{context} exited unsuccessfully: {status}").into())
     }
 }
 
@@ -693,96 +587,10 @@ async fn wait_for_failed_retries(attempts: &mut mpsc::Receiver<()>) -> Result<()
     Ok(())
 }
 
-async fn wait_for_ready_command(
-    runtime: &Path,
-    name: &str,
-    argument: &str,
-) -> Result<(), Box<dyn Error>> {
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    loop {
-        if let Ok((_service, response)) = service_status(runtime, name).await
-            && response.status.as_ref().is_some_and(|status| {
-                status.state == immortal_core::status::ServiceState::Ready
-                    && status.command.get(1).map(String::as_str) == Some(argument)
-            })
-        {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!("service `{name}` did not become Ready with `{argument}`").into());
-        }
-        sleep(Duration::from_millis(20)).await;
-    }
-}
-
 async fn wait_for_reconciliation_window() {
     // One full periodic interval plus debounce proves that no mutation reflects
     // a completed authoritative scan rather than watcher latency.
     sleep(Duration::from_millis(1_500)).await;
-}
-
-async fn service_status(
-    runtime: &Path,
-    name: &str,
-) -> Result<
-    (
-        immortal_core::runtime::RuntimeService,
-        immortal_core::control::Response,
-    ),
-    Box<dyn Error>,
-> {
-    let service = discover(runtime)?
-        .services
-        .get(name)
-        .cloned()
-        .ok_or("requested supervisor is absent")?;
-    let status = exchange(
-        &service.socket,
-        &Request {
-            operation: Operation::Status,
-            service: service.name.clone(),
-            expected_supervisor: None,
-            expected_generation: GenerationMatch::Any,
-            scope: SignalScope::Main,
-            signal: None,
-        },
-    )
-    .await?;
-    Ok((service, status))
-}
-
-async fn set_desired_state(
-    runtime: &Path,
-    name: &str,
-    operation: Operation,
-) -> Result<(), Box<dyn Error>> {
-    let (service, status) = service_status(runtime, name).await?;
-    let response = exchange(
-        &service.socket,
-        &Request {
-            operation,
-            service: service.name,
-            expected_supervisor: None,
-            expected_generation: status
-                .generation
-                .map_or(GenerationMatch::NoChild, GenerationMatch::Exact),
-            scope: SignalScope::Group,
-            signal: None,
-        },
-    )
-    .await?;
-    if !response.code.is_success() {
-        return Err(format!("{operation:?} was rejected").into());
-    }
-    Ok(())
-}
-
-async fn halt_if_present(runtime: &Path, name: &str) -> Result<(), Box<dyn Error>> {
-    if !discover(runtime)?.services.contains_key(name) {
-        return Ok(());
-    }
-    set_desired_state(runtime, name, Operation::Halt).await?;
-    wait_for_service_absence(runtime, name).await
 }
 
 async fn halt_services(runtime: &Path) -> Result<(), Box<dyn Error>> {
@@ -803,151 +611,4 @@ async fn halt_services(runtime: &Path) -> Result<(), Box<dyn Error>> {
         }
     }
     first_failure
-}
-
-async fn wait_for_service_state(
-    runtime: &Path,
-    name: &str,
-    expected: immortal_core::status::ServiceState,
-) -> Result<(), Box<dyn Error>> {
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    loop {
-        if let Ok((_service, response)) = service_status(runtime, name).await
-            && response
-                .status
-                .as_ref()
-                .is_some_and(|status| status.state == expected)
-        {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!("service `{name}` did not reach {expected:?}").into());
-        }
-        sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn wait_for_service_absence(runtime: &Path, name: &str) -> Result<(), Box<dyn Error>> {
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    loop {
-        if !discover(runtime)?.services.contains_key(name)
-            && !immortal_core::runtime::supervisor_is_active(&runtime.join(name))?
-        {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!("service `{name}` did not disappear").into());
-        }
-        sleep(Duration::from_millis(20)).await;
-    }
-}
-
-fn run_fake_immortal(arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let config_path = arguments.get(2).ok_or("missing fake config path")?;
-    if arguments.get(3).map(String::as_str) != Some("--control-dir") {
-        return Err("missing fake control-dir option".into());
-    }
-    let control = arguments.get(4).ok_or("missing fake control directory")?;
-    if Path::new(control)
-        .file_name()
-        .and_then(|name| name.to_str())
-        == Some("launch-failure")
-    {
-        return Err("injected supervisor launcher failure".into());
-    }
-    prove_parallel_launcher(Path::new(control))?;
-    prove_dependency_gate(Path::new(control))?;
-    let config = parse_file(Path::new(config_path))?;
-    match run_daemon(&config, Some(Path::new(control)))? {
-        DaemonRunOutcome::Parent | DaemonRunOutcome::Daemon(_) => Ok(()),
-    }
-}
-
-fn prove_dependency_gate(control: &Path) -> Result<(), Box<dyn Error>> {
-    if control.file_name().and_then(|name| name.to_str()) != Some("dependent") {
-        return Ok(());
-    }
-    let root = control
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("dependent control directory has no test root")?;
-    if ["parallel-a", "parallel-b"]
-        .into_iter()
-        .all(|name| root.join(format!(".{name}-service")).exists())
-    {
-        Ok(())
-    } else {
-        Err("dependent launcher ran before its requirements started".into())
-    }
-}
-
-fn prove_parallel_launcher(control: &Path) -> Result<(), Box<dyn Error>> {
-    let Some(name) = control.file_name().and_then(|name| name.to_str()) else {
-        return Err("fake control directory has no UTF-8 service name".into());
-    };
-    let sibling = match name {
-        "parallel-a" => "parallel-b",
-        "parallel-b" => "parallel-a",
-        _ => return Ok(()),
-    };
-    let root = control
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("fake control directory has no test root")?;
-    fs::write(root.join(format!(".{name}-launching")), b"")?;
-    let sibling_marker = root.join(format!(".{sibling}-launching"));
-    let deadline = Instant::now() + DEADLINE;
-    while !sibling_marker.exists() {
-        if Instant::now() >= deadline {
-            return Err("independent supervisor launchers did not overlap".into());
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    Ok(())
-}
-
-struct TestRoot {
-    path: PathBuf,
-    /// Leave the tree in place when dropped, for the parent's rescue.
-    keep: bool,
-}
-
-impl TestRoot {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        // Keep the rescue path and Unix-socket root short and persistent.
-        let path = Path::new("/var/tmp").join(format!(
-            "immortaldir-operational-contract-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir(&path)?;
-        Ok(Self {
-            path: fs::canonicalize(path)?,
-            keep: false,
-        })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// End a contract subprocess with `result`, keeping the tree when it
-    /// failed.
-    ///
-    /// A failed contract may not have halted every supervisor, and their
-    /// control sockets under this tree are the only way to reach them. The
-    /// parent halts whatever is left and removes the tree once this
-    /// subprocess is gone; see `rescue_abandoned_supervisors`.
-    fn finish(mut self, result: Result<(), Box<dyn Error>>) -> Result<(), Box<dyn Error>> {
-        self.keep = result.is_err();
-        result
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
 }
