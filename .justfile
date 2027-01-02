@@ -62,12 +62,13 @@ install-check:
     scripts/rehearse-upgrade
     awk -f scripts/summarize-lifecycle-benchmarks.awk /dev/null > /dev/null
     sh scripts/test-validation-evidence
+    bash scripts/test-size-check.sh
     if sh scripts/validation-campaign 0 /tmp/immortal-invalid-campaign > /dev/null 2>&1; then echo "zero validation duration was accepted" >&2; exit 1; fi
 
 # Check the release scripts against stand-ins for GitHub; publishes nothing
 release-check:
     cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
-    shellcheck --severity=warning .github/scripts/*.sh scripts/test-release-bump.sh scripts/test-release-develop.sh scripts/test-github-release.sh scripts/test-repository-rules.sh scripts/test-candidate-check.sh scripts/test-archive-checks.sh
+    shellcheck --severity=warning .github/scripts/*.sh scripts/size-check.sh scripts/test-size-check.sh scripts/traceability-check.sh scripts/test-release-bump.sh scripts/test-release-develop.sh scripts/test-github-release.sh scripts/test-repository-rules.sh scripts/test-candidate-check.sh scripts/test-archive-checks.sh
     bash scripts/test-release-bump.sh
     bash scripts/test-release-develop.sh
     bash scripts/test-github-release.sh
@@ -102,14 +103,28 @@ deny:
     cargo deny --all-features check
 
 lint-policy:
-    @matches="$(rg -n '#!?\[(allow|expect)\(' crates tools --glob '*.rs' --glob '!**/tests/**' || true)"; \
-        if [[ -n "$matches" ]]; then \
-            printf '%s\n' "$matches"; \
-            echo "production lint exceptions are forbidden; refactor the code or keep a narrow exception in a tests directory" >&2; \
-            exit 1; \
-        fi
+    @if matches="$(git grep --untracked -nE '#!?\[(cfg_attr\(.*)?(allow|expect)\(' -- '*.rs' ':(exclude,glob)crates/*/tests/**' ':(exclude,glob)tools/*/tests/**')"; then \
+        printf '%s\n' "$matches"; \
+        echo "production lint exceptions are forbidden; refactor the code or keep a narrow exception in crates/*/tests" >&2; \
+        exit 1; \
+    elif (( $? > 1 )); then \
+        echo "could not search for lint exceptions" >&2; \
+        exit 1; \
+    fi
 
-ci: lint-policy yaml-lint fmt-check clippy check test audit deny install-check release-check
+# Refuse Rust files over their size limit, and growth of those listed as over it
+size-check:
+    scripts/size-check.sh
+
+# Record files that became smaller; never raises or adds an entry
+size-update:
+    scripts/size-check.sh --update
+
+# Require every test named in TRACEABILITY.md to exist
+traceability-check:
+    scripts/traceability-check.sh
+
+ci: lint-policy size-check traceability-check yaml-lint fmt-check clippy check test audit deny install-check release-check
 
 build:
     cargo build --workspace --release --locked

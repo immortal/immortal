@@ -61,7 +61,8 @@ same detail everywhere.
 | `CHANGELOG.md` | Release notes, under `## Unreleased` until the version bump |
 | `SECURITY.md` | Private vulnerability reporting and what reporters can expect |
 | `VERSIONING.md` | Compatibility promise, supported releases, and minimum Rust version |
-| `AGENTS.md` | Mandatory contribution and implementation rules |
+| `AGENTS.md` | Mandatory contribution and implementation rules, for people and every coding agent |
+| `AI_POLICY.md` | Responsibility and authorship of AI-assisted contributions |
 | `FreeBSD.md` | FreeBSD process-reaping model, nested-reaper rationale, and reproducer |
 
 ## Workspace architecture
@@ -79,9 +80,13 @@ and platform behavior in `immortal-core`.
 
 ### File organization and module size
 
-Keep Rust source files cohesive and generally under 1000 lines, and treat 1000
-as a hard upper limit rather than a target. A file approaching it usually holds
-more than one responsibility.
+Keep Rust source files cohesive. `just size-check` refuses more than 500 lines
+of production code or 800 lines of tests in a file, and more than 200 lines of
+inline tests in a production file. Clippy limits a function to 100 lines. These
+are limits, not targets: a file near one usually holds more than one
+responsibility. Files that were over a limit when the check was added are listed
+in `scripts/size-baseline.txt`; they may shrink (`just size-update`), never grow,
+and nothing may be added to the list to get a change through.
 
 Split by responsibility, not by arbitrary size, and keep related types,
 implementations, errors, and tests together. Name each module for what it owns,
@@ -412,6 +417,8 @@ for both successful and failing behavior.
 - Do not use destructive Git commands or broad deletion without explicit approval.
 - Do not commit, amend, push, force-push, or rewrite history without explicit
   authorization.
+- Never credit an AI tool as author or co-author, `Co-authored-by` trailers
+  included; see [AI_POLICY.md](AI_POLICY.md).
 - Use concise, imperative, representative commit subjects without category
   prefixes such as `chore:` unless explicitly requested.
 - Do not change public CLI, configuration, or protocol contracts incidentally.

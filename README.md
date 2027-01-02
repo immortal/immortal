@@ -68,6 +68,7 @@ removal, init-system integration, definition migration, and rollback.
 | [RELEASING.md](RELEASING.md) | How to prepare, rehearse, and publish a release |
 | [CHANGELOG.md](CHANGELOG.md) | Notes for each release |
 | [AGENTS.md](AGENTS.md) | Mandatory contributor and coding-agent rules |
+| [AI_POLICY.md](AI_POLICY.md) | Responsibility and authorship of AI-assisted contributions |
 | [FreeBSD.md](FreeBSD.md) | FreeBSD process-reaping model, nested reapers, and a runnable reproducer |
 
 ## Safety model

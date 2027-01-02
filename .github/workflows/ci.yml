@@ -38,6 +38,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
+      - run: just lint-policy size-check traceability-check
+      - run: just tools-check
+      - run: just install-check
       - run: just release-check
 
   native-lifecycle:
