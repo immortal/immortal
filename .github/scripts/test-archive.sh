@@ -134,6 +134,50 @@ halt_services() {
     esac
 }
 
+# Remove what the installation below adds.
+remove_files() {
+    case "$platform" in
+        Linux)
+            systemctl disable immortaldir immortal-halt
+            rm -f /etc/systemd/system/immortaldir.service /etc/systemd/system/immortal-halt.service
+            systemctl daemon-reload
+            ;;
+        FreeBSD)
+            sysrc -x immortaldir_enable immortal_halt_enable
+            rm -f /usr/local/etc/rc.d/immortaldir /usr/local/etc/rc.d/immortal_halt
+            ;;
+        Darwin)
+            rm -f /Library/LaunchDaemons/run.immortal.immortaldir.plist \
+                /var/log/immortaldir.out.log /var/log/immortaldir.err.log
+            ;;
+    esac
+    rm -f "$sbin/immortal" "$sbin/immortaldir" "$sbin/immortallog" "$bin/immortalctl"
+    rm -rf "$definitions" "$runtime" "$work"
+    [ "$platform" != Darwin ] || rmdir "${runtime%/*}"
+}
+processes_left() { ps -axo comm= | grep -E '(^|/)immortal(dir|ctl|log)?$'; }
+# After a failure, stop and remove what is there, as far as that works. What
+# still runs keeps its files, or nothing could control it any more.
+clean_up() {
+    result=$?
+    trap - EXIT
+    if [ "$installed" = yes ]; then
+        step "Clean up after the failure"
+        (stop_manager) || true
+        (halt_services) || true
+        if processes_left; then
+            echo "::error::These processes still run, so nothing was removed." >&2
+        else
+            remove_files || true
+        fi
+    fi
+    exit "$result"
+}
+
+installed=yes
+trap clean_up EXIT
+trap 'exit 130' HUP INT TERM
+
 step "Install"
 tar -C "$work" -xzf "$archive"
 release=$(echo "$work"/immortal-"$version"-*)
@@ -180,26 +224,11 @@ gone "$second" "The service"
 gone "$supervisor" "The supervisor"
 left=$(find "$runtime" -type s)
 [ -z "$left" ] || fail "Sockets were left behind: $left"
-case "$platform" in
-    Linux)
-        systemctl disable immortaldir immortal-halt
-        rm -f /etc/systemd/system/immortaldir.service /etc/systemd/system/immortal-halt.service
-        systemctl daemon-reload
-        ;;
-    FreeBSD)
-        [ ! -e /var/run/immortaldir.pid ] || fail "The manager left its PID file behind."
-        sysrc -x immortaldir_enable immortal_halt_enable
-        rm -f /usr/local/etc/rc.d/immortaldir /usr/local/etc/rc.d/immortal_halt
-        ;;
-    Darwin)
-        rm -f /Library/LaunchDaemons/run.immortal.immortaldir.plist \
-            /var/log/immortaldir.out.log /var/log/immortaldir.err.log
-        ;;
-esac
-rm -f "$sbin/immortal" "$sbin/immortaldir" "$sbin/immortallog" "$bin/immortalctl"
-rm -rf "$definitions" "$runtime" "$work"
-[ "$platform" != Darwin ] || rmdir "${runtime%/*}"
-if ps -axo comm= | grep -E '(^|/)immortal(dir|ctl|log)?$'; then
+[ "$platform" != FreeBSD ] || [ ! -e /var/run/immortaldir.pid ] ||
+    fail "The manager left its PID file behind."
+remove_files
+installed=no
+if processes_left; then
     fail "Immortal processes were left behind."
 fi
 echo "$archive installs, runs, upgrades, and uninstalls cleanly on $platform."

@@ -2,7 +2,7 @@
 //!
 //! This child owns sync-before-rename rotation and archive-name allocation; its
 //! private `archive` child lists the archives and removes those beyond the
-//! limits.
+//! limits, and its private `age` child tells how old the live file is.
 //!
 //! Output comes first. The sink rotates only between lines, and a rotation or
 //! retention step that fails is reported and retried later while the current
@@ -26,13 +26,17 @@ use std::{
 };
 
 pub use self::archive::{Archive, archives};
-use self::archive::{archive_location, prune};
+use self::{
+    age::FileAge,
+    archive::{archive_location, prune},
+};
 use super::LoggingError;
 use crate::{
     config::FileLogConfig,
     platform::{MAX_SYMBOLIC_LINKS, file_identity},
 };
 
+mod age;
 mod archive;
 
 /// Longest live-file name, in bytes, whose archive names still fit in the 255
@@ -53,6 +57,10 @@ const ROTATION_RETRY: Duration = Duration::from_secs(30);
 /// How far one unfinished line may take a file past its size limit before it
 /// is split, so a stream without line ends stays bounded.
 const LINE_OVERRUN_BYTES: u64 = 64 * 1024;
+
+/// The latest time taken from a clock for an archive name, in the year 2554. The
+/// numbers above it let later archives still sort after one of that time.
+const LATEST_ARCHIVE_TIME: u64 = u64::MAX - (1 << 32);
 
 /// Rotation and retention policy used by the external file adapter.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -97,7 +105,7 @@ pub struct RotatingFile {
     file: File,
     policy: RotationPolicy,
     bytes_written: u64,
-    opened_at: SystemTime,
+    age: FileAge,
     archive_sequence: u64,
     /// The last byte written did not end a line.
     line_open: bool,
@@ -194,10 +202,8 @@ impl RotatingFile {
             // from the modification time restarted the clock on every open,
             // because an actively appended file was just modified, so an
             // age-only policy could never rotate it and the file grew without
-            // bound. When the platform cannot report a creation time, an
-            // existing file is treated as already due: that costs one rotation
-            // at startup, after which the replacement carries a real clock.
-            opened_at: metadata.created().unwrap_or(SystemTime::UNIX_EPOCH),
+            // bound.
+            age: FileAge::of(&metadata),
             archive_sequence: 0,
             line_open: false,
             line_bytes: 0,
@@ -389,7 +395,7 @@ impl RotatingFile {
             Ok((file, metadata)) => {
                 self.file = file;
                 self.bytes_written = metadata.len();
-                self.opened_at = metadata.created().unwrap_or(SystemTime::UNIX_EPOCH);
+                self.age = FileAge::of(&metadata);
                 self.line_open = false;
                 self.line_bytes = 0;
                 self.deferred = None;
@@ -483,11 +489,9 @@ impl RotatingFile {
     }
 
     fn age_is_due(&self) -> bool {
-        self.policy.max_age.is_some_and(|limit| {
-            SystemTime::now()
-                .duration_since(self.opened_at)
-                .is_ok_and(|age| age >= limit)
-        })
+        self.policy
+            .max_age
+            .is_some_and(|limit| self.age.has_reached(limit))
     }
 
     fn rotate(&mut self) -> Result<(), StepError> {
@@ -517,7 +521,7 @@ impl RotatingFile {
         };
         self.file = replacement;
         self.bytes_written = 0;
-        self.opened_at = SystemTime::now();
+        self.age = FileAge::new();
         self.line_open = false;
         self.line_bytes = 0;
         let cleaned = sync_parent(&self.path).and(self.enforce_retention());
@@ -550,7 +554,7 @@ impl RotatingFile {
         let newest = archives(&self.path)?
             .last()
             .map_or(0, |archive| archive.unix_nanoseconds().saturating_add(1));
-        let timestamp = unix_nanoseconds(SystemTime::now())?.max(newest);
+        let timestamp = unix_nanoseconds(SystemTime::now()).max(newest);
         for _ in 0..1024 {
             self.archive_sequence = self
                 .archive_sequence
@@ -578,12 +582,14 @@ impl RotatingFile {
     }
 }
 
-fn unix_nanoseconds(time: SystemTime) -> io::Result<u64> {
-    let elapsed = time
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| io::Error::other("system clock is before the Unix epoch"))?;
-    u64::try_from(elapsed.as_nanos())
-        .map_err(|_| io::Error::other("system clock is beyond the archive name range"))
+/// The time for an archive name, or the nearest one that a name may hold: a wrong
+/// clock is no reason to let the live file grow.
+fn unix_nanoseconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |elapsed| {
+        u64::try_from(elapsed.as_nanos())
+            .unwrap_or(u64::MAX)
+            .min(LATEST_ARCHIVE_TIME)
+    })
 }
 
 fn archive_path_is_available(path: &Path) -> io::Result<bool> {

@@ -26,3 +26,48 @@ expect_invalid '1\tcommit\tFreeBSD\tkernel\tamd64\trustc\timmortal\t0.1.0\tcontr
 expect_invalid '1\tcommit\tFreeBSD\tkernel\tamd64\trustc\timmortal\t0.1.0\tcontract\t1\telapsed\t1\tseconds\tunknown\tclean\n' 'outcome'
 expect_invalid '1\tcommit\tFreeBSD\tkernel\tamd64\trustc\timmortal\t0.1.0\tcontract\t1\telapsed\t1\tseconds\tpass\t\n' 'cleanup'
 expect_invalid '1\tcommit\tFreeBSD\tkernel\tamd64\trustc\timmortal\t0.1.0\tcontract\t1\telapsed\t1\tseconds\tpass\n' 'field count'
+
+# Regression: a clock set forward ended a campaign early, and it still passed.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/bin" "$work/repository/scripts"
+: > "$work/clock"
+cp scripts/validation-campaign "$validator" "$work/repository/scripts/"
+cat > "$work/bin/date" <<'DATE'
+#!/bin/sh
+# Every call is an hour after the one before, and so is the boot time.
+echo x >> "$CLOCK"
+echo $(($(wc -l < "$CLOCK") * 3600 + 4000000000))
+DATE
+cat > "$work/bin/sysctl" <<'SYSCTL'
+#!/bin/sh
+seconds=$(/bin/date +%s)
+echo "{ sec = $(($(wc -l < "$CLOCK") * 3600 + 4000003600 - seconds)), usec = 0 } then"
+SYSCTL
+cat > "$work/bin/cargo" <<'CARGO'
+#!/bin/sh
+case "$1" in
+    pkgid) echo immortal@0 ;;
+    test) sleep 0.5 ;;
+esac
+CARGO
+printf '#!/bin/sh\necho stub\n' > "$work/bin/rustc"
+chmod +x "$work/bin/"*
+cd "$work/repository"
+git init -q .
+# The second time, take the way of systems without /proc.
+for uptime in /proc/uptime /nowhere; do
+    sed "s#/proc/uptime#$uptime#" scripts/validation-campaign > "$work/campaign"
+    cp "$work/campaign" scripts/validation-campaign
+    git add .
+    git -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false \
+        commit -q --allow-empty -m test
+    report=$work/report-${uptime##*/}
+    CLOCK=$work/clock PATH="$work/bin:$PATH" sh scripts/validation-campaign 3 "$report" > /dev/null
+    samples=$(sed -n 's/^completed_samples\t//p' "$report/metadata.txt")
+    if [ "$samples" -lt 4 ] ||
+        ! awk -F '\t' 'NR > 1 && ($12 < 0 || $12 > 60) { exit 1 }' "$report/results.tsv"; then
+        echo "the campaign followed the system clock: $samples samples" >&2
+        exit 1
+    fi
+done

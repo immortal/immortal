@@ -20,3 +20,22 @@ sh -c : &
 ended=$!
 wait "$ended"
 expect 0 "$ended" "an ended process is accepted"
+
+clean_up=$(sed -n '/^clean_up() {$/,/^}$/p' "$root/.github/scripts/test-archive.sh")
+[[ -n "$clean_up" ]] || { echo "test-archive.sh has no clean_up function." >&2; exit 1; }
+# expect_clean_up EXPECTED INSTALLED RUNNING WHAT
+expect_clean_up() {
+    local steps status=0
+    steps=$(sh -c "set -eu
+        step() { :; }; remove_files() { echo removed; }
+        stop_manager() { echo stopped; exit 1; }; halt_services() { echo halted; return 1; }
+        processes_left() { $3; }; installed=$2
+        $clean_up
+        trap clean_up EXIT
+        exit 7" 2>/dev/null) || status=$?
+    [[ "$status $(echo $steps)" == "$1" ]] || { echo "$4: got '$status $steps'" >&2; exit 1; }
+    echo "Passed: $4"
+}
+expect_clean_up "7 stopped halted removed" yes false "a failed drill is cleaned up and stays failed"
+expect_clean_up "7 stopped halted" yes true "what still runs keeps its files"
+expect_clean_up "7 " no false "nothing is removed twice"

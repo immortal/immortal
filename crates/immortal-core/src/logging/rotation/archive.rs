@@ -168,8 +168,9 @@ fn archive_identity(name: &str, prefix: &str) -> Option<(u64, u32, u64)> {
         return None;
     }
     Some((
-        // 64 bits reach the year 2554, so a longer number is not one of ours.
-        timestamp.parse().ok()?,
+        // 64 bits reach the year 2554, so a longer number is not one of ours,
+        // nor is the last one: no later archive could sort after it.
+        timestamp.parse().ok().filter(|time| *time < u64::MAX)?,
         process.parse().ok()?,
         sequence.parse().ok()?,
     ))

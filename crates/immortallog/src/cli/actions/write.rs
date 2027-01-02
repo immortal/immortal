@@ -118,7 +118,7 @@ where
     sink.follow_live_file();
     for segment in bytes.split_inclusive(|byte| *byte == b'\n') {
         if *line_start {
-            let prefix = timestamp_prefix();
+            let prefix = timestamp_prefix(SystemTime::now());
             sink.write_parts(&[prefix.as_bytes(), segment])?;
         } else {
             sink.write_parts(&[segment])?;
@@ -128,11 +128,17 @@ where
     Ok(())
 }
 
-fn timestamp_prefix() -> String {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("[{}.{:09}] ", elapsed.as_secs(), elapsed.subsec_nanos())
+/// The time in seconds since 1970, negative before it.
+fn timestamp_prefix(now: SystemTime) -> String {
+    let (sign, distance) = match now.duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => ("", elapsed),
+        Err(before) => ("-", before.duration()),
+    };
+    format!(
+        "[{sign}{}.{:09}] ",
+        distance.as_secs(),
+        distance.subsec_nanos()
+    )
 }
 
 #[cfg(test)]
@@ -143,11 +149,12 @@ mod tests {
         io::{self, Cursor, Write},
         path::{Path, PathBuf},
         sync::atomic::{AtomicU64, Ordering},
+        time::{Duration, UNIX_EPOCH},
     };
 
     use immortal_core::logging::{RotatingFile, RotationPolicy};
 
-    use super::{LogSink, copy_stream};
+    use super::{LogSink, copy_stream, timestamp_prefix};
 
     static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -166,6 +173,19 @@ mod tests {
 
         fn path(&self) -> &Path {
             &self.0
+        }
+    }
+
+    /// Regression: every time before 1970 was written as 1970.
+    #[test]
+    fn a_time_before_1970_is_negative() {
+        let quarter = Duration::from_millis(250);
+        for (time, expected) in [
+            (UNIX_EPOCH + quarter, "[0.250000000] "),
+            (UNIX_EPOCH - quarter, "[-0.250000000] "),
+            (UNIX_EPOCH - Duration::from_secs(90), "[-90.000000000] "),
+        ] {
+            assert_eq!(timestamp_prefix(time), expected);
         }
     }
 

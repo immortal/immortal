@@ -9,7 +9,7 @@ use std::{
 };
 
 use super::super::{
-    MAX_ROTATED_NAME_BYTES, Progress, RotatingFile, RotationPolicy, Step, archives, prune,
+    FileAge, MAX_ROTATED_NAME_BYTES, Progress, RotatingFile, RotationPolicy, Step, archives, prune,
     put_back, remaining,
 };
 use super::{TestDirectory, archive_contents};
@@ -289,7 +289,7 @@ fn age_rotates_a_stream_whose_reads_never_end_a_line() -> Result<(), Box<dyn Err
         sink.write_all(b"\ntwo")?;
         assert!(archives(&path)?.is_empty(), "it is not due yet");
 
-        sink.opened_at = SystemTime::UNIX_EPOCH;
+        sink.age = FileAge::since(SystemTime::UNIX_EPOCH);
         sink.write_all(b"\nthree")?;
         assert_eq!(
             archive_contents(directory.path(), "api.log")?,
@@ -314,7 +314,7 @@ fn age_rotates_a_stream_without_line_ends() -> Result<(), Box<dyn Error>> {
     let mut sink = RotatingFile::open(&path, policy)?;
     let block = vec![b'x'; 40 * 1024];
     sink.write_all(&block)?;
-    sink.opened_at = SystemTime::UNIX_EPOCH;
+    sink.age = FileAge::since(SystemTime::UNIX_EPOCH);
     sink.write_all(&block)?;
     assert!(archives(&path)?.is_empty());
     sink.write_all(&block)?;

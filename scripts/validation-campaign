@@ -76,7 +76,23 @@ finalize_evidence() {
 
 printf 'schema_version\tcommit\tplatform\tkernel\tcpu\ttoolchain\tsupervisor\tsupervisor_version\tscenario\tsample\tmetric\tvalue\tunit\toutcome\tcleanup\n' > "$results"
 
-started=$(date +%s)
+# Seconds since the system started. Setting the clock must neither end a campaign
+# early nor count as time that a sample took; on BSD systems the boot time moves
+# along with the clock.
+uptime_seconds() {
+    if [ -r /proc/uptime ]; then
+        cut -d . -f 1 /proc/uptime
+        return
+    fi
+    boot=$(sysctl -n kern.boottime | sed -n 's/^{ sec = \([0-9][0-9]*\),.*/\1/p')
+    if [ -z "$boot" ]; then
+        echo "the boot time is unknown" >&2
+        return 1
+    fi
+    echo "$(($(date +%s) - boot))"
+}
+
+started=$(uptime_seconds)
 deadline=$((started + duration))
 sample=1
 completed_samples=0
@@ -87,7 +103,7 @@ finish_interrupted() {
 }
 trap finish_interrupted HUP INT TERM
 while :; do
-    sample_started=$(date +%s)
+    sample_started=$(uptime_seconds)
     if cargo test --workspace --locked; then
         outcome=pass
         cleanup=clean
@@ -95,7 +111,7 @@ while :; do
         outcome=fail
         cleanup=unverified-after-contract-failure
     fi
-    sample_finished=$(date +%s)
+    sample_finished=$(uptime_seconds)
     elapsed=$((sample_finished - sample_started))
     printf '1\t%s\t%s\t%s\t%s\t%s\timmortal\t%s\tworkspace-contract-suite\t%s\telapsed\t%s\tseconds\t%s\t%s\n' \
         "$commit" "$platform" "$kernel" "$cpu" "$toolchain" \

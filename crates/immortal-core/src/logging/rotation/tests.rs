@@ -14,7 +14,10 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use super::{RotatingFile, RotationPolicy, archive_path_is_available, archives, unix_nanoseconds};
+use super::{
+    LATEST_ARCHIVE_TIME, RotatingFile, RotationPolicy, archive_path_is_available, archives,
+    unix_nanoseconds,
+};
 
 /// Bounded attempts at scheduling a retention race, so the test always ends.
 const RACE_ITERATIONS: u32 = 3_000;
@@ -93,15 +96,42 @@ fn rotation_enforces_total_archive_bytes() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Regression: with such a clock no log was rotated any more.
 #[test]
-fn archive_timestamp_rejects_pre_epoch_clock() -> Result<(), Box<dyn Error>> {
-    let before_epoch = UNIX_EPOCH
-        .checked_sub(Duration::from_nanos(1))
-        .ok_or("could not represent a pre-epoch test time")?;
-    let error = unix_nanoseconds(before_epoch)
-        .err()
-        .ok_or("pre-epoch time was accepted")?;
-    assert!(error.to_string().contains("before the Unix epoch"));
+fn archive_names_exist_for_every_clock() {
+    let year = Duration::from_hours(24 * 365);
+    for (time, expected) in [
+        (UNIX_EPOCH - year, 0),
+        (UNIX_EPOCH + Duration::from_nanos(5), 5),
+        (UNIX_EPOCH + 1000 * year, LATEST_ARCHIVE_TIME),
+    ] {
+        assert_eq!(unix_nanoseconds(time), expected);
+        // Later archives need room to sort after it.
+        assert!(unix_nanoseconds(time) < u64::MAX - 1);
+    }
+}
+
+/// Regression: at the last time a name can hold, a new archive sorted by process
+/// identifier, so the newest output could be the first to be removed.
+#[test]
+fn a_new_archive_sorts_last_after_any_clock() -> Result<(), Box<dyn Error>> {
+    for existing in [LATEST_ARCHIVE_TIME, u64::MAX] {
+        let directory = TestDirectory::new()?;
+        let path = directory.path().join("api.log");
+        let old = format!("api.log.@{existing}.{}.1", u32::MAX);
+        fs::write(directory.path().join(old), b"old\n")?;
+        let policy = RotationPolicy {
+            max_bytes: Some(2),
+            keep: Some(1),
+            ..RotationPolicy::default()
+        };
+        let mut sink = RotatingFile::open(&path, policy)?;
+        sink.write_all(b"new\nnext\n")?;
+        assert_eq!(
+            archive_contents(directory.path(), "api.log")?,
+            [b"new\n".to_vec()]
+        );
+    }
     Ok(())
 }
 
@@ -235,7 +265,7 @@ fn archive_contents(directory: &Path, filename: &str) -> Result<Vec<Vec<u8>>, Bo
 
 /// Regression: an age-only policy never rotated across adapter restarts.
 ///
-/// `opened_at` was seeded from the modification time, so reopening a log that
+/// The age was seeded from the modification time, so reopening a log that
 /// had just been appended to restarted the age clock. With no size limit
 /// configured nothing else could trigger a rotation, and the file grew without
 /// bound. The clock must follow when the live file was created, not when it was

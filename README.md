@@ -665,7 +665,9 @@ MiB or `B`, `KiB`, `MiB`, and `GiB`. Values must be positive whole numbers.
 `age` and `size` are independent rotation triggers, checked when output arrives.
 `age` measures the live file from when it was created, so restarting an adapter
 does not reset the clock and an `age`-only policy still rotates a continuously
-written file. If the platform cannot report a creation time, an existing file is
+written file. Setting the system clock neither delays nor hurries that rotation while the
+adapter runs; a file which an adapter finds to come from further in the future than
+`age` is rotated at its next write. If the platform cannot report a creation time, an existing file is
 rotated once on the next write and its replacement carries an exact clock.
 Retention is idempotent: an archive another process already removed does not
 fail the write which triggered the sweep.
