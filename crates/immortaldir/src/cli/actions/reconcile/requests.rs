@@ -31,6 +31,16 @@ pub(super) async fn mutate(
     operation: Operation,
 ) -> Result<Response, ServiceFailureKind> {
     let current = status(service).await?;
+    mutate_seen(service, operation, &current).await
+}
+
+/// The same for a supervisor whose status was read already, as a decision
+/// taken from that status must not reach the one after it.
+pub(super) async fn mutate_seen(
+    service: &RuntimeService,
+    operation: Operation,
+    current: &Response,
+) -> Result<Response, ServiceFailureKind> {
     let request = Request {
         operation,
         service: service.name.clone(),

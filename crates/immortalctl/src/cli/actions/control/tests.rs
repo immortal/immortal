@@ -98,6 +98,7 @@ async fn contact_sends_typed_request_and_receives_status() -> Result<(), Box<dyn
             service: "api".to_owned(),
             result: "ok".to_owned(),
             supervisor_pid: None,
+            managed: Some(false),
             main_pid: None,
             generation: None,
             desired: Some("up".to_owned()),
@@ -158,6 +159,7 @@ async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>
                 message: "state=ready".to_owned(),
                 status: Some(StatusSnapshot {
                     supervisor_pid: Some(4242),
+                    managed: true,
                     ..StatusSnapshot::from_machine(&ready_machine()?)
                 }),
             },

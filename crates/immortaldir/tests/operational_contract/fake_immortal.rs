@@ -14,7 +14,7 @@ use std::{
 
 use immortal_core::{
     config::parse_file,
-    executor::{DaemonRunOutcome, run_daemon},
+    executor::{DaemonRunOutcome, SupervisorOrigin, run_daemon},
 };
 
 use super::DEADLINE;
@@ -32,10 +32,15 @@ pub(super) fn run_fake_immortal(arguments: &[String]) -> Result<(), Box<dyn Erro
     {
         return Err("injected supervisor launcher failure".into());
     }
+    let origin = match arguments.get(5).map(String::as_str) {
+        Some("--managed") => SupervisorOrigin::Manager,
+        None => SupervisorOrigin::Operator,
+        Some(other) => return Err(format!("unexpected launcher option {other}").into()),
+    };
     prove_parallel_launcher(Path::new(control))?;
     prove_dependency_gate(Path::new(control))?;
     let config = parse_file(Path::new(config_path))?;
-    match run_daemon(&config, Some(Path::new(control)))? {
+    match run_daemon(&config, Some(Path::new(control)), origin)? {
         DaemonRunOutcome::Parent | DaemonRunOutcome::Daemon(_) => Ok(()),
     }
 }

@@ -9,7 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use immortal_core::{config::parse_file, runtime::prepare_user_service_directory};
+use immortal_core::{
+    config::parse_file, executor::SupervisorOrigin, runtime::prepare_user_service_directory,
+};
 
 use super::{ActionError, supervision};
 
@@ -23,13 +25,14 @@ pub fn execute(
     path: &Path,
     control_directory: Option<PathBuf>,
     foreground: bool,
+    origin: SupervisorOrigin,
 ) -> Result<(), ActionError> {
     let config = parse_file(path)?;
     let control_directory = match control_directory {
         Some(directory) => directory,
         None => runtime_directory(path)?,
     };
-    supervision::execute(&config, &control_directory, foreground)
+    supervision::execute(&config, &control_directory, foreground, origin)
 }
 
 fn runtime_directory(path: &Path) -> Result<PathBuf, ActionError> {

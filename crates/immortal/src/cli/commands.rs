@@ -73,6 +73,7 @@ pub fn new() -> Command {
         .arg(arg_environment_directory())
         .arg(arg_logfile())
         .arg(arg_logger())
+        .arg(arg_managed())
         .arg(arg_supervisor_pid())
         .arg(arg_user())
         .arg(arg_working_dir())
@@ -232,6 +233,16 @@ fn arg_logger() -> Arg {
         .allow_hyphen_values(true)
         .value_terminator("--")
         .conflicts_with("config")
+}
+
+fn arg_managed() -> Arg {
+    Arg::new("managed")
+        .long("managed")
+        .help("Report immortaldir as the owner, which passes this to what it launches")
+        .action(ArgAction::SetTrue)
+        .requires("config")
+        .requires("control-dir")
+        .conflicts_with_all(["check-config", "command", "foreground"])
 }
 
 fn arg_supervisor_pid() -> Arg {

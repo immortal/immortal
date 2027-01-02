@@ -144,54 +144,9 @@ fn a_reported_command_overrules_the_record() -> Result<(), Box<dyn Error>> {
         Running::Unknown
     );
     assert_eq!(confirm_running(&desired, None, None), Running::Unknown);
-    Ok(())
-}
-
-/// Regression: a service an operator started by hand while its definition was
-/// disabled was stopped at the next scan.
-#[test]
-fn a_disabled_service_started_by_hand_is_kept() -> Result<(), Box<dyn Error>> {
-    let desired = disabled("/api")?;
-    let (api, other) = (["/api".to_owned()], ["/other".to_owned()]);
-    for reported in [&api, &other] {
-        assert_eq!(
-            confirm_running(&desired, None, Some(reported)),
-            Running::ByHand
-        );
-    }
-    for recorded in [config("/api")?, desired.clone()] {
-        assert_eq!(
-            confirm_running(
-                &desired,
-                Some(Running::Known(recorded.into())),
-                Some(&other)
-            ),
-            Running::ByHand
-        );
-    }
-
-    // One the manager launched is known, and disabling it still stops it.
-    let launched = config("/api")?;
     assert_eq!(
-        confirm_running(
-            &desired,
-            Some(Running::Known(launched.clone().into())),
-            Some(&api)
-        ),
-        Running::Known(launched.clone().into())
-    );
-    assert_eq!(
-        desired_plan(true, &desired, Some(&launched)),
-        DesiredPlan::Apply(ReconcileAction::Stop)
-    );
-    // Once kept it is recorded as disabled, and enabling it applies the definition.
-    assert_eq!(
-        desired_plan(true, &desired, Some(&desired)),
-        DesiredPlan::Keep
-    );
-    assert_eq!(
-        desired_plan(true, &launched, Some(&desired)),
-        DesiredPlan::Apply(ReconcileAction::Restart)
+        confirm_running(&disabled("/api")?, None, Some(&api)),
+        Running::Unknown
     );
     Ok(())
 }
@@ -216,5 +171,23 @@ fn what_only_the_manager_reads_restarts_nothing() -> Result<(), Box<dyn Error>> 
         desired_plan(true, &changed, Some(&running)),
         DesiredPlan::Apply(ReconcileAction::Stop)
     );
+    Ok(())
+}
+
+/// Regression: a supervisor that had lost its control socket counted as stopped,
+/// and the pass that had to stop it succeeded.
+#[test]
+fn a_stop_is_owed_without_a_control_socket() -> Result<(), Box<dyn Error>> {
+    let (enabled, desired) = (config("/api")?, disabled("/api")?);
+    for present in [true, false] {
+        assert_eq!(
+            desired_plan(present, &desired, Some(&enabled)),
+            DesiredPlan::Apply(ReconcileAction::Stop)
+        );
+        assert_eq!(
+            desired_plan(present, &desired, Some(&desired)),
+            DesiredPlan::Keep
+        );
+    }
     Ok(())
 }

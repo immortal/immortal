@@ -777,7 +777,10 @@ that runs without reading.
 Exactly one service source is accepted. With `--config`, direct service-policy
 options are rejected instead of overriding or silently merging with definition
 fields; change the definition directly. The launch-only `-f`/`--foreground` and
-`--control-dir` options remain valid with either source. `-n`/`--name` is
+`--control-dir` options remain valid with either source. `--managed` is what
+`immortaldir` adds to the definitions it launches, and is not meant for operators:
+it needs `--config` and `--control-dir`, excludes `--foreground`, and lets
+`immortaldir` stop the supervisor when its definition is disabled. `-n`/`--name` is
 direct-command-only and conflicts with both `--config` and `--control-dir`.
 `--check-config` validates and emits the same canonical schema without creating
 runtime state or modifying the input. Without `--config`, either a service name
@@ -911,7 +914,8 @@ failure in the same form, or its exit status or terminating signal. Both are
 fixed-size typed values, never free text. `completed` in JSON is `true` when
 the service ended successfully and its restart policy, or `once`, left it down;
 a service an operator stopped is never completed, even if it exited with the
-same status. Command
+same status. `managed` in JSON is `true` when `immortaldir` launched the
+supervisor, and `false` when somebody started it by hand. Command
 argument count, individual argument length, and total frame size are bounded.
 `immortalctl` alone converts this payload to stable JSON or a
 control-character-safe table. A failed start is shown as
@@ -1082,7 +1086,11 @@ between a launch and its record. A supervisor started by hand under the name of
 a definition is kept when it runs the same command, and otherwise replaced. Under
 a disabled definition it is kept whatever it runs: disabling stops a service that
 `immortaldir` started and keeps it from starting by itself, but an operator may run
-it. Enabling the definition replaces such a supervisor. The command is compared when
+it. So editing the file does not take down a service that was started by hand, also
+when the definition was enabled in between; `immortaldir` then says that it was left
+running, and `immortalctl stop` or `halt` ends it. `immortal --config` refuses a
+disabled definition, so run a copy that is enabled, with `--control-dir` naming the
+service's directory. Enabling the definition replaces such a supervisor. The command is compared when
 `immortaldir` first sees the service, so start one by hand only while
 `immortaldir` is stopped or the definition is disabled. TERM or INT lets the
 change in progress finish and begins no further one: a service whose supervisor

@@ -332,6 +332,7 @@ fn bounded_response_round_trips() -> Result<(), Box<dyn Error>> {
 fn typed_status_payload_round_trips_every_field() -> Result<(), Box<dyn Error>> {
     let status = StatusSnapshot {
         supervisor_pid: Some(101),
+        managed: true,
         main_pid: Some(202),
         desired: DesiredState::Up,
         state: ServiceState::Backoff,

@@ -9,7 +9,10 @@ use std::path::Path;
 
 use immortal_core::{
     config::ServiceConfig,
-    executor::{DaemonRunOutcome, SupervisionOutcome, run_daemon, run_foreground_controlled},
+    executor::{
+        DaemonRunOutcome, SupervisionOutcome, SupervisorOrigin, run_daemon,
+        run_foreground_controlled,
+    },
     supervisor::SupervisorState,
 };
 
@@ -19,12 +22,13 @@ pub(super) fn execute(
     config: &ServiceConfig,
     control_directory: &Path,
     foreground: bool,
+    origin: SupervisorOrigin,
 ) -> Result<(), ActionError> {
     if foreground {
         let outcome = run_foreground_controlled(config, control_directory)?;
         finish(outcome)
     } else {
-        match run_daemon(config, Some(control_directory))? {
+        match run_daemon(config, Some(control_directory), origin)? {
             DaemonRunOutcome::Parent => Ok(()),
             DaemonRunOutcome::Daemon(outcome) => finish(outcome),
         }

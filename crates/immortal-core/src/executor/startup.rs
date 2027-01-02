@@ -10,13 +10,26 @@ use std::{error::Error, io, path::Path};
 
 use super::{DaemonStartup, ExecutorError, RuntimeOwner};
 
+/// Who started a supervisor, which it reports for as long as it lives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SupervisorOrigin {
+    /// Somebody other than the directory manager.
+    Operator,
+    /// `immortaldir`, which may end it again when its definition is disabled.
+    Manager,
+}
+
 pub(super) struct ControlSetup {
     pub(super) owner: RuntimeOwner,
     pub(super) service_name: String,
+    pub(super) origin: SupervisorOrigin,
 }
 
 impl ControlSetup {
-    pub(super) fn acquire(directory: &Path) -> Result<Self, ExecutorError> {
+    pub(super) fn acquire(
+        directory: &Path,
+        origin: SupervisorOrigin,
+    ) -> Result<Self, ExecutorError> {
         let owner = RuntimeOwner::acquire(directory).map_err(ExecutorError::Runtime)?;
         let service_name = owner
             .directory()
@@ -27,6 +40,7 @@ impl ControlSetup {
         Ok(Self {
             owner,
             service_name,
+            origin,
         })
     }
 }

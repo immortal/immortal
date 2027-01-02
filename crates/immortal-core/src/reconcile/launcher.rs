@@ -442,7 +442,8 @@ fn prepare_launcher_command(
         .argument("--config")
         .argument(snapshot.as_os_str())
         .argument("--control-dir")
-        .argument(runtime_directory.as_os_str());
+        .argument(runtime_directory.as_os_str())
+        .argument("--managed");
     Ok(command)
 }
 

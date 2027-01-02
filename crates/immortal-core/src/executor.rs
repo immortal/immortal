@@ -61,6 +61,7 @@ pub use self::error::ExecutorError;
 pub use self::foreground::{run_foreground, run_foreground_controlled};
 pub use self::outcome::{DaemonRunOutcome, SupervisionOutcome};
 pub use self::prepare::{check_commands, check_replacement};
+pub use self::startup::SupervisorOrigin;
 
 const BROKER_EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long the supervisor waits for each event while the broker shuts down.

@@ -44,19 +44,21 @@ use std::{
 };
 
 use immortal_core::{
+    config::ServiceConfig,
     process::{ProcessBrokerEndpoint, start_process_broker},
     reconcile::{
         DefinitionSnapshots, DesiredStateTracker, ReconcileAction, ScanLimits, ScanProblem,
         ScanProblemKind, ScanResult, SupervisorLauncher, canonical_definitions_directory,
         dependency_plan, scan_directory,
     },
-    runtime::discover_live,
+    runtime::{RuntimeService, discover_live},
     shutdown::TerminationSignals,
     watch::{DEFAULT_DEBOUNCE, ReconcileTriggers},
 };
 use tokio::runtime::Builder;
 
 use self::{
+    errors::ServiceFailureKind,
     planning::{DesiredPlan, Running, desired_plan, running_configuration},
     preview::{PlanPreview, scan_and_print, watch_dry_run},
     requests::status,
@@ -277,6 +279,32 @@ fn scan_definitions(
     Ok(scan)
 }
 
+/// Learn what a service runs that this manager has not seen yet, and decide
+/// where comparing the definition with it is not enough.
+async fn first_sight(
+    name: &str,
+    config: &ServiceConfig,
+    service: Option<&RuntimeService>,
+    snapshots: &DefinitionSnapshots,
+    operational: &mut OperationalState,
+) -> Result<Option<DesiredPlan>, ServiceFailureKind> {
+    let running = running_configuration(name, config, service, snapshots).await?;
+    // A stop that an earlier manager did not see answered may have been carried
+    // out, so the service is brought up anew.
+    if config.enabled && service.is_some() && snapshots.stop_is_unsettled(name)? {
+        return Ok(Some(DesiredPlan::replace(config)));
+    }
+    Ok(match running {
+        Running::Known(applied) => {
+            operational.known.insert(name.to_owned(), *applied);
+            None
+        }
+        Running::AsDesired => Some(DesiredPlan::Adopt),
+        Running::Unknown => Some(DesiredPlan::replace(config)),
+        Running::Nothing => None,
+    })
+}
+
 /// Apply one complete scan and return how many definitions it skipped as
 /// invalid, or the isolated service failures as [`ActionError::Partial`].
 async fn scan_and_apply(
@@ -312,13 +340,8 @@ async fn scan_and_apply(
         }
         let mut plan = operational.settle_unanswered_stop(name, config, tracker.is_missing(name));
         if !operational.known.contains_key(name) {
-            match running_configuration(name, config, service, snapshots).await {
-                Ok(Running::Known(applied)) => {
-                    operational.known.insert(name.clone(), *applied);
-                }
-                Ok(Running::AsDesired | Running::ByHand) => plan = Some(DesiredPlan::Adopt),
-                Ok(Running::Unknown) => plan = Some(DesiredPlan::replace(config)),
-                Ok(Running::Nothing) => {}
+            match first_sight(name, config, service, snapshots, operational).await {
+                Ok(decided) => plan = decided.or(plan),
                 Err(error) => {
                     failures.push(ServiceFailure::new(name, error));
                     continue;

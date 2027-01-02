@@ -3,8 +3,9 @@
 //! The configuration a supervisor runs is known from the state this manager
 //! recorded. Two cases are not that simple: a manager that ended between a
 //! launch and its record finds the launched snapshot instead, and a supervisor
-//! started by hand left no record at all. Neither may be taken for running the
-//! current definition without evidence, or a change or a deletion is lost.
+//! started by hand may have none, or one of the supervisor before it. Neither
+//! may be taken for running the current definition without evidence, or a change
+//! or a deletion is lost.
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +60,8 @@ pub(super) fn desired_plan(
     applied: Option<&ServiceConfig>,
 ) -> DesiredPlan {
     match (supervisor_present, applied) {
-        (true, Some(previous)) if !desired.enabled && previous.enabled => {
+        // Owed even without a control socket, which a supervisor can lose.
+        (_, Some(previous)) if !desired.enabled && previous.enabled => {
             DesiredPlan::Apply(ReconcileAction::Stop)
         }
         (true, None) => DesiredPlan::replace(desired),
@@ -122,9 +124,6 @@ pub(super) enum Running {
     Known(Box<ServiceConfig>),
     /// The supervisor runs the current definition, though nothing recorded it.
     AsDesired,
-    /// An operator started the supervisor while the definition is disabled.
-    /// Disabling only keeps a service from starting by itself, so it stays.
-    ByHand,
     /// A supervisor runs, and nothing shows that it runs the definition.
     Unknown,
     /// Nothing was ever launched or applied.
@@ -178,9 +177,7 @@ pub(super) async fn running_configuration(
 /// Hold what is recorded against the command the supervisor reports.
 ///
 /// The command is all a supervisor tells about its configuration, so for one
-/// without a record a different command is the only difference to be seen. This
-/// manager launches nothing without a record of it, so a supervisor the records
-/// do not describe was started by hand.
+/// without a record a different command is the only difference to be seen.
 pub(super) fn confirm_running(
     desired: &ServiceConfig,
     recorded: Option<Running>,
@@ -192,8 +189,7 @@ pub(super) fn confirm_running(
     match recorded {
         Some(Running::Known(known)) if runs(&known) => Running::Known(known),
         Some(Running::AsDesired) if runs(desired) => Running::AsDesired,
-        _ if !desired.enabled => Running::ByHand,
-        None if reported.is_some() && runs(desired) => Running::AsDesired,
+        None if desired.enabled && reported.is_some() && runs(desired) => Running::AsDesired,
         _ => Running::Unknown,
     }
 }

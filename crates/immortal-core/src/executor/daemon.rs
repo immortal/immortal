@@ -10,14 +10,15 @@ use std::path::Path;
 
 use super::{
     ControlSetup, DAEMON_STARTUP_TIMEOUT, DaemonRunOutcome, Daemonized, ExecutorError,
-    ServiceConfig, StartupReporter, daemonize, prepare_execution, run_prepared,
+    ServiceConfig, StartupReporter, SupervisorOrigin, daemonize, prepare_execution, run_prepared,
 };
 
 /// Detach one fully materialized service before creating Tokio or the broker.
 ///
 /// The original invoker returns only after the detached child has acquired any
 /// configured runtime ownership, started the broker and runtime, and bound the
-/// authenticated control listener. The detached child continues supervision.
+/// authenticated control listener. The detached child continues supervision, and
+/// reports `origin` in its status for as long as it lives.
 ///
 /// # Errors
 ///
@@ -26,6 +27,7 @@ use super::{
 pub fn run_daemon(
     config: &ServiceConfig,
     control_directory: Option<&Path>,
+    origin: SupervisorOrigin,
 ) -> Result<DaemonRunOutcome, ExecutorError> {
     crate::process::prepare_child_policy()?;
     let commands = prepare_execution(config, control_directory.is_some())?;
@@ -33,14 +35,16 @@ pub fn run_daemon(
     // owning the directory, most often a supervisor already running there, is
     // found here first, where the reason can be told in words.
     if let Some(directory) = control_directory {
-        drop(ControlSetup::acquire(directory)?);
+        drop(ControlSetup::acquire(directory, origin)?);
     }
     match daemonize(DAEMON_STARTUP_TIMEOUT)? {
         Daemonized::Parent { .. } => Ok(DaemonRunOutcome::Parent),
         Daemonized::Daemon(notifier) => {
             let mut startup = StartupReporter::Daemon(Some(notifier));
             let execution = (|| {
-                let control = control_directory.map(ControlSetup::acquire).transpose()?;
+                let control = control_directory
+                    .map(|directory| ControlSetup::acquire(directory, origin))
+                    .transpose()?;
                 run_prepared(config, control, commands, &mut startup)
             })();
             if let Err(error) = &execution {

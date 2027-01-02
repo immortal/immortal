@@ -64,9 +64,10 @@ impl OperationalState {
     /// supervisor of the old name has ended.
     ///
     /// A missing definition keeps its service until the deletion is confirmed,
-    /// so a renamed one would run twice meanwhile. A supervisor whose
-    /// configuration is not known is asked for its command; one that does not
-    /// answer withholds nothing, because it could do so for ever.
+    /// so a renamed one would run twice meanwhile. Each supervisor is asked
+    /// for its command, which under a disabled definition may be another than
+    /// the recorded one. One that is unknown and does not answer withholds
+    /// nothing, because it could do so for ever.
     pub(super) async fn withhold_moved(
         &mut self,
         action: &DirectoryAction,
@@ -81,14 +82,15 @@ impl OperationalState {
             if !supervisor_is_active(&action.runtime_directory.join(name)).unwrap_or(true) {
                 continue;
             }
-            let reported = match self.known.get(name) {
-                Some(config) => Some(reported_command(&config.command)),
-                None => status(service)
-                    .await
-                    .ok()
-                    .and_then(|response| response.status)
-                    .map(|status| status.command),
-            };
+            let reported = status(service)
+                .await
+                .ok()
+                .and_then(|response| response.status)
+                .map(|status| status.command)
+                .or_else(|| {
+                    let known = self.known.get(name)?;
+                    Some(reported_command(&known.command))
+                });
             if let Some(reported) = reported {
                 moving.insert(name, reported);
             }

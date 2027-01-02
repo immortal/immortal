@@ -837,15 +837,26 @@ job meets a requirement and an operator's stop does not.
 What a supervisor runs is known from the applied snapshot. The launch snapshot
 is published before each launch and the applied one recorded after it, so where
 the two differ the manager ended in between and the launch is what runs. Without
-either, the supervisor was started by hand; its command is all it reports about
-its configuration, and only the same command is taken for the definition. Under a
-disabled definition it is the operator's own and is left alone. At the
+either, its command is all a supervisor reports about
+its configuration, and only the same command is taken for the definition. The
+record of a disabled service is removed before it is launched again, or it would
+outrank that launch. At the
 first sight of a service the reported command also overrules the records, which
 may describe an earlier supervisor; a disabled service without a supervisor has
 no records at all. A damaged record is evidence of nothing: its service is known
 by name only, and a running supervisor is replaced. Records are parsed without
 asking whether they could run now, because a working directory that is gone does
 not change what was launched. A damaged ledger is rebuilt from the records.
+
+The records cannot tell who started a supervisor: a correct one may describe the
+supervisor before it, and one is missing whenever the manager ended at the wrong
+moment. So the supervisor says it. The manager launches with `--managed`, status
+carries that for as long as the supervisor lives, and a disabled definition stops
+no other. The question is asked right before the stop, of the status to which the
+stop is bound, whatever the records say; without an answer nothing is decided and
+the stop stays owed. This also holds for a supervisor that an enabled definition
+had taken over, because it is still the run an operator began. The flag guards
+against mistakes, not against an operator who passes it.
 
 A replacement has one window in which the service is down, from Halt to launch.
 Everything that can fail or wait is done outside it: requirements, the binary,
@@ -890,9 +901,12 @@ no supervisor inherits it.
 
 An accepted stop is recorded before its end is awaited, because it is carried
 out however long it takes, and enabling the service again must then count as a
-change. A definition missing from a scan starts nothing until it returns or its
+change. It is noted before it is asked for, so a manager that ended without the
+answer leaves that it may have been carried out; the next one brings an enabled
+service up anew instead of taking it for unchanged. A definition missing from a scan starts nothing until it returns or its
 deletion is confirmed. The same command under another name is withheld as long as
-the old supervisor lives: ending that one at the first scan would bypass the
+the old supervisor lives, and the command it reports decides, not the recorded
+one: ending that one at the first scan would bypass the
 confirmation, and starting the new one would run the service twice.
 Confirmed deletions remain in the ledger until Halt, lock release, and snapshot
 removal succeed. The ledger holds twice as many names as a directory, since a

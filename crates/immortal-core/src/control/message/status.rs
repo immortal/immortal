@@ -8,8 +8,8 @@ use super::super::{
     wire::{
         Cursor, LOGGER_RESULT_EXITED, LOGGER_RESULT_SIGNALED, LOGGER_RESULT_SPAWN_FAILED,
         STATUS_BACKOFF, STATUS_COMPLETED, STATUS_DOWN_TIME, STATUS_KNOWN_FLAGS, STATUS_LAST_RESULT,
-        STATUS_LOGGER_LAST_RESULT, STATUS_MAIN_PID, STATUS_SPAWN_FAILURE, STATUS_SUPERVISOR_PID,
-        STATUS_UPTIME,
+        STATUS_LOGGER_LAST_RESULT, STATUS_MAIN_PID, STATUS_MANAGED, STATUS_SPAWN_FAILURE,
+        STATUS_SUPERVISOR_PID, STATUS_UPTIME,
     },
 };
 use crate::{
@@ -55,6 +55,9 @@ pub(super) fn encode_status(
         .map_or(0, |_| STATUS_LOGGER_LAST_RESULT);
     if status.completed {
         flags |= STATUS_COMPLETED;
+    }
+    if status.managed {
+        flags |= STATUS_MANAGED;
     }
     frame.extend_from_slice(&flags.to_be_bytes());
     frame.push(desired_state_code(status.desired));
@@ -180,6 +183,7 @@ pub(super) fn decode_status(cursor: &mut Cursor<'_>) -> Result<StatusSnapshot, P
     }
     Ok(StatusSnapshot {
         supervisor_pid,
+        managed: flags & STATUS_MANAGED != 0,
         main_pid,
         desired,
         state,

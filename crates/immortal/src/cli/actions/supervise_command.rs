@@ -9,6 +9,7 @@ use immortal_core::{
         ConfigError, LoggingConfig, ServiceConfig, load_environment_directory, resolve_paths,
         validate_service,
     },
+    executor::SupervisorOrigin,
     runtime::prepare_user_service_directory,
 };
 
@@ -28,7 +29,12 @@ pub fn execute(service: DirectService) -> Result<(), ActionError> {
         }
         RuntimeIdentity::ControlDirectory(directory) => directory,
     };
-    supervision::execute(&config, &control_directory, foreground)
+    supervision::execute(
+        &config,
+        &control_directory,
+        foreground,
+        SupervisorOrigin::Operator,
+    )
 }
 
 fn direct_config(

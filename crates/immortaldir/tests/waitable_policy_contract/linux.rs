@@ -16,7 +16,7 @@ use std::{
 
 use immortal_core::{
     config::parse_file,
-    executor::run_daemon,
+    executor::{SupervisorOrigin, run_daemon},
     process::{
         ChildEvent, ProcessId, ProcessSignal, acquire_subreaper, reap_any_event, signal_child,
     },
@@ -33,7 +33,11 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
         let control = arguments
             .get(4)
             .ok_or("missing launcher control directory")?;
-        run_daemon(&parse_file(Path::new(config))?, Some(Path::new(control)))?;
+        run_daemon(
+            &parse_file(Path::new(config))?,
+            Some(Path::new(control)),
+            SupervisorOrigin::Manager,
+        )?;
         return Ok(());
     }
     acquire_subreaper()?;

@@ -15,6 +15,8 @@ mod dependency_isolation;
 mod fake_immortal;
 #[path = "operational_contract/finished_jobs.rs"]
 mod finished_jobs;
+#[path = "operational_contract/hand_started.rs"]
+mod hand_started;
 #[path = "operational_contract/lost_runtime.rs"]
 mod lost_runtime;
 #[path = "operational_contract/lost_supervisors.rs"]
@@ -60,6 +62,7 @@ use self::{
     dependency_isolation::prove_dependency_isolation,
     fake_immortal::run_fake_immortal,
     finished_jobs::prove_finished_jobs,
+    hand_started::prove_hand_started_supervisors,
     lost_supervisors::prove_lost_supervisors,
     processes::{TestProcess, TestRoot, halt_supervisors_under},
     replacements::prove_replacements,
@@ -102,6 +105,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let result = prove_slow_stops(root.path());
         return root.finish(result);
     }
+    if arguments.get(1).map(String::as_str) == Some("--hand-contract") {
+        let root = TestRoot::new()?;
+        let result = prove_hand_started_supervisors(root.path());
+        return root.finish(result);
+    }
     if arguments.get(1).map(String::as_str) == Some("--lost-contract") {
         let root = TestRoot::new()?;
         let result = prove_lost_supervisors(root.path());
@@ -121,6 +129,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     prove_cross_restart_in_subprocess()?;
     prove_dependency_isolation_in_subprocess()?;
     prove_finished_jobs_in_subprocess()?;
+    prove_hand_started_supervisors_in_subprocess()?;
     prove_lost_supervisors_in_subprocess()?;
     prove_replacements_in_subprocess()?;
     prove_operational_lifecycle()?;
@@ -141,6 +150,12 @@ fn prove_finished_jobs_in_subprocess() -> Result<(), Box<dyn Error>> {
     // The first pass waits out the lifecycle deadline of a service whose
     // logger is missing, so one phase deadline is not enough.
     contract.wait_for_success_within("finished-jobs contract", DEADLINE * 4)
+}
+
+fn prove_hand_started_supervisors_in_subprocess() -> Result<(), Box<dyn Error>> {
+    let executable = std::env::current_exe()?;
+    let mut contract = TestProcess::spawn_contract(&executable, "--hand-contract")?;
+    contract.wait_for_success_within("hand-started contract", DEADLINE * 4)
 }
 
 fn prove_lost_supervisors_in_subprocess() -> Result<(), Box<dyn Error>> {

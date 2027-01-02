@@ -15,7 +15,7 @@ use std::{
 
 use immortal_core::{
     config::ConfigError,
-    executor::{ExecutorError, SupervisionOutcome},
+    executor::{ExecutorError, SupervisionOutcome, SupervisorOrigin},
     exit::ExitClass,
 };
 
@@ -61,6 +61,7 @@ pub enum Action {
         control_directory: Option<PathBuf>,
         path: PathBuf,
         foreground: bool,
+        origin: SupervisorOrigin,
     },
     /// Supervise a direct argv command.
     SuperviseCommand(DirectService),

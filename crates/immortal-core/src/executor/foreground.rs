@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::{
     ControlSetup, ExecutorError, ServiceConfig, StartupReporter, SupervisionOutcome,
-    prepare_execution, run_prepared,
+    SupervisorOrigin, prepare_execution, run_prepared,
 };
 
 /// Run one service through a broker created before the current-thread Tokio runtime.
@@ -45,7 +45,7 @@ pub fn run_foreground_controlled(
     directory: &Path,
 ) -> Result<SupervisionOutcome, ExecutorError> {
     crate::process::prepare_child_policy()?;
-    let control = ControlSetup::acquire(directory)?;
+    let control = ControlSetup::acquire(directory, SupervisorOrigin::Operator)?;
     let commands = prepare_execution(config, true)?;
     run_prepared(
         config,

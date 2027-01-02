@@ -402,6 +402,34 @@ fn name_conflicts_with_config_and_exact_control_directory() {
     }
 }
 
+/// Only what `immortaldir` launches is managed: a definition in the background,
+/// with its runtime directory.
+#[test]
+fn managed_needs_a_definition_and_its_runtime_directory() {
+    let launch = ["immortal", "-c", "run.yml", "--control-dir", "/run/api"];
+    let managed = |more: &[&'static str]| {
+        let arguments = launch.iter().chain(&["--managed"]).chain(more).copied();
+        new().try_get_matches_from(arguments)
+    };
+    assert!(managed(&[]).is_ok());
+    for more in ["--foreground", "--check-config"] {
+        assert!(managed(&[more]).is_err(), "{more}");
+    }
+    for arguments in [
+        ["immortal", "-c", "run.yml", "--managed"].as_slice(),
+        &["immortal", "--managed", "-n", "api", "sleep"],
+        &[
+            "immortal",
+            "--managed",
+            "--control-dir",
+            "/run/api",
+            "sleep",
+        ],
+    ] {
+        assert!(try_get_matches_from(arguments).is_err(), "{arguments:?}");
+    }
+}
+
 /// Regression: the command given by mistake was started instead of refused.
 #[test]
 fn checking_a_configuration_refuses_a_command() {

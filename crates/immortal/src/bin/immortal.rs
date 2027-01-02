@@ -16,7 +16,8 @@ fn main() -> std::process::ExitCode {
             control_directory,
             path,
             foreground,
-        } => actions::supervise_config::execute(&path, control_directory, foreground),
+            origin,
+        } => actions::supervise_config::execute(&path, control_directory, foreground, origin),
 
         Action::SuperviseCommand(service) => actions::supervise_command::execute(service),
     };
