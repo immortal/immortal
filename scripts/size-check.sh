@@ -14,16 +14,18 @@ measure() {
             function report() {
                 if (path == "") return
                 if (test_file) { print "test", lines, 800, path; return }
-                print "production", (cut ? cut - 1 : lines), 500, path
-                if (cut) print "inline-test", lines - cut + 1, 200, path
+                print "production", (cut ? lines - (end - cut + 1) : lines), 500, path
+                if (cut) print "inline-test", end - cut + 1, 200, path
             }
             FNR == 1 {
                 report()
-                path = FILENAME; lines = 0; cut = 0; gate = 0
+                path = FILENAME; lines = 0; cut = 0; end = 0; gate = 0
                 test_file = path ~ /(^|\/)(tests|benches)\// || path ~ /(^|\/)tests\.rs$/
             }
             {
                 lines = FNR
+                # The inline tests end with their module; what follows is code.
+                if (cut && !end && $0 == "}") end = FNR
                 if (!cut && gate && $0 ~ /^mod [a-z0-9_]+ \{/) cut = gate
                 gate = ($0 == "#[cfg(test)]") ? FNR : 0
             }
