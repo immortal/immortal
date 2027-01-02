@@ -36,18 +36,16 @@ files, scripts, or workflows, needs a new candidate and new evidence.
 [VALIDATION.md](VALIDATION.md#current-candidate-evidence) owns the evidence;
 this summary only says what it covers.
 
-| Gate | Last evidence | Release commit |
+| Gate | Earlier evidence | Candidate `06adf10` |
 |---|---|---|
-| Lifecycle benchmarks and ceilings | Met at `208a99f` on Linux, with ceilings accepted for its current host, and macOS | Open: FreeBSD |
-| Install, boot, shutdown, upgrade, and rollback drills | Passed at `208a99f` on Linux and FreeBSD, including the ordered shutdown | Met at the candidate |
-| 24-hour campaigns | Met at `208a99f` on Linux and macOS | Open: FreeBSD record |
-| Seven-day FreeBSD canary | Met at `912d90e` | Open |
-| Process library | Met with `fork` 0.12.1 at `ee8aa20` | Recheck in CI |
+| Lifecycle benchmarks and ceilings | Met at `208a99f` on Linux, with ceilings accepted for its current host, and macOS | Pending on Linux, macOS, and FreeBSD |
+| Install, boot, shutdown, upgrade, and rollback drills | Passed at `208a99f` on Linux and FreeBSD, including the ordered shutdown | Pending on Linux and FreeBSD |
+| 24-hour campaigns | Met at `208a99f` on Linux and macOS | Pending on Linux, macOS, and FreeBSD |
+| Seven-day FreeBSD canary | Met at `912d90e` | Pending |
+| Process library | Met with `fork` 0.12.1 at `ee8aa20` | Checked by candidate CI |
 
-Linked dependencies, configuration parsing, and the directory watcher changed
-after `912d90e`, so its evidence does not carry over by itself. Repeat each open
-gate at the commit in `validation/CANDIDATE`, or record in VALIDATION.md why the
-earlier evidence still describes it.
+Directory reconciliation and supervisor ownership changed after `208a99f`.
+Collect new real-host evidence at the commit in `validation/CANDIDATE`.
 
 The process library is the published crates.io `fork` 0.12.1 release, built from
 fork commit `2105bd6679b450f3ec6a4026d60f5e867bd8352e` and locked in

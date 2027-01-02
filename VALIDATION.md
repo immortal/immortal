@@ -160,6 +160,18 @@ candidate evidence below records.
 
 ### Current candidate evidence
 
+The 0.25.0 candidate is Immortal commit `06adf10d510ef8937cad8419069f0468cedccab5`,
+recorded in [`validation/CANDIDATE`](validation/CANDIDATE). The isolated Linux
+gate passed `just ci` and the locked FreeBSD cross-check. `CI OK` passed on
+[`sandbox`](https://github.com/immortal/immortal/actions/runs/53305875582) and
+[`develop`](https://github.com/immortal/immortal/actions/runs/53311413641) at
+that SHA. The archive build, verification, and installation jobs passed for
+all five targets in the
+[sandbox rehearsal](https://github.com/immortal/immortal/actions/runs/53305904267).
+The [candidate metadata](validation/evidence/github-06adf10-checks/metadata.txt)
+records those run links. The real-host drills, benchmarks, campaigns, and
+FreeBSD canary are pending.
+
 The 2026-07-14 and 2026-07-18 reviews bind the process-containment claims to
 exact revisions:
 
@@ -397,8 +409,8 @@ exact revisions:
   The records are retained in
   [`linux-6.12-8001796-checks`](validation/evidence/linux-6.12-8001796-checks).
   The campaigns, canary, benchmarks, and drills were not run at this commit.
-- The 0.25.0 candidate, recorded in [`validation/CANDIDATE`](validation/CANDIDATE),
-  is Immortal commit `208a99f7332d734d12f189c5f5af7fe945360fd8`. It has the same
+- The earlier 0.25.0 candidate was Immortal commit
+  `208a99f7332d734d12f189c5f5af7fe945360fd8`. It has the same
   program sources as `8001796` and stricter release checks. The native lifecycle
   jobs, lint, FreeBSD compile check, audit, dependency policy, and both bounded
   parser fuzz targets passed in
