@@ -1,27 +1,27 @@
 //! Black-box contract for exhaustive control-operation routing.
 
+#[path = "../../immortal-core/tests/support/test_directory.rs"]
+mod test_directory;
+
 use std::{
     error::Error,
     ffi::OsStr,
-    fs,
     io::{self, Read},
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, ExitStatus, Output, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 use immortal_core::exit::ExitClass;
 
+use crate::test_directory::TestDirectory;
+
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
 fn main() -> Result<(), Box<dyn Error>> {
     let binary = Path::new(env!("CARGO_BIN_EXE_immortalctl"));
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("routing")?;
 
     prove_startup_routes(binary, runtime.path())?;
     prove_control_routes(binary, runtime.path())
@@ -167,30 +167,5 @@ impl Drop for ChildGuard {
             let _killed = self.child.kill();
             let _status = self.child.wait();
         }
-    }
-}
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "immortalctl-routing-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
     }
 }

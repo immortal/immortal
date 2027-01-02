@@ -139,46 +139,16 @@ fn render_table(output: &mut impl Write, records: &[ArchiveRecord<'_>]) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        error::Error,
-        fs,
-        path::{Path, PathBuf},
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::{error::Error, fs};
 
     use immortal_core::logging::archives as list_archives;
 
     use super::{OutputFormat, ROTATED_AT_UTC_WIDTH, archive_records, render_archives};
-
-    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
-    struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        fn new() -> Result<Self, Box<dyn Error>> {
-            let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "immortallog-archives-action-{}-{sequence}",
-                std::process::id()
-            ));
-            fs::create_dir(&path)?;
-            Ok(Self(path))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ignored = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_directory::TestDirectory;
 
     #[test]
     fn archive_records_render_as_utc_table_and_exact_json() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("archives")?;
         let live = directory.path().join("api.log");
         let archive = directory
             .path()

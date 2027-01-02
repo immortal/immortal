@@ -242,29 +242,29 @@ pub(super) fn environment_value_is_valid(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeMap,
-        error::Error,
-        fs, io,
-        os::unix::fs::symlink,
-        path::{Path, PathBuf},
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{collections::BTreeMap, error::Error, fs, os::unix::fs::symlink};
 
     use super::{
         MAX_ENVIRONMENT_DIRECTORY_BYTES, MAX_ENVIRONMENT_DIRECTORY_ENTRIES,
         MAX_ENVIRONMENT_VALUE_BYTES, load_environment_directory,
     };
+    use crate::test_directory::TestDirectory;
 
     #[test]
     fn environment_directory_loads_regular_file_first_lines() -> Result<(), Box<dyn Error>> {
         let directory = TestDirectory::new("environment-load")?;
-        fs::write(directory.join("DEBUG"), "true\nignored\n")?;
-        fs::write(directory.join("ENVIRONMENT"), "production\r\nignored\n")?;
-        fs::write(directory.join("EMPTY"), "\nignored\n")?;
-        fs::write(directory.join("ABSENT"), "")?;
-        fs::create_dir(directory.join("nested"))?;
-        symlink(directory.join("DEBUG"), directory.join("LINK"))?;
+        fs::write(directory.path().join("DEBUG"), "true\nignored\n")?;
+        fs::write(
+            directory.path().join("ENVIRONMENT"),
+            "production\r\nignored\n",
+        )?;
+        fs::write(directory.path().join("EMPTY"), "\nignored\n")?;
+        fs::write(directory.path().join("ABSENT"), "")?;
+        fs::create_dir(directory.path().join("nested"))?;
+        symlink(
+            directory.path().join("DEBUG"),
+            directory.path().join("LINK"),
+        )?;
 
         let environment = load_environment_directory(directory.path())?;
         assert_eq!(
@@ -281,12 +281,12 @@ mod tests {
     #[test]
     fn environment_directory_rejects_unsafe_or_malformed_inputs() -> Result<(), Box<dyn Error>> {
         let parent = TestDirectory::new("environment-invalid")?;
-        let directory = parent.join("actual");
+        let directory = parent.path().join("actual");
         fs::create_dir(&directory)?;
-        let link = parent.join("link");
+        let link = parent.path().join("link");
         symlink(&directory, &link)?;
         assert!(load_environment_directory(&link).is_err());
-        assert!(load_environment_directory(&parent.join("missing")).is_err());
+        assert!(load_environment_directory(&parent.path().join("missing")).is_err());
 
         let invalid_key = directory.join("BAD=KEY");
         fs::write(&invalid_key, "value\n")?;
@@ -308,7 +308,7 @@ mod tests {
     fn environment_directory_enforces_entry_and_aggregate_bounds() -> Result<(), Box<dyn Error>> {
         let entries = TestDirectory::new("environment-entry-bound")?;
         for index in 0..=MAX_ENVIRONMENT_DIRECTORY_ENTRIES {
-            fs::write(entries.join(format!("ENTRY_{index}")), "")?;
+            fs::write(entries.path().join(format!("ENTRY_{index}")), "")?;
         }
         assert!(load_environment_directory(entries.path()).is_err());
 
@@ -319,40 +319,9 @@ mod tests {
             .and_then(|count| count.checked_add(1))
             .ok_or("environment test bound overflowed")?;
         for index in 0..files {
-            fs::write(aggregate.join(format!("VALUE_{index}")), &value)?;
+            fs::write(aggregate.path().join(format!("VALUE_{index}")), &value)?;
         }
         assert!(load_environment_directory(aggregate.path()).is_err());
         Ok(())
-    }
-
-    struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        fn new(name: &str) -> io::Result<Self> {
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(io::Error::other)?
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "immortal-config-{name}-{}-{nonce}",
-                std::process::id()
-            ));
-            fs::create_dir(&path)?;
-            Ok(Self(path))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-
-        fn join(&self, path: impl AsRef<Path>) -> PathBuf {
-            self.0.join(path)
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
     }
 }

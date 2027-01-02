@@ -6,8 +6,7 @@ use std::{
     io,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     os::unix::net::UnixListener as StdUnixListener,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    path::Path,
     thread,
     time::Duration,
 };
@@ -21,8 +20,7 @@ use super::{
     runtime_root_from_home, runtime_root_from_home_for_owner, supervisor_is_active,
     system_runtime_root,
 };
-
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+use crate::test_directory::TestDirectory;
 
 #[test]
 fn platform_system_root_is_absolute_and_native() {
@@ -54,7 +52,7 @@ fn platform_system_root_has_no_symlinked_ancestor() -> Result<(), Box<dyn Error>
 
 #[test]
 fn prepares_owner_only_user_runtime_root_and_safe_service_path() -> Result<(), Box<dyn Error>> {
-    let home = TestDirectory::new()?;
+    let home = TestDirectory::new("runtime")?;
     let root = home.path().join(".immortal");
     let service = prepare_user_service_directory_at(&root, "sleep.30")?;
     assert_eq!(service, root.join("sleep.30"));
@@ -71,7 +69,7 @@ fn prepares_owner_only_user_runtime_root_and_safe_service_path() -> Result<(), B
 
 #[test]
 fn user_runtime_root_canonicalizes_symlinked_home_ancestors() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("runtime")?;
     let actual_parent = directory.path().join("actual");
     let actual_home = actual_parent.join("user");
     fs::create_dir(&actual_parent)?;
@@ -89,7 +87,7 @@ fn user_runtime_root_canonicalizes_symlinked_home_ancestors() -> Result<(), Box<
 
 #[test]
 fn user_runtime_root_rejects_untrusted_home_directory() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("runtime")?;
     let owner = fs::symlink_metadata(directory.path())?.uid();
     let mismatched = owner.checked_add(1).unwrap_or(owner.saturating_sub(1));
     let owner_error = runtime_root_from_home_for_owner(directory.path(), mismatched)
@@ -107,7 +105,7 @@ fn user_runtime_root_rejects_untrusted_home_directory() -> Result<(), Box<dyn Er
 
 #[test]
 fn user_runtime_preparation_rejects_unsafe_names_and_roots() -> Result<(), Box<dyn Error>> {
-    let home = TestDirectory::new()?;
+    let home = TestDirectory::new("runtime")?;
     let root = home.path().join(".immortal");
     for name in ["", ".", "..", ".hidden", "bad/name", "bad name"] {
         let error = prepare_user_service_directory_at(&root, name)
@@ -147,34 +145,9 @@ fn user_runtime_preparation_rejects_unsafe_names_and_roots() -> Result<(), Box<d
     Ok(())
 }
 
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = Path::new("/var/tmp").join(format!(
-            "immortal-runtime-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn discovers_only_permission_safe_owned_sockets() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let service = root.path().join("api");
     fs::create_dir(&service)?;
     fs::set_permissions(&service, fs::Permissions::from_mode(0o700))?;
@@ -192,7 +165,7 @@ async fn discovers_only_permission_safe_owned_sockets() -> Result<(), Box<dyn Er
 
 #[tokio::test(flavor = "current_thread")]
 async fn isolates_symlinks_wrong_modes_and_unrelated_entries() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     fs::write(root.path().join("notes"), b"unrelated")?;
     let open = root.path().join("open");
     fs::create_dir(&open)?;
@@ -226,7 +199,7 @@ async fn isolates_symlinks_wrong_modes_and_unrelated_entries() -> Result<(), Box
 #[test]
 fn rejects_relative_and_world_writable_roots() -> Result<(), Box<dyn Error>> {
     assert!(discover(Path::new("relative")).is_err());
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o777))?;
     assert!(discover(root.path()).is_err());
     Ok(())
@@ -234,7 +207,7 @@ fn rejects_relative_and_world_writable_roots() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn user_discovery_accepts_only_the_effective_users_root() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let result = discover_user(root.path())?;
     assert!(result.services.is_empty());
     assert!(result.problems.is_empty());
@@ -246,7 +219,7 @@ fn user_discovery_accepts_only_the_effective_users_root() -> Result<(), Box<dyn 
 
 #[test]
 fn runtime_owner_locks_before_removing_an_owned_stale_socket() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let service = root.path().join("api");
     let owner = RuntimeOwner::acquire(&service)?;
     assert!(supervisor_is_active(&service)?);
@@ -282,7 +255,7 @@ fn runtime_owner_locks_before_removing_an_owned_stale_socket() -> Result<(), Box
 
 #[test]
 fn runtime_owner_refuses_unsafe_lock_and_socket_entries() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let service = root.path().join("worker");
     fs::create_dir(&service)?;
     fs::set_permissions(&service, fs::Permissions::from_mode(0o700))?;
@@ -300,7 +273,7 @@ fn runtime_owner_refuses_unsafe_lock_and_socket_entries() -> Result<(), Box<dyn 
 
 #[test]
 fn runtime_owner_rejects_nonportable_socket_path_before_creation() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let service = root.path().join("a".repeat(255));
     let error = RuntimeOwner::acquire(&service)
         .err()
@@ -314,7 +287,7 @@ fn runtime_owner_rejects_nonportable_socket_path_before_creation() -> Result<(),
 /// later status and scan reported as a fault.
 #[test]
 fn a_halted_services_directory_is_not_a_problem() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let directory = root.path().join("halted");
     drop(RuntimeOwner::acquire(&directory)?);
     assert!(directory.is_dir());
@@ -328,7 +301,7 @@ fn a_halted_services_directory_is_not_a_problem() -> Result<(), Box<dyn Error>> 
 /// `sudo` on macOS keeps the caller's `HOME`, which is not root's.
 #[test]
 fn a_home_of_another_user_is_recognised() -> Result<(), Box<dyn Error>> {
-    let home = TestDirectory::new()?;
+    let home = TestDirectory::new("runtime")?;
     let owner = fs::symlink_metadata(home.path())?.uid();
     let other = owner.checked_add(1).unwrap_or(owner.saturating_sub(1));
     assert!(owned_by_another_user(home.path(), other));
@@ -342,7 +315,7 @@ fn a_home_of_another_user_is_recognised() -> Result<(), Box<dyn Error>> {
 /// running service, so it was never launched again.
 #[test]
 fn live_discovery_leaves_out_a_supervisor_that_was_killed() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let directory = root.path().join("api");
     let owner = RuntimeOwner::acquire(&directory)?;
     let socket = directory.join(CONTROL_SOCKET_NAME);
@@ -360,7 +333,7 @@ fn live_discovery_leaves_out_a_supervisor_that_was_killed() -> Result<(), Box<dy
 /// for it instead of reporting a supervisor that does not exist.
 #[test]
 fn a_start_outlasts_a_liveness_probe_but_not_a_supervisor() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let directory = root.path().join("api");
     drop(RuntimeOwner::acquire(&directory)?);
 
@@ -405,7 +378,7 @@ fn a_missing_home_is_named() -> Result<(), Box<dyn Error>> {
 /// that fails otherwise must not pass for either.
 #[test]
 fn runtime_owner_notices_a_directory_that_is_not_its_own() -> Result<(), Box<dyn Error>> {
-    let parent = TestDirectory::new()?;
+    let parent = TestDirectory::new("runtime")?;
     let (root, moved) = (parent.path().join("run"), parent.path().join("moved"));
     fs::create_dir(&root)?;
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
@@ -451,7 +424,7 @@ fn runtime_owner_notices_a_directory_that_is_not_its_own() -> Result<(), Box<dyn
 /// there.
 #[test]
 fn an_opened_lock_follows_its_supervisor() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("runtime")?;
     let service = root.path().join("api");
     assert!(SupervisorLock::open(&service)?.is_none());
     let owner = RuntimeOwner::acquire(&service)?;

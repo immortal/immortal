@@ -42,7 +42,7 @@ async fn reported(
     operation: Operation,
     response: Response,
 ) -> Result<(OutputRecord, Option<ExitClass>), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 2)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
@@ -108,7 +108,7 @@ async fn another_supervisor_shows_that_the_asked_one_ended() -> Result<(), Box<d
         let (record, _) = reported(Operation::Restart, response.clone()).await?;
         assert_eq!(record.result, result);
 
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("control")?;
         let socket = directory.path().join("immortal.sock");
         let listener = ControlListener::bind(&socket, 2)?;
         let service = custom_service("api", directory.path(), socket, listener.owner_uid());
@@ -147,7 +147,7 @@ async fn another_supervisor_shows_that_the_asked_one_ended() -> Result<(), Box<d
 /// nobody did.
 #[tokio::test(flavor = "current_thread")]
 async fn a_moved_supervisor_has_ended_only_with_its_lock() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("control")?;
     let directory = root.path().join("api");
     let owner = RuntimeOwner::acquire(&directory)?;
     let lock = SupervisorLock::open(&directory)?;
@@ -211,7 +211,7 @@ async fn a_halt_follows_a_supervisor_whose_directory_goes() -> Result<(), Box<dy
 }
 
 async fn follow_a_halt(replaced: bool) -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("control")?;
     let directory = root.path().join("api");
     let owner = RuntimeOwner::acquire(&directory)?;
     if replaced {
@@ -247,7 +247,7 @@ async fn follow_a_halt(replaced: bool) -> Result<(), Box<dyn Error>> {
 /// The supervisor to compare with is the one that showed its status first.
 #[tokio::test(flavor = "current_thread")]
 async fn a_halt_remembers_which_supervisor_it_asked() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     // The successor holds the same lock, which the one before must have freed.
     let owner = RuntimeOwner::acquire(&directory.path().join("api"))?;
     let listener = ControlListener::bind(owner.socket(), 4)?;
@@ -295,7 +295,7 @@ fn halt_within(directory: &Path, wait_timeout: Duration) -> ControlAction {
 /// A supervisor that is gone has carried out a halt, and nothing else.
 #[tokio::test(flavor = "current_thread")]
 async fn a_supervisor_gone_without_an_answer_was_halted() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let service = custom_service("api", directory.path(), socket, 0);
     let (record, class) = unanswered(
@@ -319,7 +319,7 @@ async fn a_supervisor_gone_without_an_answer_was_halted() -> Result<(), Box<dyn 
 /// shutdown units count for one service.
 #[tokio::test(flavor = "current_thread")]
 async fn a_silent_supervisor_costs_the_timeout_and_one_look() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 4)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());

@@ -9,8 +9,7 @@ use std::{
     io,
     num::NonZeroUsize,
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -20,12 +19,11 @@ use super::{
     ScanProblemKind, ScanResult, TRACKER_STATE_FILE, UnresolvableService,
     canonical_definitions_directory, compare, dependency_plan, metadata_changed, scan_directory,
 };
+use crate::test_directory::TestDirectory;
 use crate::{
     config::{MAX_CONFIG_BYTES, ServiceConfig, parse_str},
     reconcile::DEFAULT_MAX_DEFINITIONS,
 };
-
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn launch_concurrency_rejects_zero_and_values_above_the_hard_bound() {
@@ -37,36 +35,9 @@ fn launch_concurrency_rejects_zero_and_values_above_the_hard_bound() {
     assert!(LaunchConcurrency::new(MAX_CONCURRENT_LAUNCHES + 1).is_err());
 }
 
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = Path::new("/var/tmp").join(format!(
-            "immortal-reconcile-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        // Definitions directories are a trust boundary, so fixtures must not
-        // inherit a group-writable umask.
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn scans_only_top_level_visible_yml_files() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: [/bin/true]\n",
@@ -94,7 +65,7 @@ fn scans_only_top_level_visible_yml_files() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn canonicalizes_a_real_definitions_directory() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let canonical = canonical_definitions_directory(directory.path())?;
     assert!(canonical.is_absolute());
     assert_eq!(canonical, fs::canonicalize(directory.path())?);
@@ -103,7 +74,7 @@ fn canonicalizes_a_real_definitions_directory() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn normalized_snapshot_is_owner_only_and_atomically_replaceable() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700))?;
     let snapshots = DefinitionSnapshots::open(runtime.path())?;
     let first = crate::config::parse_str("version: 2\ncommand: [/bin/true]\n")?;
@@ -128,9 +99,9 @@ fn normalized_snapshot_is_owner_only_and_atomically_replaceable() -> Result<(), 
 
 #[test]
 fn tracker_checkpoint_retries_confirmed_deletion_after_restart() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700))?;
-    let definitions = TestDirectory::new()?;
+    let definitions = TestDirectory::new("reconcile")?;
     let definition = definitions.path().join("api.yml");
     fs::write(&definition, "version: 2\ncommand: [/bin/true]\n")?;
     let snapshots = DefinitionSnapshots::open(runtime.path())?;
@@ -192,7 +163,7 @@ fn tracker_checkpoint_rejects_malformed_unbounded_and_unsafe_state() -> Result<(
             && !tracker.is_missing("recorded"))
     }
 
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700))?;
     let snapshots = DefinitionSnapshots::open(runtime.path())?;
     let config = crate::config::ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
@@ -236,7 +207,7 @@ fn tracker_checkpoint_rejects_malformed_unbounded_and_unsafe_state() -> Result<(
 fn rejects_a_symlinked_definitions_directory() -> Result<(), Box<dyn Error>> {
     use std::os::unix::fs::symlink;
 
-    let parent = TestDirectory::new()?;
+    let parent = TestDirectory::new("reconcile")?;
     let target = parent.path().join("target");
     let link = parent.path().join("definitions");
     fs::create_dir(&target)?;
@@ -247,7 +218,7 @@ fn rejects_a_symlinked_definitions_directory() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn file_identity_detects_same_sized_replacement() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let first = directory.path().join("first.yml");
     let second = directory.path().join("second.yml");
     fs::write(&first, b"1234")?;
@@ -264,7 +235,7 @@ fn file_identity_detects_same_sized_replacement() -> Result<(), Box<dyn Error>> 
 fn rejects_symlinks_and_unsafe_names_without_losing_valid_services() -> Result<(), Box<dyn Error>> {
     use std::os::unix::fs::symlink;
 
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let target = directory.path().join("target");
     fs::write(&target, "version: 2\ncommand: [/bin/true]\n")?;
     symlink(&target, directory.path().join("linked.yml"))?;
@@ -294,7 +265,7 @@ fn rejects_symlinks_and_unsafe_names_without_losing_valid_services() -> Result<(
 
 #[test]
 fn isolates_invalid_files_and_enforces_definition_limit() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("a.yml"),
         "version: 2\ncommand: [/bin/true]\n",
@@ -328,7 +299,7 @@ fn isolates_invalid_files_and_enforces_definition_limit() -> Result<(), Box<dyn 
 /// must be the lexicographically first definitions, every time.
 #[test]
 fn enforces_the_definition_limit_in_a_stable_order() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     for name in ["e", "b", "d", "a", "c"] {
         fs::write(
             directory.path().join(format!("{name}.yml")),
@@ -366,7 +337,7 @@ fn enforces_the_definition_limit_in_a_stable_order() -> Result<(), Box<dyn Error
 
 #[test]
 fn rejects_an_oversized_definition_without_allocating_it() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let path = directory.path().join("large.yml");
     let file = fs::File::create(&path)?;
     file.set_len((MAX_CONFIG_BYTES as u64).saturating_add(1))?;
@@ -382,7 +353,7 @@ fn rejects_an_oversized_definition_without_allocating_it() -> Result<(), Box<dyn
 
 #[test]
 fn compares_semantics_instead_of_file_metadata() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: [/bin/true]\n",
@@ -401,7 +372,7 @@ fn compares_semantics_instead_of_file_metadata() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn invalid_replacement_retains_last_known_good() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let path = directory.path().join("api.yml");
     fs::write(&path, "version: 2\ncommand: [/bin/true]\n")?;
     let mut tracker = DesiredStateTracker::new(NonZeroUsize::new(1).ok_or("invalid limit")?);
@@ -433,7 +404,7 @@ fn definitions(scan: &ScanResult) -> BTreeMap<String, ServiceConfig> {
 
 #[test]
 fn desired_tracker_confirms_deletion_and_emits_stop_once() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let path = directory.path().join("api.yml");
     fs::write(&path, "version: 2\ncommand: [/bin/true]\n")?;
     let mut tracker = DesiredStateTracker::new(NonZeroUsize::new(2).ok_or("invalid limit")?);
@@ -465,7 +436,7 @@ fn desired_tracker_confirms_deletion_and_emits_stop_once() -> Result<(), Box<dyn
 
 #[test]
 fn desired_tracker_never_treats_invalid_replacement_as_deletion() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let path = directory.path().join("api.yml");
     fs::write(&path, "version: 2\ncommand: [/bin/true]\n")?;
     let mut tracker = DesiredStateTracker::default();
@@ -495,7 +466,7 @@ fn desired_tracker_never_treats_invalid_replacement_as_deletion() -> Result<(), 
 
 #[test]
 fn desired_tracker_does_not_confirm_deletion_from_incomplete_scans() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let path = directory.path().join("api.yml");
     fs::write(&path, "version: 2\ncommand: [/bin/true]\n")?;
     let mut tracker = DesiredStateTracker::default();
@@ -535,7 +506,7 @@ fn desired_tracker_does_not_confirm_deletion_from_incomplete_scans() -> Result<(
 
 #[test]
 fn desired_tracker_reports_semantic_restart_and_disabled_stop() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let path = directory.path().join("api.yml");
     let mut tracker = DesiredStateTracker::default();
     fs::write(&path, "version: 2\ncommand: [/bin/true]\n")?;
@@ -578,7 +549,7 @@ fn desired_tracker_reports_semantic_restart_and_disabled_stop() -> Result<(), Bo
 
 #[test]
 fn dependency_plan_groups_independent_services() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("database.yml"),
         "version: 2\ncommand: [database]\n",
@@ -612,7 +583,7 @@ fn dependency_plan_groups_independent_services() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn dependency_plan_isolates_missing_disabled_and_cyclic_services() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: [api]\nrequires: [database]\n",
@@ -691,7 +662,7 @@ fn dependency_plan_isolates_missing_disabled_and_cyclic_services() -> Result<(),
 
 #[test]
 fn dependency_plan_isolates_cycles_and_self_requirements() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: [api]\nrequires: [worker]\n",
@@ -832,7 +803,7 @@ fn a_long_chain_behind_a_cycle_is_planned_at_once() -> Result<(), Box<dyn Error>
 #[test]
 fn rejects_a_writable_definitions_directory() -> Result<(), Box<dyn Error>> {
     for mode in [0o775, 0o757, 0o777, 0o1777] {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("reconcile")?;
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(mode))?;
         assert!(
             canonical_definitions_directory(directory.path()).is_err(),
@@ -850,7 +821,7 @@ fn rejects_a_writable_definitions_directory() -> Result<(), Box<dyn Error>> {
 #[test]
 fn accepts_an_owner_only_definitions_directory() -> Result<(), Box<dyn Error>> {
     for mode in [0o700, 0o750, 0o755] {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("reconcile")?;
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(mode))?;
         assert_eq!(
             canonical_definitions_directory(directory.path())?,

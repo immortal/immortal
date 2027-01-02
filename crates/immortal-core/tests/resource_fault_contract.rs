@@ -12,15 +12,15 @@
 mod broker_guard;
 #[path = "support/subtree_guard.rs"]
 mod subtree_guard;
+#[path = "support/test_directory.rs"]
+mod test_directory;
 
 use std::{
     env,
     error::Error,
     ffi::OsStr,
-    fs::{self, File},
+    fs::File,
     io,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
     sync::Arc,
     thread,
@@ -47,6 +47,7 @@ use tokio::{
 };
 
 use crate::broker_guard::BrokerGuard;
+use crate::test_directory::TestDirectory;
 
 const CHILD_MODE: &str = "IMMORTAL_DESCRIPTOR_EXHAUSTION_CHILD";
 const CONTROL_CHILD_MODE: &str = "IMMORTAL_CONTROL_EXHAUSTION_CHILD";
@@ -297,27 +298,6 @@ fn control_accept_survives_descriptor_exhaustion() -> Result<(), Box<dyn Error>>
 }
 
 /// Owns the subprocess runtime directory so a failure still removes it.
-struct RuntimeDirectory(PathBuf);
-
-impl RuntimeDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let path = Path::new("/var/tmp").join(format!("immortal-accept-{}", std::process::id()));
-        fs::create_dir(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for RuntimeDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn control_accept_exhaustion_child() -> Result<(), Box<dyn Error>> {
     let runtime = Builder::new_current_thread()
         .enable_io()
@@ -327,7 +307,7 @@ fn control_accept_exhaustion_child() -> Result<(), Box<dyn Error>> {
 }
 
 async fn serve_under_descriptor_exhaustion() -> Result<(), Box<dyn Error>> {
-    let directory = RuntimeDirectory::new()?;
+    let directory = TestDirectory::new("accept")?;
     let path = directory.path().join("control.sock");
     let listener = Arc::new(ControlListener::bind(&path, 2)?);
     let (sender, mut commands) = mpsc::channel(1);

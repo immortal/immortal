@@ -6,7 +6,6 @@ use std::{
     fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use immortal_core::{
@@ -23,35 +22,7 @@ use super::{
     ServiceFailureKind, desired_plan, errors::StartBlocker, execute_with_endpoint,
     preview::write_plan, scan_and_print, write_problems,
 };
-
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = Path::new("/var/tmp").join(format!(
-            "immortaldir-action-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        // Definitions directories are a trust boundary, so fixtures must not
-        // inherit a group-writable umask.
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_directory::TestDirectory;
 
 fn action(directory: &Path, dry_run: bool) -> DirectoryAction {
     DirectoryAction {
@@ -67,7 +38,7 @@ fn action(directory: &Path, dry_run: bool) -> DirectoryAction {
 
 #[tokio::test(flavor = "current_thread")]
 async fn one_shot_dry_run_scans_successfully() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: [/bin/true]\n",
@@ -78,7 +49,7 @@ async fn one_shot_dry_run_scans_successfully() -> Result<(), Box<dyn Error>> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn mutation_mode_requires_a_pre_runtime_broker() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     assert!(matches!(
         execute_with_endpoint(&action(directory.path(), false), None).await,
         Err(ActionError::MissingBroker)
@@ -206,7 +177,7 @@ fn partial_failures_use_a_bounded_diagnostic_and_partial_exit() {
 
 #[test]
 fn plan_output_is_deterministic_and_keeps_diagnostics_separate() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: [/bin/true]\n",
@@ -233,7 +204,7 @@ fn plan_output_is_deterministic_and_keeps_diagnostics_separate() -> Result<(), B
 /// requirement is invalid, and every service behind it, is not listed.
 #[test]
 fn plan_withholds_starts_behind_an_invalid_requirement() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: []\n",
@@ -276,7 +247,7 @@ fn plan_withholds_starts_behind_an_invalid_requirement() -> Result<(), Box<dyn E
 /// it with the configuration status even though the valid plan was printed.
 #[tokio::test(flavor = "current_thread")]
 async fn one_shot_dry_run_fails_on_an_invalid_definition() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: [/bin/true]\n",
@@ -298,7 +269,7 @@ async fn one_shot_dry_run_fails_on_an_invalid_definition() -> Result<(), Box<dyn
 /// fails the real pass, and takes precedence over the invalid definition.
 #[tokio::test(flavor = "current_thread")]
 async fn one_shot_dry_run_fails_on_an_unresolvable_requirement() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     fs::write(
         directory.path().join("api.yml"),
         "version: 2\ncommand: []\n",
@@ -333,7 +304,7 @@ fn plan(directory: &TestDirectory, preview: &mut PlanPreview) -> Result<String, 
 #[test]
 fn successive_plans_release_a_withheld_start_once_its_requirement_is_valid()
 -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let api = directory.path().join("api.yml");
     fs::write(&api, "version: 2\ncommand: []\n")?;
     fs::write(
@@ -370,7 +341,7 @@ fn successive_plans_release_a_withheld_start_once_its_requirement_is_valid()
 #[test]
 fn a_withheld_first_start_stays_a_start_when_changed_and_needs_no_stop()
 -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let api = directory.path().join("api.yml");
     let worker = directory.path().join("worker.yml");
     fs::write(&api, "version: 2\ncommand: []\n")?;
@@ -392,7 +363,7 @@ fn a_withheld_first_start_stays_a_start_when_changed_and_needs_no_stop()
         "START\tapi\nSTART\tworker\n"
     );
 
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let worker = directory.path().join("worker.yml");
     fs::write(
         &worker,
@@ -412,7 +383,7 @@ fn a_withheld_first_start_stays_a_start_when_changed_and_needs_no_stop()
 /// requirement can be met.
 #[test]
 fn a_withheld_restart_is_released_once_its_requirement_is_valid() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let worker = directory.path().join("worker.yml");
     fs::write(&worker, "version: 2\ncommand: [/bin/true]\n")?;
     let mut preview = PlanPreview::default();
@@ -442,7 +413,7 @@ fn a_withheld_restart_is_released_once_its_requirement_is_valid() -> Result<(), 
 #[test]
 fn a_withheld_restart_is_dropped_when_the_running_definition_is_restored()
 -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let worker = directory.path().join("worker.yml");
     let running = "version: 2\ncommand: [/bin/true]\n";
     fs::write(&worker, running)?;
@@ -463,7 +434,7 @@ fn a_withheld_restart_is_dropped_when_the_running_definition_is_restored()
 #[test]
 fn a_withheld_restart_is_made_once_a_different_definition_can_be_scheduled()
 -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let worker = directory.path().join("worker.yml");
     fs::write(&worker, "version: 2\ncommand: [/bin/true]\n")?;
     let mut preview = PlanPreview::default();
@@ -485,7 +456,7 @@ fn a_withheld_restart_is_made_once_a_different_definition_can_be_scheduled()
 /// real pass never makes because only enabled services enter a start wave.
 #[test]
 fn a_disabled_service_is_not_restarted_until_it_is_enabled_again() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let worker = directory.path().join("worker.yml");
     let mut preview = PlanPreview::default();
     fs::write(&worker, "version: 2\ncommand: [/bin/true]\n")?;
@@ -513,7 +484,7 @@ fn a_disabled_service_is_not_restarted_until_it_is_enabled_again() -> Result<(),
 /// is removed.
 #[test]
 fn removing_a_never_started_service_prints_no_stop() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let worker = directory.path().join("worker.yml");
     fs::write(
         &worker,
@@ -530,7 +501,7 @@ fn removing_a_never_started_service_prints_no_stop() -> Result<(), Box<dyn Error
 
 #[test]
 fn repeated_plans_confirm_deletion_without_duplicate_stop() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let path = directory.path().join("api.yml");
     fs::write(&path, "version: 2\ncommand: [/bin/true]\n")?;
     let mut preview = PlanPreview::default();
@@ -614,7 +585,7 @@ fn applied_snapshot_recovers_live_action_without_in_memory_history() -> Result<(
 /// recorded as soon as it succeeds, and the next plan keeps it.
 #[test]
 fn a_launched_restart_is_recorded_and_kept_by_the_next_plan() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = DefinitionSnapshots::open(runtime.path())?;
     let previous = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
     let changed = ServiceConfig::for_command(vec!["/bin/false".to_owned()])?;
@@ -681,7 +652,7 @@ fn an_unanswered_stop_is_repeated_or_taken_as_carried_out() -> Result<(), Box<dy
 /// directory that a real run refuses to believe.
 #[test]
 fn a_preview_distrusts_an_emptied_directory() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("reconcile")?;
     let definitions = root.path().join("definitions");
     let create = || -> io::Result<()> {
         fs::create_dir(&definitions)?;
@@ -709,7 +680,7 @@ fn a_preview_distrusts_an_emptied_directory() -> Result<(), Box<dyn Error>> {
 /// ran under its old name.
 #[test]
 fn a_preview_starts_a_renamed_service_after_its_old_name_is_gone() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     let file = |name: &str| directory.path().join(name);
     let definition = "version: 2\ncommand: [/bin/sleep, '1']\n";
     fs::write(file("m.yml"), definition)?;
@@ -739,7 +710,7 @@ fn a_preview_starts_a_renamed_service_after_its_old_name_is_gone() -> Result<(),
 /// a real run reports and repeats.
 #[tokio::test(flavor = "current_thread")]
 async fn a_continuous_preview_outlives_a_missing_directory() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("reconcile")?;
     let definitions = root.path().join("definitions");
     fs::create_dir(&definitions)?;
     fs::set_permissions(&definitions, fs::Permissions::from_mode(0o755))?;
@@ -766,7 +737,7 @@ async fn a_continuous_preview_outlives_a_missing_directory() -> Result<(), Box<d
 /// for every skipped file, at every scan.
 #[test]
 fn definitions_beyond_the_limit_are_mostly_counted() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("reconcile")?;
     for index in 0..40 {
         fs::write(
             directory.path().join(format!("s{index}.yml")),

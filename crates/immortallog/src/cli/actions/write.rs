@@ -147,34 +147,13 @@ mod tests {
         error::Error,
         fs,
         io::{self, Cursor, Write},
-        path::{Path, PathBuf},
-        sync::atomic::{AtomicU64, Ordering},
         time::{Duration, UNIX_EPOCH},
     };
 
     use immortal_core::logging::{RotatingFile, RotationPolicy};
 
     use super::{LogSink, copy_stream, timestamp_prefix};
-
-    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
-    struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        fn new() -> Result<Self, Box<dyn Error>> {
-            let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "immortallog-action-{}-{sequence}",
-                std::process::id()
-            ));
-            fs::create_dir(&path)?;
-            Ok(Self(path))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
+    use crate::test_directory::TestDirectory;
 
     /// Regression: every time before 1970 was written as 1970.
     #[test]
@@ -189,15 +168,9 @@ mod tests {
         }
     }
 
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ignored = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn passthrough_preserves_original_partial_lines() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("write")?;
         let path = directory.path().join("api.log");
         let mut sink = RotatingFile::open(&path, RotationPolicy::default())?;
         let original = b"first line\npartial";
@@ -212,7 +185,7 @@ mod tests {
 
     #[test]
     fn timestamping_is_line_oriented_without_changing_passthrough() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("write")?;
         let path = directory.path().join("api.log");
         let mut sink = RotatingFile::open(&path, RotationPolicy::default())?;
         let original = b"one\ntwo\npartial";
@@ -239,7 +212,7 @@ mod tests {
             }
         }
 
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("write")?;
         let path = directory.path().join("api.log");
         let mut sink = RotatingFile::open(&path, RotationPolicy::default())?;
         let mut reader = BrokenReader;
@@ -359,7 +332,7 @@ mod tests {
 
     #[test]
     fn huge_partial_line_is_streamed_without_a_line_buffer() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("write")?;
         let path = directory.path().join("huge.log");
         let mut sink = RotatingFile::open(&path, RotationPolicy::default())?;
         let original = vec![b'x'; 1024 * 1024 + 17];

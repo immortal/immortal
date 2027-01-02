@@ -1,25 +1,30 @@
 //! Bounded black-box contract for archive discovery, rendering, and failures.
 
+#[path = "../../immortal-core/tests/support/test_directory.rs"]
+mod test_directory;
+
 use std::{
     error::Error,
     ffi::OsStr,
     fs,
     io::{self, Read},
     os::unix::fs::symlink,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, ExitStatus, Output, Stdio},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use immortal_core::exit::ExitClass;
+
+use crate::test_directory::TestDirectory;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let binary = Path::new(env!("CARGO_BIN_EXE_immortallog"));
-    let directory = TemporaryDirectory::new()?;
+    let directory = TestDirectory::new("archives")?;
 
     prove_write_and_startup_routes(binary, directory.path())?;
     prove_table_and_json_output(binary, directory.path())?;
@@ -313,29 +318,5 @@ impl Drop for ChildGuard {
         let _killed = self.child.kill();
         let _status = self.child.wait();
         self.reaped = true;
-    }
-}
-
-struct TemporaryDirectory(PathBuf);
-
-impl TemporaryDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immortallog-archives-contract-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TemporaryDirectory {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
     }
 }

@@ -10,7 +10,6 @@ use std::{
     os::unix::fs::PermissionsExt,
     os::unix::net::UnixListener as StdUnixListener,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -36,33 +35,7 @@ use super::{
     record, reply_error, reply_timeout, select_targets, status_request,
     waiting::operation_outcome,
 };
-
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = Path::new("/var/tmp").join(format!(
-            "immortalctl-action-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_directory::TestDirectory;
 
 fn custom_service(name: &str, directory: &Path, socket: PathBuf, owner_uid: u32) -> ScopedService {
     ScopedService {
@@ -88,8 +61,8 @@ fn bind_discovered_service(root: &Path, name: &str) -> Result<StdUnixListener, B
 
 #[test]
 fn automatic_roots_merge_scopes_and_reject_ambiguous_names() -> Result<(), Box<dyn Error>> {
-    let system = TestDirectory::new()?;
-    let user = TestDirectory::new()?;
+    let system = TestDirectory::new("control")?;
+    let user = TestDirectory::new("control")?;
     let _system_listener = bind_discovered_service(system.path(), "api")?;
     let _user_listener = bind_discovered_service(user.path(), "api")?;
     let roots = vec![
@@ -120,8 +93,8 @@ fn automatic_roots_merge_scopes_and_reject_ambiguous_names() -> Result<(), Box<d
 
 #[test]
 fn automatic_roots_isolate_an_unsafe_peer_root() -> Result<(), Box<dyn Error>> {
-    let system = TestDirectory::new()?;
-    let user = TestDirectory::new()?;
+    let system = TestDirectory::new("control")?;
+    let user = TestDirectory::new("control")?;
     let _listener = bind_discovered_service(user.path(), "worker")?;
     fs::set_permissions(system.path(), fs::Permissions::from_mode(0o777))?;
     let roots = vec![
@@ -169,7 +142,7 @@ fn automatic_roots_isolate_user_path_resolution_failure() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn contact_sends_typed_request_and_receives_status() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
@@ -237,7 +210,7 @@ async fn contact_sends_typed_request_and_receives_status() -> Result<(), Box<dyn
 
 #[tokio::test(flavor = "current_thread")]
 async fn contact_reports_missing_socket() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let service = custom_service(
         "missing",
         directory.path(),
@@ -261,7 +234,7 @@ async fn contact_reports_missing_socket() -> Result<(), Box<dyn Error>> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
@@ -329,7 +302,7 @@ async fn mutations_are_bound_to_status_generation() -> Result<(), Box<dyn Error>
 
 #[tokio::test(flavor = "current_thread")]
 async fn restart_waits_for_a_new_ready_generation() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
@@ -397,7 +370,7 @@ async fn restart_waits_for_a_new_ready_generation() -> Result<(), Box<dyn Error>
 /// is no way to observe the constant without elapsing it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_answered_after_the_default_deadline_completes() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
@@ -448,7 +421,7 @@ async fn a_stop_answered_after_the_default_deadline_completes() -> Result<(), Bo
 
 #[tokio::test(flavor = "current_thread")]
 async fn lifecycle_wait_has_a_hard_deadline() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
@@ -495,7 +468,7 @@ async fn a_withheld_reply_is_awaited_for_the_given_time() -> Result<(), Box<dyn 
     // The supervisor withholds its reply this long; the two client budgets
     // sit well on either side of it, so scheduling cannot change the result.
     const WITHHELD: Duration = Duration::from_millis(200);
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let socket = directory.path().join("immortal.sock");
     let listener = ControlListener::bind(&socket, 1)?;
     let service = custom_service("api", directory.path(), socket, listener.owner_uid());
@@ -565,7 +538,7 @@ fn mutation_replies_use_the_lifecycle_budget_and_status_does_not() {
 
 #[test]
 fn structured_status_renders_as_table_and_json() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let service = custom_service(
         "api",
         directory.path(),
@@ -660,7 +633,7 @@ async fn respond_once(
 /// logger could not start; a status without a failure adds nothing.
 #[test]
 fn record_explains_spawn_and_logger_failures() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let service = custom_service("api", directory.path(), directory.path().join("s"), 0);
     let detail = SpawnDetail {
         stage: SpawnStage::Execute,

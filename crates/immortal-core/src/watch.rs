@@ -303,46 +303,16 @@ fn record_error(event: Option<notify::Result<Event>>, errors: &mut Vec<String>) 
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        error::Error,
-        fs,
-        os::unix::fs::symlink,
-        path::{Path, PathBuf},
-        sync::atomic::{AtomicU64, Ordering},
-        time::Duration,
-    };
+    use std::{error::Error, fs, os::unix::fs::symlink, path::Path, time::Duration};
 
     use tokio::time::{Instant, interval_at, timeout};
 
     use super::{DirectoryIdentity, ReconcileTriggers, TriggerReason};
-
-    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
-    struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        fn new() -> Result<Self, Box<dyn Error>> {
-            let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("immortal-watch-{}-{sequence}", std::process::id()));
-            fs::create_dir(&path)?;
-            Ok(Self(path))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ignored = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_directory::TestDirectory;
 
     #[tokio::test(flavor = "current_thread")]
     async fn emits_initial_then_native_full_scan_trigger() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("watch")?;
         let mut triggers = ReconcileTriggers::with_intervals(
             directory.path(),
             Duration::from_millis(10),
@@ -363,7 +333,7 @@ mod tests {
     /// directory was rescanned once per debounce window.
     #[tokio::test(flavor = "current_thread")]
     async fn reading_definitions_does_not_trigger_another_scan() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("watch")?;
         let definition = directory.path().join("api.yml");
         fs::write(&definition, b"version: 2\ncommand: [/bin/true]\n")?;
         let mut triggers = ReconcileTriggers::with_intervals(
@@ -396,7 +366,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn periodic_scan_does_not_depend_on_notifications() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("watch")?;
         let mut triggers = ReconcileTriggers::with_intervals(
             directory.path(),
             Duration::from_millis(2),
@@ -412,7 +382,7 @@ mod tests {
 
     #[test]
     fn rejects_intervals_of_zero_or_beyond_the_clock() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("watch")?;
         assert!(
             ReconcileTriggers::with_intervals(
                 directory.path(),
@@ -442,7 +412,7 @@ mod tests {
     /// deadline resolve.
     #[tokio::test(flavor = "current_thread")]
     async fn a_lost_watcher_still_lets_the_debounce_window_close() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("watch")?;
         let mut triggers = ReconcileTriggers::with_intervals(
             directory.path(),
             Duration::from_millis(10),
@@ -468,7 +438,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_lost_watcher_reports_once_and_falls_back_to_periodic_scans()
     -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("watch")?;
         let mut triggers = ReconcileTriggers::with_intervals(
             directory.path(),
             Duration::from_millis(10),
@@ -530,7 +500,7 @@ mod tests {
     /// periodic scans only, for as long as the manager ran.
     #[tokio::test(flavor = "current_thread")]
     async fn a_recreated_directory_is_watched_again() -> Result<(), Box<dyn Error>> {
-        let parent = TestDirectory::new()?;
+        let parent = TestDirectory::new("watch")?;
         let directory = parent.path().join("definitions");
         fs::create_dir(&directory)?;
         prove_followed(&directory, || {
@@ -544,7 +514,7 @@ mod tests {
     /// release it was switched to was never read.
     #[tokio::test(flavor = "current_thread")]
     async fn a_directory_below_a_switched_link_is_watched() -> Result<(), Box<dyn Error>> {
-        let parent = TestDirectory::new()?;
+        let parent = TestDirectory::new("watch")?;
         let link = |target: &str| {
             let staged = parent.path().join("next");
             symlink(target, &staged)?;
@@ -561,7 +531,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_lost_watcher_stops_being_reported_after_the_first_scan() -> Result<(), Box<dyn Error>>
     {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("watch")?;
         let mut triggers = ReconcileTriggers::with_intervals(
             directory.path(),
             Duration::from_millis(10),

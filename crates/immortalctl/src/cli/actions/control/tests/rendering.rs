@@ -78,7 +78,7 @@ fn only_a_colored_table_carries_color_codes() -> Result<(), Box<dyn Error>> {
 /// Regression: a killed supervisor was only "connection refused".
 #[test]
 fn a_killed_supervisor_is_named_and_other_errors_are_kept() -> Result<(), Box<dyn Error>> {
-    let root = TestDirectory::new()?;
+    let root = TestDirectory::new("control")?;
     let directory = fs::canonicalize(root.path())?.join("api");
     fs::create_dir(&directory)?;
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;

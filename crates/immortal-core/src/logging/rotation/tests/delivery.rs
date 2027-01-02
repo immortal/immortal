@@ -35,7 +35,7 @@ fn expire_delay(sink: &mut RotatingFile) -> Result<(), Box<dyn Error>> {
 /// already read, and did so again at every restart.
 #[test]
 fn a_failed_rotation_keeps_every_byte_and_is_retried() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(4, 5))?;
     sink.write_all(b"one\n")?;
@@ -76,7 +76,7 @@ fn an_unwritable_directory_costs_no_output() -> Result<(), Box<dyn Error>> {
     if nix::unistd::geteuid().is_root() {
         return Ok(());
     }
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(4, 5))?;
     sink.write_all(b"one\n")?;
@@ -101,7 +101,7 @@ fn a_retention_failure_after_the_rename_costs_no_output() -> Result<(), Box<dyn 
     if nix::unistd::geteuid().is_root() {
         return Ok(());
     }
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(4, 1))?;
     sink.write_all(b"one\n")?;
@@ -118,7 +118,7 @@ fn a_retention_failure_after_the_rename_costs_no_output() -> Result<(), Box<dyn 
 /// output went on into the old one, and the next rotation failed.
 #[test]
 fn a_renamed_removed_or_truncated_file_is_followed() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let moved = directory.path().join("api.log.1");
     let mut sink = RotatingFile::open(&path, sized(8, 5))?;
@@ -144,7 +144,7 @@ fn a_renamed_removed_or_truncated_file_is_followed() -> Result<(), Box<dyn Error
 /// of their shared file, and retention then deleted that output.
 #[test]
 fn two_adapters_on_one_file_lose_nothing() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut quiet = RotatingFile::open(&path, sized(8, 1))?;
     let mut busy = RotatingFile::open(&path, sized(8, 1))?;
@@ -160,7 +160,7 @@ fn two_adapters_on_one_file_lose_nothing() -> Result<(), Box<dyn Error>> {
 /// one, so retention deleted each new archive at once and kept the old.
 #[test]
 fn a_clock_that_stepped_back_does_not_cost_the_newest_archive() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let future = directory.path().join("api.log.@9000000000000000000.1.1");
     fs::write(&future, b"old\n")?;
@@ -180,7 +180,7 @@ fn a_clock_that_stepped_back_does_not_cost_the_newest_archive() -> Result<(), Bo
 /// file beside it instead of where the link pointed.
 #[test]
 fn rotation_keeps_a_symlinked_destination() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let data = directory.path().join("data");
     fs::create_dir(&data)?;
     let link = directory.path().join("api.log");
@@ -205,7 +205,7 @@ fn rotation_keeps_a_symlinked_destination() -> Result<(), Box<dyn Error>> {
 /// that ended inside a line could leave its halves in two files.
 #[test]
 fn files_hold_whole_lines_within_the_limit() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(10, 50))?;
     sink.write_all(b"1\n22\n333\n4444\n55555\n")?;
@@ -231,7 +231,7 @@ fn files_hold_whole_lines_within_the_limit() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn a_stream_without_line_ends_is_still_bounded() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(1024, 50))?;
     let chunk = vec![b'x'; 16 * 1024];
@@ -250,7 +250,7 @@ fn a_stream_without_line_ends_is_still_bounded() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn a_name_with_no_room_for_archives_is_refused() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let longest = directory.path().join("x".repeat(MAX_ROTATED_NAME_BYTES));
     let mut sink = RotatingFile::open(&longest, sized(1, 5))?;
     sink.write_all(b"a\nb\n")?;
@@ -276,7 +276,7 @@ fn a_name_with_no_room_for_archives_is_refused() -> Result<(), Box<dyn Error>> {
 #[test]
 fn age_rotates_a_stream_whose_reads_never_end_a_line() -> Result<(), Box<dyn Error>> {
     for max_bytes in [None, Some(1 << 20)] {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("logging")?;
         let path = directory.path().join("api.log");
         let policy = RotationPolicy {
             max_bytes,
@@ -304,7 +304,7 @@ fn age_rotates_a_stream_whose_reads_never_end_a_line() -> Result<(), Box<dyn Err
 /// long enough to be cut.
 #[test]
 fn age_rotates_a_stream_without_line_ends() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let policy = RotationPolicy {
         max_age: Some(Duration::from_hours(1)),
@@ -359,7 +359,7 @@ fn a_full_disk_leaves_exactly_the_unwritten_rest() -> Result<(), Box<dyn Error>>
 /// the removed file and was lost without an error.
 #[test]
 fn a_removed_file_gets_no_output_until_its_path_is_usable() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, RotationPolicy::default())?;
     sink.write_all(b"first\n")?;
@@ -383,7 +383,7 @@ fn a_removed_file_gets_no_output_until_its_path_is_usable() -> Result<(), Box<dy
 /// exist yet, so a log that could never be rotated was accepted.
 #[test]
 fn a_dangling_link_to_a_name_too_long_to_rotate_is_refused() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let link = directory.path().join("api.log");
     std::os::unix::fs::symlink("x".repeat(MAX_ROTATED_NAME_BYTES + 1), &link)?;
     let policy = RotationPolicy {
@@ -398,7 +398,7 @@ fn a_dangling_link_to_a_name_too_long_to_rotate_is_refused() -> Result<(), Box<d
 /// beside the link and none was listed.
 #[test]
 fn archives_behind_a_dangling_link_are_found() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let logs = directory.path().join("logs");
     fs::create_dir(&logs)?;
     let link = directory.path().join("api.log");
@@ -414,7 +414,7 @@ fn archives_behind_a_dangling_link_are_found() -> Result<(), Box<dyn Error>> {
 /// left no trace in the new one.
 #[test]
 fn a_new_file_gets_its_own_failure_note() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(4, 5))?;
     sink.defer(Step::Cleanup, &io::Error::other("test"));
@@ -432,7 +432,7 @@ fn a_new_file_gets_its_own_failure_note() -> Result<(), Box<dyn Error>> {
 /// the directory grew for ever.
 #[test]
 fn an_archive_that_cannot_be_removed_does_not_keep_the_others() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(2, 9))?;
     sink.write_all(b"1\n2\n3\n4\n5\n")?;
@@ -459,7 +459,7 @@ fn an_archive_that_cannot_be_removed_does_not_keep_the_others() -> Result<(), Bo
 /// rotation back, and the file outgrew its limit.
 #[test]
 fn a_failed_cleanup_does_not_delay_the_next_rotation() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(4, 5))?;
     sink.defer(Step::Cleanup, &io::Error::other("test"));
@@ -473,7 +473,7 @@ fn a_failed_cleanup_does_not_delay_the_next_rotation() -> Result<(), Box<dyn Err
 /// while the file at its end existed.
 #[test]
 fn the_longest_chain_of_links_may_dangle() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let link = |number: usize| directory.path().join(format!("link{number}"));
     symlink("missing.log", link(1))?;
     let most = crate::platform::MAX_SYMBOLIC_LINKS;
@@ -492,7 +492,7 @@ fn the_longest_chain_of_links_may_dangle() -> Result<(), Box<dyn Error>> {
 /// the same note, which took the room of the service's own lines.
 #[test]
 fn a_lasting_cleanup_failure_is_noted_in_one_file() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, sized(4, 9))?;
     let failure = || io::Error::other("test");
@@ -533,7 +533,7 @@ fn a_lasting_cleanup_failure_is_noted_in_one_file() -> Result<(), Box<dyn Error>
 /// back over what another adapter had written there meanwhile.
 #[test]
 fn a_rotation_taken_back_replaces_no_file() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let (live, archive) = (
         directory.path().join("api.log"),
         directory.path().join("archive"),

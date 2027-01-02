@@ -5,10 +5,10 @@ use std::{
     fs,
     io::Write,
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, UNIX_EPOCH},
@@ -18,6 +18,7 @@ use super::{
     LATEST_ARCHIVE_TIME, RotatingFile, RotationPolicy, archive_path_is_available, archives,
     unix_nanoseconds,
 };
+use crate::test_directory::TestDirectory;
 
 /// Bounded attempts at scheduling a retention race, so the test always ends.
 const RACE_ITERATIONS: u32 = 3_000;
@@ -26,34 +27,9 @@ const ARCHIVE_CHURN: u32 = 16;
 
 mod delivery;
 
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "immortal-logging-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn rotation_syncs_and_enforces_archive_count() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(
         &path,
@@ -76,7 +52,7 @@ fn rotation_syncs_and_enforces_archive_count() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn rotation_enforces_total_archive_bytes() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(
         &path,
@@ -116,7 +92,7 @@ fn archive_names_exist_for_every_clock() {
 #[test]
 fn a_new_archive_sorts_last_after_any_clock() -> Result<(), Box<dyn Error>> {
     for existing in [LATEST_ARCHIVE_TIME, u64::MAX] {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("logging")?;
         let path = directory.path().join("api.log");
         let old = format!("api.log.@{existing}.{}.1", u32::MAX);
         fs::write(directory.path().join(old), b"old\n")?;
@@ -139,7 +115,7 @@ fn a_new_archive_sorts_last_after_any_clock() -> Result<(), Box<dyn Error>> {
 /// removed again.
 #[test]
 fn no_archive_is_made_that_would_not_be_found() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let last = format!("api.log.@{}.1.1", u64::MAX - 1);
     fs::write(directory.path().join(last), b"old\n")?;
@@ -166,7 +142,7 @@ fn no_archive_is_made_that_would_not_be_found() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn archive_sequence_exhaustion_is_reported() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(&path, RotationPolicy::default())?;
     sink.archive_sequence = u64::MAX;
@@ -182,7 +158,7 @@ fn archive_sequence_exhaustion_is_reported() -> Result<(), Box<dyn Error>> {
 #[cfg(unix)]
 #[test]
 fn archive_allocation_treats_dangling_symlink_as_a_collision() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let candidate = directory.path().join("api.log.@1.2.3");
     std::os::unix::fs::symlink(directory.path().join("missing"), &candidate)?;
 
@@ -195,7 +171,7 @@ fn archive_allocation_treats_dangling_symlink_as_a_collision() -> Result<(), Box
 
 #[test]
 fn archive_catalog_uses_exact_ownership_and_numeric_order() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let first = directory.path().join("api.log.@2.3.20");
     let second = directory.path().join("api.log.@2.10.10");
@@ -235,7 +211,7 @@ fn archive_catalog_uses_exact_ownership_and_numeric_order() -> Result<(), Box<dy
 
 #[test]
 fn reopen_recovers_rotation_state_without_removing_unowned_files() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let older = directory.path().join("api.log.@100.7.1");
     let newer = directory.path().join("api.log.@200.7.2");
@@ -305,7 +281,7 @@ fn archive_contents(directory: &Path, filename: &str) -> Result<Vec<Vec<u8>>, Bo
 /// modification-time seeding cannot pass by accident.
 #[test]
 fn reopening_does_not_reset_the_age_clock() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let policy = RotationPolicy {
         max_age: Some(Duration::from_millis(150)),
@@ -339,7 +315,7 @@ fn reopening_does_not_reset_the_age_clock() -> Result<(), Box<dyn Error>> {
 /// A fresh destination is not immediately due for age-based rotation.
 #[test]
 fn a_new_destination_is_not_immediately_aged_out() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let mut sink = RotatingFile::open(
         &path,
@@ -371,7 +347,7 @@ fn a_new_destination_is_not_immediately_aged_out() -> Result<(), Box<dyn Error>>
 /// bounded so the test terminates whether or not the race is observed.
 #[test]
 fn a_concurrent_remover_never_fails_retention() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let policy = RotationPolicy {
         max_bytes: Some(4),
@@ -405,7 +381,7 @@ fn a_concurrent_remover_never_fails_retention() -> Result<(), Box<dyn Error>> {
 /// Listing archives tolerates entries removed during the directory walk.
 #[test]
 fn archives_tolerates_a_concurrent_remover() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     let stop = Arc::new(AtomicBool::new(false));
     let churn = {
@@ -442,7 +418,7 @@ fn archives_tolerates_a_concurrent_remover() -> Result<(), Box<dyn Error>> {
 /// Regression: rotation replaced a restricted log with a world-readable one.
 #[test]
 fn rotation_and_reopening_keep_the_mode_of_the_log() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("api.log");
     fs::write(&path, b"")?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
@@ -467,7 +443,7 @@ fn rotation_and_reopening_keep_the_mode_of_the_log() -> Result<(), Box<dyn Error
 /// Regression: opening a FIFO waited for a reader and stopped the service.
 #[test]
 fn a_fifo_is_refused_instead_of_waited_for() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("logging")?;
     let path = directory.path().join("fifo");
     let created = std::process::Command::new("mkfifo").arg(&path).status()?;
     assert!(created.success());

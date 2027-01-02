@@ -4,45 +4,30 @@
 //! writes successfully also while its logger reads nothing. A logger that was
 //! killed after its time to drain, or had given up, took that output with it.
 
+#[path = "../../immortal-core/tests/support/test_directory.rs"]
+mod test_directory;
+
 use std::{
     error::Error,
-    fs::{self, DirBuilder},
+    fs,
     io::{Read, Write},
-    os::{
-        fd::OwnedFd,
-        unix::{fs::DirBuilderExt, net::UnixStream},
-    },
-    path::PathBuf,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
+use crate::test_directory::TestDirectory;
+
 /// Longer than the drain, terminate, and kill periods of one logger together.
 const DEADLINE: Duration = Duration::from_secs(30);
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new(name: &str) -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("immortal-{name}-{}", std::process::id()));
-        DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Supervise a service that writes five bytes once its `logger` runs, to its end.
 ///
 /// Its standard error is `stderr`, which it alone holds afterwards.
 fn supervise(name: &str, logger: &str, stderr: UnixStream) -> Result<ExitStatus, Box<dyn Error>> {
     let directory = TestDirectory::new(name)?;
-    let config = directory.0.join("api.yml");
+    let config = directory.path().join("api.yml");
     fs::write(
         &config,
         format!(
@@ -55,7 +40,7 @@ fn supervise(name: &str, logger: &str, stderr: UnixStream) -> Result<ExitStatus,
     let mut supervisor = Command::new(env!("CARGO_BIN_EXE_immortal"))
         .arg("--foreground")
         .arg("--control-dir")
-        .arg(directory.0.join("api"))
+        .arg(directory.path().join("api"))
         .arg("--config")
         .arg(&config)
         .stdin(Stdio::null())

@@ -1,44 +1,15 @@
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-};
-
 #[path = "../build_support.rs"]
 mod build_support;
+#[path = "support/test_directory.rs"]
+mod test_directory;
 
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+use std::{fs, io, path::PathBuf};
 
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> io::Result<Self> {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "immortal-build-metadata-{}-{sequence}",
-            std::process::id()
-        ));
-        if path.exists() {
-            fs::remove_dir_all(&path)?;
-        }
-        fs::create_dir(&path)?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_directory::TestDirectory;
 
 #[test]
 fn normal_repository_watches_head_ref_and_packed_refs() -> io::Result<()> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("build-metadata")?;
     let git = directory.path().join(".git");
     let reference = git.join("refs/heads/rust");
     fs::create_dir_all(
@@ -59,7 +30,7 @@ fn normal_repository_watches_head_ref_and_packed_refs() -> io::Result<()> {
 
 #[test]
 fn linked_worktree_resolves_common_refs() -> io::Result<()> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("build-metadata")?;
     let workspace = directory.path().join("worktree");
     let common = directory.path().join("repository/.git");
     let git = common.join("worktrees/rust");
@@ -89,7 +60,7 @@ fn linked_worktree_resolves_common_refs() -> io::Result<()> {
 
 #[test]
 fn packaged_source_without_git_metadata_has_no_watch_paths() -> io::Result<()> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("build-metadata")?;
     assert_eq!(
         build_support::git_watch_paths(directory.path()),
         Vec::<PathBuf>::new()
@@ -99,7 +70,7 @@ fn packaged_source_without_git_metadata_has_no_watch_paths() -> io::Result<()> {
 
 #[test]
 fn malformed_and_oversized_git_pointers_are_bounded() -> io::Result<()> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("build-metadata")?;
     let marker = directory.path().join(".git");
     fs::write(&marker, "not-a-git-pointer\nsecond-line\n")?;
     let malformed_paths = build_support::git_watch_paths(directory.path());

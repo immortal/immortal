@@ -114,17 +114,14 @@ impl Drop for TemporaryFile {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::atomic::AtomicU64,
-    };
+    use std::{error::Error, fs, os::unix::fs::PermissionsExt};
 
     use super::OwnedPidFile;
-
-    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+    use crate::test_directory::TestDirectory;
 
     #[test]
     fn publication_is_atomic_and_cleanup_removes_the_owned_inode() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("pid-file")?;
         let path = directory.path().join("service.pid");
         let owner = OwnedPidFile::publish(&path, 42)?;
         assert_eq!(fs::read_to_string(&path)?, "42\n");
@@ -137,7 +134,7 @@ mod tests {
     /// synced and the supervisor therefore refused to start.
     #[test]
     fn a_failed_publication_leaves_no_file() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("pid-file")?;
         let path = directory.path().join("service.pid");
         // Files can be created here, but the directory cannot be opened.
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o300))?;
@@ -156,7 +153,7 @@ mod tests {
 
     #[test]
     fn cleanup_never_removes_a_replacement() -> Result<(), Box<dyn Error>> {
-        let directory = TestDirectory::new()?;
+        let directory = TestDirectory::new("pid-file")?;
         let path = directory.path().join("service.pid");
         let displaced = directory.path().join("displaced.pid");
         let owner = OwnedPidFile::publish(&path, 42)?;
@@ -165,29 +162,5 @@ mod tests {
         drop(owner);
         assert_eq!(fs::read_to_string(path)?, "replacement\n");
         Ok(())
-    }
-
-    struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        fn new() -> std::io::Result<Self> {
-            let sequence = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "immortal-pid-file-{}-{sequence}",
-                std::process::id()
-            ));
-            fs::create_dir(&path)?;
-            Ok(Self(path))
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
     }
 }

@@ -5,15 +5,7 @@ use std::{error::Error, time::Duration};
 use tokio::io::{AsyncWriteExt, duplex};
 
 #[cfg(unix)]
-use std::{
-    fs, io,
-    os::unix::fs::{MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::{fs, io, os::unix::fs::MetadataExt, path::Path, sync::Arc};
 #[cfg(unix)]
 use tokio::net::UnixStream;
 #[cfg(unix)]
@@ -38,37 +30,7 @@ use crate::status::{
 use crate::supervisor::{
     DesiredState, FailureReason, Generation, RestartDecision, StateMachine, SupervisorState,
 };
-
-#[cfg(unix)]
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(unix)]
-struct TestDirectory(PathBuf);
-
-#[cfg(unix)]
-impl TestDirectory {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = Path::new("/var/tmp").join(format!(
-            "immortal-control-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-        Ok(Self(fs::canonicalize(path)?))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[cfg(unix)]
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_directory::TestDirectory;
 
 #[test]
 fn all_signal_names_round_trip() -> Result<(), Box<dyn Error>> {
@@ -535,7 +497,7 @@ async fn async_transport_reports_truncated_frames() -> Result<(), Box<dyn Error>
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owned_listener_restricts_mode_and_authenticates_owner() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("control.sock");
     let listener = ControlListener::bind(&path, 2)?;
     let mut client = UnixStream::connect(&path).await?;
@@ -582,7 +544,7 @@ async fn listener_tells_an_unauthorized_peer_why_it_was_refused() -> Result<(), 
     if !can_act_as_an_unauthorized_peer() {
         return Ok(());
     }
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("control.sock");
     let mut listener = ControlListener::bind(&path, 1)?;
     // Neither root nor this process, so the connecting peer is unauthorized.
@@ -608,7 +570,7 @@ async fn rejected_peers_release_their_client_slot() -> Result<(), Box<dyn Error>
     if !can_act_as_an_unauthorized_peer() {
         return Ok(());
     }
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("control.sock");
     let mut listener = ControlListener::bind(&path, 1)?;
     let authorized_uid = listener.owner_uid();
@@ -634,7 +596,7 @@ async fn rejected_peers_release_their_client_slot() -> Result<(), Box<dyn Error>
 
 #[tokio::test(flavor = "current_thread")]
 async fn listener_bounds_active_clients() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("control.sock");
     let listener = ControlListener::bind(&path, 1)?;
     let first_client = UnixStream::connect(&path).await?;
@@ -658,7 +620,7 @@ async fn listener_bounds_active_clients() -> Result<(), Box<dyn Error>> {
 #[tokio::test(flavor = "current_thread")]
 async fn server_loop_isolates_bad_clients_and_dispatches_authenticated_requests()
 -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("immortal.sock");
     let listener = Arc::new(ControlListener::bind(&path, 2)?);
     let owner_uid = listener.owner_uid();
@@ -717,7 +679,7 @@ async fn server_loop_isolates_bad_clients_and_dispatches_authenticated_requests(
 #[tokio::test(flavor = "current_thread")]
 async fn server_shutdown_delivers_a_response_that_was_already_queued() -> Result<(), Box<dyn Error>>
 {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("immortal.sock");
     let listener = Arc::new(ControlListener::bind(&path, 2)?);
     let (sender, mut commands) = mpsc::channel(1);
@@ -774,7 +736,7 @@ async fn listener_refuses_unsafe_or_existing_paths() -> Result<(), Box<dyn Error
     assert!(ControlListener::bind(Path::new("relative.sock"), 1).is_err());
     assert!(!Path::new("relative.sock").exists());
 
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("control.sock");
     fs::write(&path, b"do not replace")?;
     assert!(ControlListener::bind(&path, 1).is_err());
@@ -797,7 +759,7 @@ async fn listener_refuses_unsafe_or_existing_paths() -> Result<(), Box<dyn Error
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn listener_cleanup_never_removes_a_replacement() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("control.sock");
     let listener = ControlListener::bind(&path, 1)?;
     fs::remove_file(&path)?;
@@ -866,7 +828,7 @@ fn accept_classification_separates_peer_and_resource_faults_from_listener_faults
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn server_loop_survives_aborted_peers() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("immortal.sock");
     let listener = Arc::new(ControlListener::bind(&path, 2)?);
     let (sender, mut commands) = mpsc::channel(1);
@@ -922,7 +884,7 @@ async fn server_loop_survives_aborted_peers() -> Result<(), Box<dyn Error>> {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn server_loop_still_stops_when_the_supervisor_is_gone() -> Result<(), Box<dyn Error>> {
-    let directory = TestDirectory::new()?;
+    let directory = TestDirectory::new("control")?;
     let path = directory.path().join("immortal.sock");
     let listener = Arc::new(ControlListener::bind(&path, 1)?);
     let (sender, commands) = mpsc::channel(1);

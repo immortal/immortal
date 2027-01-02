@@ -25,7 +25,7 @@ fn snapshots(runtime: &TestDirectory) -> Result<DefinitionSnapshots, Box<dyn Err
 /// and its state file name then kept the manager from ever starting again.
 #[test]
 fn a_name_too_long_for_its_socket_is_a_problem_and_others_stay() -> Result<(), Box<dyn Error>> {
-    let definitions = TestDirectory::new()?;
+    let definitions = TestDirectory::new("reconcile")?;
     for name in ["api".to_owned(), "n".repeat(248)] {
         fs::write(definitions.path().join(format!("{name}.yml")), DEFINITION)?;
     }
@@ -47,7 +47,7 @@ fn a_name_too_long_for_its_socket_is_a_problem_and_others_stay() -> Result<(), B
 #[test]
 fn a_recorded_name_without_possible_state_does_not_stop_the_manager() -> Result<(), Box<dyn Error>>
 {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     let state = snapshots.directory.join(TRACKER_STATE_FILE);
     fs::write(&state, format!("version\t1\n{}\t0\n", "n".repeat(248)))?;
@@ -60,10 +60,10 @@ fn a_recorded_name_without_possible_state_does_not_stop_the_manager() -> Result<
 /// service, so deleting its definition left it running for good.
 #[test]
 fn a_launch_that_was_never_recorded_is_still_deleted() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     let config = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
-    let definitions = TestDirectory::new()?;
+    let definitions = TestDirectory::new("reconcile")?;
     fs::write(definitions.path().join("api.yml"), DEFINITION)?;
     let mut tracker = DesiredStateTracker::default();
     tracker.apply(&scan_directory(definitions.path(), ScanLimits::default())?);
@@ -92,7 +92,7 @@ fn a_launch_that_was_never_recorded_is_still_deleted() -> Result<(), Box<dyn Err
 /// ledger and stopped reconciliation of every service.
 #[test]
 fn a_full_directory_can_replace_every_definition() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     let config = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
     let mut tracker = DesiredStateTracker::default();
@@ -112,7 +112,7 @@ fn a_full_directory_can_replace_every_definition() -> Result<(), Box<dyn Error>>
 /// gone, kept the manager from starting, and every service unmanaged.
 #[test]
 fn a_bad_record_stays_with_its_service() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     let config = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
     let mut homeless = config.clone();
@@ -139,7 +139,7 @@ fn a_bad_record_stays_with_its_service() -> Result<(), Box<dyn Error>> {
 
     // Without its definition such a service is stopped like any other, also
     // when the manager ends before the deletion is confirmed.
-    let definitions = TestDirectory::new()?;
+    let definitions = TestDirectory::new("reconcile")?;
     let missing = scan_directory(definitions.path(), ScanLimits::default())?;
     assert_eq!(
         tracker.apply(&missing).get("broken"),
@@ -162,7 +162,7 @@ fn a_bad_record_stays_with_its_service() -> Result<(), Box<dyn Error>> {
 /// restarted by the next manager, which took the older record for what runs.
 #[test]
 fn an_outdated_launch_record_does_not_outlive_a_launch() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     let old = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
     let new = ServiceConfig::for_command(vec!["/bin/false".to_owned()])?;
@@ -183,7 +183,7 @@ fn an_outdated_launch_record_does_not_outlive_a_launch() -> Result<(), Box<dyn E
 /// Regression: a damaged launch record restarted its service without a word.
 #[test]
 fn a_damaged_launch_record_is_reported() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     let config = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
     for name in ["api", "peer"] {
@@ -207,7 +207,7 @@ fn a_damaged_launch_record_is_reported() -> Result<(), Box<dyn Error>> {
 /// of it was too large to be read again.
 #[test]
 fn a_definition_too_large_for_its_record_is_refused() -> Result<(), Box<dyn Error>> {
-    let definitions = TestDirectory::new()?;
+    let definitions = TestDirectory::new("reconcile")?;
     let padding: String = (0..8)
         .map(|index| format!("  A{index}: {}\n", "x".repeat(MAX_CONFIG_BYTES / 8 - 1_750)))
         .collect::<Vec<_>>()
@@ -222,7 +222,7 @@ fn a_definition_too_large_for_its_record_is_refused() -> Result<(), Box<dyn Erro
     fs::write(definitions.path().join("fits.yml"), definition(100))?;
     let scan = scan_directory(definitions.path(), ScanLimits::default())?;
     assert_eq!(scan.definitions.keys().collect::<Vec<_>>(), ["fits"]);
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     for definition in scan.definitions.values() {
         snapshots.record_applied("fits", &definition.config)?;
@@ -236,7 +236,7 @@ fn a_definition_too_large_for_its_record_is_refused() -> Result<(), Box<dyn Erro
 
 #[test]
 fn a_staged_launch_is_invisible_until_it_is_published() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     let config = ServiceConfig::for_command(vec!["/bin/true".to_owned()])?;
     drop(snapshots.stage("api", &config)?);
@@ -260,7 +260,7 @@ fn a_staged_launch_is_invisible_until_it_is_published() -> Result<(), Box<dyn Er
 
 #[test]
 fn one_manager_at_a_time_holds_a_runtime_root() -> Result<(), Box<dyn Error>> {
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     let leftover = snapshots.directory.join(".api.1.0.tmp");
     fs::write(&leftover, "")?;
@@ -289,7 +289,7 @@ fn one_manager_at_a_time_holds_a_runtime_root() -> Result<(), Box<dyn Error>> {
 /// and every service was halted as deleted.
 #[test]
 fn an_empty_directory_in_place_of_another_deletes_nothing() -> Result<(), Box<dyn Error>> {
-    let parent = TestDirectory::new()?;
+    let parent = TestDirectory::new("reconcile")?;
     let directory = parent.path().join("definitions");
     fs::create_dir(&directory)?;
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
@@ -323,7 +323,7 @@ fn an_empty_directory_in_place_of_another_deletes_nothing() -> Result<(), Box<dy
     }
 
     // The next manager knows the directory from the record.
-    let runtime = TestDirectory::new()?;
+    let runtime = TestDirectory::new("reconcile")?;
     let snapshots = snapshots(&runtime)?;
     assert_eq!(snapshots.load_directory()?, None);
     let held = DirectoryIdentity::of(&parent.path().join("mounted"))?.to_string();
@@ -347,7 +347,7 @@ fn an_empty_directory_in_place_of_another_deletes_nothing() -> Result<(), Box<dy
 /// so the running service was ended for it.
 #[test]
 fn a_definition_with_an_unknown_account_is_a_problem() -> Result<(), Box<dyn Error>> {
-    let definitions = TestDirectory::new()?;
+    let definitions = TestDirectory::new("reconcile")?;
     fs::write(
         definitions.path().join("api.yml"),
         format!("{DEFINITION}user: immortal-no-such-user\n"),

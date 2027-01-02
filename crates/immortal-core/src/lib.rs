@@ -27,3 +27,7 @@ pub mod shutdown;
 pub mod status;
 pub mod supervisor;
 pub mod watch;
+
+#[cfg(test)]
+#[path = "../tests/support/test_directory.rs"]
+mod test_directory;
